@@ -266,6 +266,62 @@ async function mountAndEdit(html, edit) {
     check("no Insert menu without insertable embeds", !instance.root.querySelector("select.pm-insert"), null);
     await instance.cancel();
   }
+
+  // 8. The preview shell: Arrange and "Select section" never reach inside an
+  //    embed, and saves carry it unchanged. Runs last: the shell installs
+  //    document-wide listeners when it loads.
+  {
+    const SLOT = normalize(`<section class="s"><p>Intro</p>${EMBED}</section>`);
+    stage.innerHTML = `<div class="wysite-admin-bar"><div class="wysite-admin-bar__actions"></div></div>`
+      + `<div class="wysite-edit-region" data-wysite-block="main" data-wysite-type="page"><div class="wysite-edit-slot" data-wysite-edit-slot="main">${SLOT}</div></div>`;
+    const requests = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => {
+      requests.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+      return { ok: true, json: async () => ({ ok: true, embeds: CATALOG, message: "Saved.", fileHash: "h" }) };
+    };
+    const tick = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+    const slot = stage.querySelector("[data-wysite-edit-slot]");
+    const click = (el) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const buttonNamed = (text) => Array.from(document.querySelectorAll(".wysite-admin-bar__actions button")).find((b) => b.textContent === text);
+    try {
+      window.WYSITE_PREVIEW_CONTEXT = { appUrl: "http://localhost/edit", siteBaseUrl: "http://localhost/", pagePath: "index.html", csrfToken: "t", username: "u", isAdmin: true, blocks: [{ name: "main", type: "page", label: "Main" }] };
+      await import("../../assets/editor-shell.js");
+
+      // Arrange: clicking inside the embed selects the whole island.
+      click(buttonNamed("Arrange"));
+      click(slot.querySelector(".hello-embed"));
+      const picked = document.querySelector(".wysite-section-selected");
+      check("Arrange picks the whole embed", picked?.matches("[data-wysite-embed]"), picked?.outerHTML);
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }));
+      check("Arrange never descends into an embed", document.querySelector(".wysite-section-selected") === picked, document.querySelector(".wysite-section-selected")?.outerHTML);
+      const pasteInside = Array.from(document.querySelectorAll(".wysite-section-toolbar button")).find((b) => b.textContent === "Paste inside");
+      check("Arrange cannot paste inside an embed", pasteInside?.disabled === true, null);
+      Array.from(document.querySelectorAll(".wysite-section-toolbar button")).find((b) => b.textContent === "↑").click();
+      await tick();
+      const moved = requests.filter((r) => r.url.includes("action=save-block")).pop();
+      check("Arrange moves the embed as a unit", moved?.body.html.includes(`${normalize(EMBED)}<p>Intro</p>`), moved?.body.html);
+      click(buttonNamed("Done arranging"));
+      slot.innerHTML = SLOT;
+
+      // Select section: clicking inside the embed opens its parent with the island selected.
+      requests.length = 0;
+      click(buttonNamed("Select section"));
+      click(slot.querySelector(".hello-embed"));
+      await tick(10);
+      check("embeds-list is fetched from the app URL", requests.some((r) => r.url === "http://localhost/edit/index.php?action=embeds-list"), requests.map((r) => r.url));
+      const selectedIsland = document.querySelector(".pm-embed.is-selected");
+      check("selecting inside an embed selects the whole island", Boolean(selectedIsland) && slot.querySelector(".s")?.contains(selectedIsland), document.querySelector(".pm-embed")?.outerHTML);
+      document.querySelector(".pm-dropin .pm-btn--save").click();
+      await tick(10);
+      const saved = requests.filter((r) => r.url.includes("action=save-block")).pop();
+      check("a save around an embed sends it unchanged", saved?.body.html.trim() === SLOT, saved?.body.html);
+    } catch (error) {
+      check("preview shell embed tests ran", false, String(error?.stack || error));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
 }
 
 document.getElementById("results").textContent = JSON.stringify(results, null, 2);

@@ -1276,6 +1276,9 @@ export const DropInWysiwyg = {
         }
         if (inPlace) {
           restoreElement(html);
+          // The toolbar sits just before the element, often inside the block
+          // being saved (slot.innerHTML): take it out before the HTML is read.
+          ui.root.remove();
           try {
             await opts.onSave?.({ html, target: el });
           } finally {

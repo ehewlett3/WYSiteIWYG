@@ -7,6 +7,7 @@
 // copy, and any that no longer apply in the new place are re-scoped to classes
 // of the pasted copy (wy-c-…) and saved to /assets/wysite-components.css.
 import { dedupeDomIds } from "./block-commands.js";
+import { outermostEmbed } from "./html-fidelity.js";
 
 const STRUCTURAL = "section, article, aside, div, li, figure, blockquote, table, ul, ol, dl, header, footer, p, h1, h2, h3, h4, h5, h6, img, iframe, video, form, details, hr, pre";
 const CLIPBOARD_KEY = "wysite.clipboard.v1";
@@ -80,7 +81,8 @@ export function setupSectionTools({ context, toast, saveBlock, postJson, fetchJs
     if (!(node instanceof Element) || isChrome(node)) return null;
     const slot = slotOf(node);
     if (!slot) return null;
-    let current = node;
+    // PLG-2: a plugin embed is picked whole; nothing inside it is a section.
+    let current = outermostEmbed(node) || node;
     while (current && current !== slot) {
       if (current.matches(STRUCTURAL)) return current;
       current = current.parentElement;
@@ -141,7 +143,7 @@ export function setupSectionTools({ context, toast, saveBlock, postJson, fetchJs
       if (parent && slotOf(parent) && parent !== slotOf(selected)) select(parent.matches(STRUCTURAL) ? parent : pickable(parent));
     } else if (event.altKey && event.key === "ArrowDown") {
       event.preventDefault();
-      const child = Array.from(selected.children).find((c) => c.matches(STRUCTURAL));
+      const child = outermostEmbed(selected) ? null : Array.from(selected.children).find((c) => c.matches(STRUCTURAL));
       if (child) select(child);
     } else if (event.key === "Tab") {
       event.preventDefault();
@@ -208,7 +210,7 @@ export function setupSectionTools({ context, toast, saveBlock, postJson, fetchJs
     const tools = document.createElement("div");
     tools.className = "wysite-section-toolbar__tools";
     const clip = readClipboard();
-    const container = selected.matches("section, article, aside, div, ul, ol, figure, blockquote, header, footer, details, form");
+    const container = selected.matches("section, article, aside, div, ul, ol, figure, blockquote, header, footer, details, form") && !outermostEmbed(selected);
     if (!editable) {
       tools.appendChild(document.createTextNode("This block holds raw HTML and is admin-only."));
     } else {

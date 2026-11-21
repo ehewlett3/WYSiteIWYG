@@ -601,9 +601,9 @@ final class ExternalSiteImporter
     /**
      * Crawl a site in one call (runs the resumable job below to completion).
      */
-    public function importSite(string $startUrl, int $maxPages = 50, bool $overwrite = false, ?callable $progressCallback = null, ?bool $keepScripts = null): array
+    public function importSite(string $startUrl, int $maxPages = 50, bool $overwrite = false, ?callable $progressCallback = null, ?bool $keepScripts = null, array $options = []): array
     {
-        $jobId = $this->startImportJob($startUrl, $maxPages, $overwrite, $keepScripts);
+        $jobId = $this->startImportJob($startUrl, $maxPages, $overwrite, $keepScripts, $options);
         do {
             $step = $this->runImportJob($jobId, 0, $progressCallback);
         } while (!$step['done']);

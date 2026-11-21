@@ -252,7 +252,7 @@
     }
 
     setStatus(
-      "New pages " + visited + "/" + maxPages +
+      "New pages " + visited + (maxPages > 0 ? "/" + maxPages : "") +
       ", already imported " + Number(event.skipped_existing || 0) +
       ", queued " + Number(event.queued || 0) +
       ", pages " + Number(event.saved || 0) +

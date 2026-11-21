@@ -60,9 +60,10 @@ $routes['external-site-import'] = [
                     $backups->create('site-import');
                     $jobId = $externalImporter->startImportJob(
                         (string) ($_POST['url'] ?? ''),
-                        (int) ($_POST['max_pages'] ?? 50),
+                        max(0, (int) ($_POST['page_limit'] ?? 0)),
                         !empty($_POST['overwrite']),
-                        !empty($_POST['keep_scripts'])
+                        !empty($_POST['keep_scripts']),
+                        ['known_urls' => (string) ($_POST['known_urls'] ?? '')]
                     );
                 }
                 $step = $externalImporter->runImportJob($jobId, 25, $sendProgress);
@@ -79,10 +80,11 @@ $routes['external-site-import'] = [
         $backups->create('site-import');
         $results = $externalImporter->importSite(
             (string) ($_POST['url'] ?? ''),
-            (int) ($_POST['max_pages'] ?? 50),
+            max(0, (int) ($_POST['page_limit'] ?? 0)),
             !empty($_POST['overwrite']),
             null,
-            !empty($_POST['keep_scripts'])
+            !empty($_POST['keep_scripts']),
+            ['known_urls' => (string) ($_POST['known_urls'] ?? '')]
         );
         $generator->writeMigrationRedirects($externalImporter->queryRedirects());
 

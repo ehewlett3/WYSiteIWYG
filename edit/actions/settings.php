@@ -48,6 +48,7 @@ $routes['save-settings'] = [
             'keep_imported_scripts' => !empty($_POST['keep_imported_scripts']),
             'import_ignore_params' => (string) ($_POST['import_ignore_params'] ?? ''),
             'import_prefer_originals' => !empty($_POST['import_prefer_originals']),
+            'import_image_variants' => (string) ($_POST['import_image_variants'] ?? 'largest'),
             'public_csp' => !empty($_POST['public_csp']),
             'stage_imports' => !empty($_POST['stage_imports']),
             'search_url' => (string) ($_POST['search_url'] ?? ''),

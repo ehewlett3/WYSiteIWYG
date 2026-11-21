@@ -71,6 +71,9 @@ final class Dashboard
      */
     public static function runPluginSchedules(Plugins\PluginManager $plugins): void
     {
+        if (!$plugins->hasSchedules()) {
+            return;
+        }
         if (function_exists('fastcgi_finish_request')) {
             @fastcgi_finish_request();
         }

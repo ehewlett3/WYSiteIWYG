@@ -766,6 +766,17 @@ final class PluginManager
      *
      * @return string[] "<plugin>:<name>" of the tasks that ran
      */
+    public function hasSchedules(): bool
+    {
+        foreach ($this->loaded as $registrar) {
+            if ($registrar->schedules() !== []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function runDueSchedules(?int $now = null): array
     {
         $now ??= time();

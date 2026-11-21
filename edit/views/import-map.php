@@ -86,6 +86,39 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
       </section>
     <?php endforeach; ?>
 
+    <?php
+    $identityLabels = ['site_name' => 'Site name', 'tagline' => 'Tagline', 'language' => 'Language', 'logo' => 'Logo', 'favicon' => 'Favicon', 'footer_html' => 'Footer'];
+    $identity = (array) ($map['identity'] ?? []);
+    ?>
+    <section class="wysite-panel">
+      <div class="wysite-panel__heading">
+        <div>
+          <p class="wysite-kicker">Site identity</p>
+          <h3>What the imported site calls itself</h3>
+        </div>
+      </div>
+      <?php if ($identity === []): ?>
+        <p class="wysite-muted">No site name, logo or footer could be read from these pages. Set them in Site settings.</p>
+      <?php else: ?>
+        <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-identity" class="wysite-form">
+          <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
+          <?php foreach ($identityLabels as $field => $label): ?>
+            <?php if (!isset($identity[$field])): continue; endif; ?>
+            <?php $customized = isset($settings) && $settings->isCustomized($field); ?>
+            <label class="wysite-checkbox"><input type="checkbox" name="identity[]" value="<?= h($field) ?>"<?= $customized ? ' disabled' : ' checked' ?>><span>
+              <strong>Use as <?= h(strtolower($label)) ?>:</strong>
+              <?php if ($field === 'footer_html'): ?><?= h(mb_strimwidth(trim(preg_replace('/\s+/', ' ', strip_tags((string) $identity[$field]['value'])) ?? ''), 0, 120, '...')) ?><?php else: ?><code><?= h((string) $identity[$field]['value']) ?></code><?php endif; ?>
+              <span class="wysite-muted">(from <?= h((string) $identity[$field]['source']) ?><?= $customized ? '; you changed this in Site settings, so it is left alone' : '' ?>)</span>
+            </span></label>
+          <?php endforeach; ?>
+          <?php if (isset($map['sidebar'])): ?>
+            <p class="wysite-muted">A sidebar was found (<code><?= h((string) $map['sidebar']['selector']) ?></code>). It is not carried over; add its content to a page or the footer if you want to keep it.</p>
+          <?php endif; ?>
+          <button class="wysite-button wysite-button--ghost" type="submit">Save the ticked items to Site settings</button>
+        </form>
+      <?php endif; ?>
+    </section>
+
     <section class="wysite-panel">
       <div class="wysite-panel__heading">
         <div>

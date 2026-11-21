@@ -56,12 +56,14 @@ final class SiteStructureAnalyzer
         $groups = [];
         $total = 0;
         $threshold = (float) ($options['similarity'] ?? 0.8);
+        $identity = new SiteIdentity();
         foreach ($paths as $path) {
             $page = $this->parsePage((string) $path, (string) $load((string) $path));
             if ($page === null) {
                 continue;
             }
             $total++;
+            $identity->observe($page['dom']);
             $fingerprint = [];
             foreach ($page['nodes'] as $pathSig => $node) {
                 // Layout = the top three levels; deeper differences are content.
@@ -105,7 +107,7 @@ final class SiteStructureAnalyzer
             unset($parsed);
         }
 
-        return ['version' => 1, 'pages_total' => $total, 'clusters' => $clusters];
+        return ['version' => 1, 'pages_total' => $total, 'clusters' => $clusters, 'identity' => $identity->result()];
     }
 
     /** Up to MAX_SAMPLE paths spread evenly across the group. */
@@ -312,7 +314,38 @@ final class SiteStructureAnalyzer
                 return $info;
             }, $roles),
             'attention' => $attention,
+            'chrome' => $this->findChrome($repPage, $isChrome, $otherDocs),
         ];
+    }
+
+    /**
+     * THM-1: the footer and sidebar among the stable chrome of the representative
+     * page. The footer's inner HTML is kept (sanitized) so it can be offered as
+     * the footer setting; a sidebar is only reported.
+     *
+     * @return array{footer?:array{selector:string, html:string}, sidebar?:array{selector:string}}
+     */
+    private function findChrome(array $page, callable $isChrome, array $otherDocs): array
+    {
+        $found = [];
+        foreach ($page['nodes'] as $pathSig => $node) {
+            if (!$isChrome($pathSig) && !($node['depth'] <= 2 && count($otherDocs) === 0)) {
+                continue;
+            }
+            $el = $node['el'];
+            $class = ' ' . strtolower($el->getAttribute('class')) . ' ';
+            $role = strtolower($el->getAttribute('role'));
+            $isFooter = $node['tag'] === 'footer' || $role === 'contentinfo' || $el->getAttribute('id') === 'footer' || $el->getAttribute('id') === 'site-footer';
+            $isSidebar = $node['tag'] === 'aside' || $role === 'complementary' || preg_match('/\s(sidebar|widget-area|site-sidebar)\s/', $class) === 1;
+            if ($isFooter && !isset($found['footer']) && !$this->hasAncestor($el, ['article', 'main'])) {
+                $html = trim(HtmlDocument::innerHtml($el));
+                $found['footer'] = ['selector' => RegionSelector::generate($el, $otherDocs), 'html' => $html === '' || strlen($html) > 20000 ? '' : Sanitizer::html($html)];
+            } elseif ($isSidebar && !isset($found['sidebar']) && !$this->hasAncestor($el, ['article', 'footer'])) {
+                $found['sidebar'] = ['selector' => RegionSelector::generate($el, $otherDocs)];
+            }
+        }
+
+        return $found;
     }
 
     /** The page sharing the most stable structure with the rest of its group. */

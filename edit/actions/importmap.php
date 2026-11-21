@@ -222,4 +222,31 @@ $routes['import-map'] = [
     },
 ];
 
+// THM-1: save the site identity found on the imported pages to Site settings.
+$routes['import-map-identity'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'rejectMessage' => 'The request was rejected.',
+    'handler' => static function (array $ctx): void {
+        [
+            'app' => $app,
+            'repository' => $repository,
+            'generator' => $generator,
+            'externalImporter' => $externalImporter,
+            'settings' => $settings,
+            'appUrl' => $appUrl,
+            'rootPath' => $rootPath,
+        ] = $ctx;
+
+        $importMap = new \WYSiteIWYG\ImportMap($rootPath, $app['editPath'], $repository, $generator, $externalImporter);
+        $fields = array_values(array_filter((array) ($_POST['identity'] ?? []), 'is_string'));
+        $result = $importMap->applyIdentity($settings, $fields);
+        $saved = array_keys(array_filter($result, static fn(string $r): bool => $r === 'saved'));
+        $kept = array_keys(array_filter($result, static fn(string $r): bool => $r === 'kept'));
+        Flash::push('success', ($saved !== [] ? 'Saved to Site settings: ' . implode(', ', array_map(static fn(string $f): string => str_replace('_', ' ', $f), $saved)) . '.' : 'Nothing was saved.')
+            . ($kept !== [] ? ' Kept your own value for: ' . implode(', ', array_map(static fn(string $f): string => str_replace('_', ' ', $f), $kept)) . '.' : ''));
+        redirect($appUrl . '/index.php?action=import-map');
+    },
+];
+
 return $routes;

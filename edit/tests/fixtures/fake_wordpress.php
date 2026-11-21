@@ -43,7 +43,7 @@ function fake_wordpress(array $options = []): array
 
     $menu = '<nav id="site-navigation" class="main-navigation"><ul id="primary-menu" class="menu"><li class="menu-item"><a href="' . $site . '/">Home</a></li><li class="menu-item"><a href="' . $site . '/about/">About</a></li><li class="menu-item"><a href="' . $site . '/blog/">Blog</a></li></ul></nav>';
     $head = static function (string $title, string $extra = '') use ($site, $headAssets): string {
-        $h = '<!doctype html><html lang="en-US"><head><meta charset="utf-8"><title>' . $title . ' &#8211; Example Parish</title>';
+        $h = '<!doctype html><html lang="en-US"><head><meta charset="utf-8"><title>' . $title . ' &#8211; Example Parish</title><meta property="og:site_name" content="Example Parish"><link rel="icon" href="' . $site . '/wp-content/uploads/2020/01/favicon.png">';
         if ($headAssets) {
             $h .= '<link rel="stylesheet" id="wp-block-library-css" href="' . $site . '/wp-includes/css/dist/block-library/style.min.css?ver=6.5" media="all">'
                 . '<link rel="stylesheet" id="theme-css" href="' . $site . '/wp-content/themes/twentytwenty/style.css?ver=2.1" media="all">'
@@ -54,8 +54,8 @@ function fake_wordpress(array $options = []): array
         }
         return $h . '<link rel="https://api.w.org/" href="' . $site . '/wp-json/">' . $extra . '</head>';
     };
-    $chrome = static fn(string $bodyClass, string $inner): string => '<body class="' . $bodyClass . '"><header id="site-header" class="header-footer-group"><div class="site-title"><a href="' . $site . '/">Example Parish</a></div><img class="custom-logo" src="' . $site . '/wp-content/uploads/2020/01/logo.png" srcset="' . $site . '/wp-content/uploads/2020/01/logo.png 400w, ' . $site . '/wp-content/uploads/2020/01/logo-300x100.png 300w">' . $menu . '</header>'
-        . '<main id="site-content">' . $inner . '</main><footer id="site-footer"><p>&copy; Example Parish</p></footer></body></html>';
+    $chrome = static fn(string $bodyClass, string $inner): string => '<body class="' . $bodyClass . '"><header id="site-header" class="header-footer-group"><div class="site-title"><a href="' . $site . '/">Example Parish</a></div><p class="site-description">Prayer and community</p><img class="custom-logo" src="' . $site . '/wp-content/uploads/2020/01/logo.png" srcset="' . $site . '/wp-content/uploads/2020/01/logo.png 400w, ' . $site . '/wp-content/uploads/2020/01/logo-300x100.png 300w">' . $menu . '</header>'
+        . '<main id="site-content">' . $inner . '</main><aside id="secondary" class="widget-area"><h2>Archives</h2><ul><li>May 2023</li></ul></aside><footer id="site-footer"><p>&copy; Example Parish</p></footer></body></html>';
     // The first $sizes of these are listed in the srcset; src is always the first.
     $variants = array_slice(['-1024x683' => '1024w', '-300x200' => '300w', '-768x512' => '768w', '-1536x1024' => '1536w', '' => '2000w'], 0, $sizes, true);
     $img = static function (int $n) use ($site, $variants): string {
@@ -103,6 +103,7 @@ function fake_wordpress(array $options = []): array
         $routes[$host . '/' . $js] = ['application/javascript', '/* ' . $js . ' */' . str_repeat('x', 5000)];
     }
     $routes[$host . '/wp-content/uploads/2020/01/logo.png'] = ['image/png', 'LOGO'];
+    $routes[$host . '/wp-content/uploads/2020/01/favicon.png'] = ['image/png', 'FAVICON'];
     $routes[$host . '/wp-content/uploads/2020/01/logo-300x100.png'] = ['image/png', 'LOGO300'];
 
     $log = new \ArrayObject();

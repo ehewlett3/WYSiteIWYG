@@ -56,6 +56,9 @@ function migrate_fake_site(array $options = []): array
         return $out + ['peak_mb' => memory_get_peak_usage(true) / 1048576];
     }
 
+    if ($options['identity'] ?? true) {
+        $out['identity_result'] = $map->applyIdentity($site['settings'], array_keys((array) ($out['analysis']['identity'] ?? [])));
+    }
     $out['themeId'] = (new ThemeImporter($site['root'], $importer, $site['themes']))->importFromPages('Example', $map->themeSources(), ['rights_confirmed' => true]);
     $site['generator']->applyTheme($out['themeId']);
     if (($menuHtml = $map->menuHtml()) !== null) {
@@ -70,6 +73,41 @@ function migrate_fake_site(array $options = []): array
 
     return $out;
 }
+
+test('THM-1: the site identity is read from the pages and saved to Site settings', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 6, 'pages' => 3, 'shortlinks' => false]]);
+    $identity = $run['analysis']['identity'];
+    assert_same('Example Parish', $identity['site_name']['value']);
+    assert_same('Prayer and community', $identity['tagline']['value']);
+    assert_same('en-US', $identity['language']['value']);
+    assert_contains('assets/imported/example.com/wp-content/uploads/2020/01/logo.png', $identity['logo']['value']);
+    assert_contains('favicon.png', $identity['favicon']['value']);
+    assert_contains('Example Parish', $identity['footer_html']['value']);
+    assert_true(!str_contains($identity['footer_html']['value'], '<footer'), 'only the footer content is offered');
+    assert_true(isset($run['analysis']['sidebar']), 'the sidebar is reported');
+    assert_same('Example Parish', $run['settings']->get('site_name'));
+    assert_same('en-US', $run['settings']->get('language'));
+    assert_true(str_contains((string) $run['settings']->get('footer_html'), 'Example Parish'));
+    $post = (string) file_get_contents($run['root'] . '/2023/05/post-1/index.html');
+    assert_true(preg_match('#<title>[^<]*\| Example Parish</title>#', $post) === 1, 'converted page title ends with the site name: ' . (preg_match('#<title>[^<]*</title>#', $post, $m) ? $m[0] : 'none'));
+});
+
+test('THM-1: a site name the owner already set is kept, and the title suffix is the fallback', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 4, 'pages' => 2, 'shortlinks' => false], 'stop_after' => 'analyze', 'identity' => false, 'prepare' => static function (array $wp): void {
+        foreach ($wp['routes']->getArrayCopy() as $key => $route) {
+            if (is_array($route) && str_contains((string) $route[1], 'og:site_name')) {
+                $wp['routes'][$key] = [$route[0], str_replace('<meta property="og:site_name" content="Example Parish">', '', $route[1])];
+            }
+        }
+    }]);
+    assert_same('Example Parish', $run['analysis']['identity']['site_name']['value']);
+    assert_contains('title', $run['analysis']['identity']['site_name']['source']);
+    $run['settings']->update(['site_name' => 'My Own Name']);
+    $result = $run['map']->applyIdentity($run['settings'], ['site_name', 'tagline']);
+    assert_same('kept', $result['site_name']);
+    assert_same('saved', $result['tagline']);
+    assert_same('My Own Name', $run['settings']->get('site_name'));
+});
 
 test('TEST-0: the fake WordPress fixture crawls and exposes its routes', function (): void {
     $run = migrate_fake_site(['wp' => ['posts' => 5, 'pages' => 2], 'stop_after' => 'crawl']);

@@ -91,10 +91,52 @@ final class ImportMap
         if ($map['pages_total'] === 0) {
             throw new RuntimeException('There are no imported pages to analyse. Import a site first.');
         }
+        // THM-1: the footer (offered as a setting) and sidebar (reported) come from the largest layout that has them.
+        $map['identity'] ??= [];
+        foreach ($map['clusters'] as $cluster) {
+            $chrome = (array) ($cluster['chrome'] ?? []);
+            if (!isset($map['identity']['footer_html']) && ($chrome['footer']['html'] ?? '') !== '') {
+                $map['identity']['footer_html'] = ['value' => (string) $chrome['footer']['html'], 'source' => 'the footer of the ' . $cluster['kind'] . ' layout'];
+            }
+            if (!isset($map['sidebar']) && isset($chrome['sidebar'])) {
+                $map['sidebar'] = ['selector' => (string) $chrome['sidebar']['selector'], 'layout' => (string) $cluster['id']];
+            }
+        }
         $map['created_at'] = gmdate('c');
         $this->save($map);
 
         return $map;
+    }
+
+    /**
+     * THM-1: save the chosen identity fields to Site settings, except those the
+     * owner already changed. Returns field => 'saved' | 'kept' (owner's value)
+     * | 'unavailable'.
+     *
+     * @param string[] $fields
+     * @return array<string, string>
+     */
+    public function applyIdentity(SiteSettings $settings, array $fields): array
+    {
+        $identity = (array) (($this->load() ?? [])['identity'] ?? []);
+        $result = [];
+        foreach ($fields as $field) {
+            $field = (string) $field;
+            if (!isset($identity[$field]['value'])) {
+                $result[$field] = 'unavailable';
+            } elseif ($settings->isCustomized($field)) {
+                $result[$field] = 'kept';
+            } else {
+                try {
+                    $settings->update([$field => $identity[$field]['value']]);
+                    $result[$field] = 'saved';
+                } catch (RuntimeException) {
+                    $result[$field] = 'unavailable';
+                }
+            }
+        }
+
+        return $result;
     }
 
     /** A top-level folder page whose content is mostly a list of linked post teasers. */

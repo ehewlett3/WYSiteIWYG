@@ -1,0 +1,8 @@
+{
+  "id": "members-consumer",
+  "name": "Members consumer",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Test plugin that uses the members service of another plugin.",
+  "requires": { "php": ["json"], "plugins": ["members"] }
+}

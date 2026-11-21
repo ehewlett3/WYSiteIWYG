@@ -311,8 +311,14 @@ test('PLG-1: every plugin PHP file and the plugins folder are protected from dir
     $edit = dirname(__DIR__);
     $files = array_merge(glob($edit . '/plugins/*/*.php') ?: [], glob($edit . '/plugins/*/*/*.php') ?: [], glob(__DIR__ . '/fixtures/plugins/*/*.php') ?: []);
     foreach ($files as $file) {
-        $head = "<?php\ndefined('WYSITE_APP') || exit;";
-        assert_same($head, substr((string) file_get_contents($file), 0, strlen($head)), $file);
+        if (basename($file) === 'include.php') {
+            // An include facade is required by separate PHP apps, so it defines WYSITE_APP instead of exiting
+            // (it is still unreachable from the web through plugins/.htaccess).
+            assert_contains("defined('WYSITE_APP') || define('WYSITE_APP', true);", (string) file_get_contents($file), $file);
+            continue;
+        }
+        // The guard is the first statement; PHP only allows declare()/namespace before it.
+        assert_true(preg_match('/\A<\?php\n(?:declare\(strict_types=1\);\n\n)?(?:namespace [A-Za-z0-9_\\\\]+;\n\n)?defined\(\'WYSITE_APP\'\) \|\| exit;/', (string) file_get_contents($file)) === 1, $file);
     }
     $htaccess = (string) file_get_contents($edit . '/plugins/.htaccess');
     assert_contains('RewriteRule ^ - [F]', $htaccess);

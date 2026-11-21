@@ -725,7 +725,7 @@ final class BlockRepository
 
                 $relative = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($root)), '/');
                 if ($file->isDir()) {
-                    if (in_array($relative, ['edit', 'assets'], true)) {
+                    if (in_array($relative, ['edit', 'assets'], true) || SiteType::isSkipped($relative)) {
                         return false;
                     }
                     foreach ($excluded as $path) {

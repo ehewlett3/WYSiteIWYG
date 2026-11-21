@@ -144,7 +144,7 @@ final class MediaLibrary
             function (\SplFileInfo $file): bool {
                 $rel = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($this->rootPath)), '/');
                 // Pages, imported files and stylesheets; never the editor's own state.
-                return !str_starts_with($file->getFilename(), '.') && !str_starts_with($rel, 'edit/storage') && !str_starts_with($rel, 'edit/tests') && !str_starts_with($rel, 'edit/assets');
+                return !str_starts_with($file->getFilename(), '.') && !SiteType::isSkipped($rel) && !str_starts_with($rel, 'edit/storage') && !str_starts_with($rel, 'edit/tests') && !str_starts_with($rel, 'edit/assets');
             }
         ));
         foreach ($iterator as $file) {

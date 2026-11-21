@@ -115,7 +115,9 @@ use function WYSiteIWYG\h;
                     break;
                 }
             }
-            $systemRows = array_merge($systemRows, $systemCheck->probe($app['siteOrigin'] . $siteBaseUrl, $flat));
+            $probeRows = $systemCheck->probe($app['siteOrigin'] . $siteBaseUrl, $flat);
+            \WYSiteIWYG\SiteType::recordStorageProbe($app['editPath'], $probeRows);
+            $systemRows = array_merge($systemRows, $probeRows);
         }
       ?>
       <section class="wysite-panel" id="manager-system">

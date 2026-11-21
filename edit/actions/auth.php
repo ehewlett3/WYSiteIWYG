@@ -105,6 +105,8 @@ $routes['install'] = [
             }
 
             $gate->ensureAllowed($clientIp);
+            // INST-2: look at the folder before the demo (or anything else) adds files.
+            $siteType = \WYSiteIWYG\SiteType::detect($rootPath);
             try {
                 if ($tokenRequired && !$installToken->verify((string) ($data['setup_token'] ?? ''))) {
                     throw new RuntimeException('The setup token was not correct. Copy it from ' . \WYSiteIWYG\InstallToken::RELATIVE_PATH . ' on the server.');
@@ -128,7 +130,19 @@ $routes['install'] = [
                 Flash::push('success', demo_deploy_message($deployed) . ' Delete it anytime from the Manager.');
             }
 
-            redirect($appUrl . '/index.php');
+            $editPath = $ctx['app']['editPath'];
+            \WYSiteIWYG\SiteType::store($editPath, $siteType);
+            // Is edit/storage/ readable over HTTP (nginx, Caddy ignore .htaccess)? A
+            // failure shows a blocking banner on every dashboard page until fixed.
+            if ($ctx['app']['siteOrigin'] !== '') {
+                \WYSiteIWYG\SiteType::recordStorageProbe($editPath, $systemCheck->probe($ctx['app']['siteOrigin'] . $ctx['siteBaseUrl']));
+                if (\WYSiteIWYG\SiteType::load($editPath)['storage_exposed']) {
+                    Flash::push('error', 'Private files are publicly readable. edit/storage/ can be downloaded by anyone on this server, including password hashes. Fix this before you continue; see the warning on every page.');
+                }
+            }
+
+            Flash::push('success', \WYSiteIWYG\SiteType::welcome($siteType));
+            redirect(\WYSiteIWYG\Dashboard::firstRunUrl($appUrl, $siteType));
         }
 
         ob_start();

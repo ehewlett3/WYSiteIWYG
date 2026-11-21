@@ -831,3 +831,34 @@ test('MEM: plugin files are guarded, have no inline script and use the PluginCon
     assert_contains('define(\'WYSITE_APP\'', (string) file_get_contents($dir . '/include.php'), 'the facade boots what it needs');
     assert_true(is_file($dir . '/assets/admin.js'));
 });
+
+test('REVIEW-a: disabling Members warns that protected folders answer 404 for everyone', function (): void {
+    $site = members_gate_site();
+    try {
+        $warning = $site['plugins']->disableWarning('members');
+        assert_contains('wiki/', (string) $warning);
+        assert_contains('404 for everyone', (string) $warning);
+        assert_contains('do not become public', (string) $warning);
+
+        $row = array_values(array_filter($site['plugins']->plugins(), static fn(array $p): bool => $p['id'] === 'members'))[0];
+        assert_same($warning, $row['disableWarning']);
+
+        // The Plugins screen shows it on the page and in the confirm (no inline script).
+        $app = ['plugins' => $site['plugins']];
+        $appUrl = '/edit';
+        $user = ['is_admin' => true];
+        ob_start();
+        include dirname(__DIR__) . '/views/settings/plugins.php';
+        $html = (string) ob_get_clean();
+        assert_contains('404 for everyone', $html);
+        assert_contains('data-wysite-confirm="Disable Members?', $html);
+        assert_true(preg_match('/data-wysite-confirm="[^"]*404 for everyone/', $html) === 1, 'confirm repeats the warning');
+        assert_not_contains('<script', $html);
+
+        // With no protected folders there is nothing to warn about.
+        $site['folders']->unprotect('wiki');
+        assert_same(null, $site['plugins']->disableWarning('members'));
+    } finally {
+        plugin_site_done($site);
+    }
+});

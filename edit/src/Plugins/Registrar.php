@@ -55,6 +55,8 @@ final class Registrar
     private array $services = [];
     /** @var callable[] */
     private array $excludeProviders = [];
+    /** @var callable|null */
+    private $disableWarning = null;
 
     public function __construct(string $pluginId)
     {
@@ -240,6 +242,21 @@ final class Registrar
     public function excludePaths(callable $provider): void
     {
         $this->excludeProviders[] = $provider;
+    }
+
+    /**
+     * $provider(PluginContext $ctx): ?string. A plain sentence the Plugins screen
+     * shows (and repeats in the confirm) before an admin disables this plugin;
+     * null or '' when disabling has no side effects worth stating.
+     */
+    public function disableWarning(callable $provider): void
+    {
+        $this->disableWarning = $provider;
+    }
+
+    public function disableWarningProvider(): ?callable
+    {
+        return $this->disableWarning;
     }
 
     public function service(string $name, object $service): void

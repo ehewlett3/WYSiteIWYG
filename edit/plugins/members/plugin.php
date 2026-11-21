@@ -73,6 +73,16 @@ return static function (Registrar $r): void {
     // Protected folders stay out of page scans, the sitemap and imports.
     $r->excludePaths(static fn(PluginContext $ctx): array => $folders()->paths());
 
+    $r->disableWarning(static function () use ($folders): ?string {
+        $paths = $folders()->paths();
+        if ($paths === []) {
+            return null;
+        }
+
+        return 'Members protects ' . implode(', ', array_map(static fn(string $p): string => trim($p, '/') . '/', $paths))
+            . '. While Members is disabled every protected folder answers 404 for everyone, signed in or not. The folders do not become public. They work again when Members is enabled.';
+    });
+
     $admin = new Admin($api, $folders);
     $r->adminPage('members', 'Members', [$admin, 'render'], ['nav' => true, 'scripts' => ['admin.js']]);
     foreach ($admin->actions() as $name => $handler) {

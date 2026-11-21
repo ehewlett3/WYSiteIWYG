@@ -14,6 +14,9 @@ use function WYSiteIWYG\h;
         $current = $settings->all();
     ?>
     <main class="wysite-dashboard">
+      <div class="wysite-hero-actions">
+        <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=plugins">Plugins</a>
+      </div>
       <form method="post" action="<?= h($appUrl) ?>/index.php?action=save-settings" class="wysite-form" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
 

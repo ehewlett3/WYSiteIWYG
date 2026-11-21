@@ -45,12 +45,18 @@ final class ImportDedupe
 
         $groups = [];
         $reclaimable = 0;
+        // PLG-1: files a plugin references (outside page HTML) are never merged away.
+        $pluginUsed = array_flip(Plugins\MediaReferences::paths());
         foreach ($byHash as $paths) {
             if (count($paths) < 2) {
                 continue;
             }
             usort($paths, fn(string $a, string $b): int => $this->keeperScore($a) <=> $this->keeperScore($b));
             $keeper = array_shift($paths);
+            $paths = array_values(array_filter($paths, static fn(string $path): bool => !isset($pluginUsed[$path])));
+            if ($paths === []) {
+                continue;
+            }
             $bytes = (int) filesize($this->rootPath . '/' . $keeper);
             $groups[] = ['keeper' => $keeper, 'duplicates' => $paths, 'bytes' => $bytes * count($paths)];
             $reclaimable += $bytes * count($paths);

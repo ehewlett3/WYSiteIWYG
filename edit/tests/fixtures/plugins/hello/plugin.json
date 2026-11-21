@@ -1,0 +1,8 @@
+{
+  "id": "hello",
+  "name": "Hello",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Test plugin exercising every Registrar v1 hook.",
+  "requires": { "php": ["json"], "plugins": [] }
+}

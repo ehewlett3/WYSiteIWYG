@@ -1,0 +1,23 @@
+# Written by WYSiteIWYG. Plugin code, views and data are private: only static
+# files in <id>/assets/ are served (dashboard-side JS/CSS/images). Every plugin
+# PHP file also starts with `defined('WYSITE_APP') || exit;` for servers that
+# ignore this file (nginx).
+Options -Indexes
+<IfModule mod_php.c>
+  php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+  php_flag engine off
+</IfModule>
+<IfModule mod_php8.c>
+  php_flag engine off
+</IfModule>
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule (^|/)\. - [F]
+  RewriteRule ^[a-z0-9-]+/assets/[^?]+\.(?i:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf)$ - [L]
+  RewriteRule ^ - [F]
+</IfModule>
+<IfModule !mod_rewrite.c>
+  Require all denied
+</IfModule>

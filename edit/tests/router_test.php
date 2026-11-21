@@ -32,6 +32,8 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'delete-demo', 'search-replace', 'media-trash', 'media', 'revision-diff', 'activity',
     // the bottom view router
     'dashboard', 'themes', 'manager', 'ai', 'users', 'account', 'settings',
+    // PLG-1/PLG-2: Settings → Plugins and the editor's embed list
+    'plugins', 'plugin-enable', 'plugin-disable', 'plugin-settings-save', 'embeds-list',
 ];
 
 const ROUTER_TEST_ADMIN_ACTIONS = [
@@ -45,10 +47,11 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'restore-backup', 'save-ai-settings', 'save-settings', 'save-theme-variables', 'search-replace',
     'section-styles-gc', 'set-block-access', 'set-builder-theme', 'set-dashboard-theme', 'set-role', 'site-export',
     'template-from-page', 'theme-export', 'theme-import', 'update-password', 'wxr-import',
+    'plugin-enable', 'plugin-disable', 'plugin-settings-save',
 ];
 
 // Admin-only views: editors were redirected to the dashboard instead of an error.
-const ROUTER_TEST_ADMIN_VIEWS = ['manager', 'ai', 'users', 'settings'];
+const ROUTER_TEST_ADMIN_VIEWS = ['manager', 'ai', 'users', 'settings', 'plugins'];
 
 // POST routes allowed to skip the router's CSRF check, with the reason.
 const ROUTER_TEST_CSRF_ALLOWLIST = [

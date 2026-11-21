@@ -23,6 +23,12 @@ $action = is_string($action) && $action !== '' ? $action : 'dashboard';
 
 $router = Dashboard::router();
 
+// PLG-1: plugin admin pages/actions (?action=plugin… → their router names), and
+// due plugin schedules run lazily once the response has been sent.
+Dashboard::registerPlugins($router, $app['plugins']);
+$action = $app['plugins']->resolveAction($action, $_GET);
+register_shutdown_function(static fn() => Dashboard::runPluginSchedules($app['plugins']));
+
 // Defense in depth on top of CSRF tokens and SameSite cookies (dispatch checks it too).
 $router->rejectCrossSite();
 

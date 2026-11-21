@@ -30,6 +30,7 @@ foreach (['Support', 'UrlLocalizer', 'BlockRepository', 'ExternalSiteImporter', 
 foreach (glob($editPath . '/src/*.php') ?: [] as $file) {
     require_once $file;
 }
+require_once $editPath . '/src/Plugins/autoload.php';
 
 require_once __DIR__ . '/lib.php';
 

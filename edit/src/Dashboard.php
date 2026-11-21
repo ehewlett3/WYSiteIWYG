@@ -29,10 +29,57 @@ final class Dashboard
     ];
 
     /** Route files in edit/actions/, one per dashboard area. */
-    public const AREAS = ['auth', 'pages', 'blocks', 'themes', 'import', 'importmap', 'media', 'tools', 'users', 'settings', 'ai'];
+    public const AREAS = ['auth', 'pages', 'blocks', 'themes', 'import', 'importmap', 'media', 'tools', 'users', 'settings', 'ai', 'plugins'];
 
     /** @var array<int, array{id:string, label:string, params:array<string,string>, admin:bool}> */
     private static array $extraNavItems = [];
+
+    /** @var array<int, array{0:string, 1:string}> extra ['css'|'js', href] for the layout head (plugin pages) */
+    private static array $assets = [];
+
+    /** PLG-1: add a stylesheet or deferred script (a same-origin file, never inline) to this page's head. */
+    public static function addAsset(string $kind, string $href): void
+    {
+        if (in_array($kind, ['css', 'js'], true) && !in_array([$kind, $href], self::$assets, true)) {
+            self::$assets[] = [$kind, $href];
+        }
+    }
+
+    /** @return array<int, array{0:string, 1:string}> */
+    public static function assets(): array
+    {
+        return self::$assets;
+    }
+
+    /**
+     * PLG-1: plugin admin pages and actions become routes (same enforcement as
+     * core ones); their pages render inside layout().
+     */
+    public static function registerPlugins(Router $router, Plugins\PluginManager $plugins): void
+    {
+        $plugins->registerRoutes($router, static function (string $title, string $body, array $ctx, ?string $navActive, array $assets): void {
+            foreach ($assets as [$kind, $href]) {
+                self::addAsset($kind, $href);
+            }
+            \layout($title, '<main class="wysite-dashboard wysite-plugin-page">' . $body . '</main>', $ctx['appUrl'], $ctx['siteTitle'], $ctx['user'], $navActive);
+        });
+    }
+
+    /**
+     * PLG-1: run due plugin schedules once the response is out (the lazy
+     * runner; `php edit/cli.php cron` is the reliable one).
+     */
+    public static function runPluginSchedules(Plugins\PluginManager $plugins): void
+    {
+        if (function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        }
+        try {
+            $plugins->runDueSchedules();
+        } catch (Throwable $error) {
+            error_log('WYSiteIWYG: plugin schedules failed: ' . $error->getMessage());
+        }
+    }
 
     /** @return array<string, mixed> */
     public static function context(array $app, string $action): array
@@ -277,6 +324,9 @@ function layout(string $title, string $body, string $appUrl, string $siteTitle, 
   <link rel="stylesheet" href="<?= h($appUrl) ?>/assets/editor.css">
   <?php if (!empty($GLOBALS['WYSITE_DASHBOARD_CSS'])): ?><style><?= $GLOBALS['WYSITE_DASHBOARD_CSS'] ?></style><?php endif; ?>
   <script src="<?= h($appUrl) ?>/assets/dashboard.js" defer></script>
+  <?php foreach (Dashboard::assets() as [$assetKind, $assetHref]): ?>
+    <?php if ($assetKind === 'css'): ?><link rel="stylesheet" href="<?= h($assetHref) ?>"><?php else: ?><script src="<?= h($assetHref) ?>" defer></script><?php endif; ?>
+  <?php endforeach; ?>
 </head>
 <body class="wysite-app-shell">
   <div class="wysite-shell">

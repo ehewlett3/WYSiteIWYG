@@ -132,6 +132,7 @@ final class ThemeManager
                 'description' => $meta['description'] ?? '',
                 'inspiration' => $meta['inspiration'] ?? '',
                 'preview_blurb' => $meta['preview_blurb'] ?? '',
+                'generated' => (string) ($meta['generated'] ?? ''),
                 'has_dashboard' => isset($meta['dashboard']) && is_array($meta['dashboard']),
                 'variables' => $this->normalizeVariables($meta['variables'] ?? []),
             ];
@@ -484,44 +485,7 @@ final class ThemeManager
         $dir = $this->themePath($id);
 
         try {
-            $variables = [];
-            foreach (is_array($meta['variables'] ?? null) ? $meta['variables'] : [] as $variable) {
-                if (!is_array($variable)) {
-                    continue;
-                }
-                $type = ($variable['type'] ?? '') === 'font' ? 'font' : 'color';
-                $varName = (string) ($variable['name'] ?? '');
-                $default = self::cleanVariableValue($type, (string) ($variable['default'] ?? ''));
-                if (preg_match('/^[a-z0-9-]{1,40}$/', $varName) !== 1 || $default === '' || !str_contains($css, 'var(--' . $varName)) {
-                    continue;
-                }
-                $variables[] = ['name' => $varName, 'label' => self::clipText((string) ($variable['label'] ?? $varName), 40), 'type' => $type, 'default' => $default];
-                if (count($variables) >= 8) {
-                    break;
-                }
-            }
-
-            $dashboard = [];
-            foreach (['bg', 'surface', 'ink', 'muted', 'line', 'accent', 'accent-2', 'shadow', 'app-bg', 'font-sans', 'font-serif'] as $key) {
-                $value = trim((string) ($meta['dashboard'][$key] ?? ''));
-                if ($value !== '' && strlen($value) <= 200 && preg_match('/[;{}<>\\\\]|\/\*|url\s*\(|expression|@import/i', $value) !== 1) {
-                    $dashboard[$key] = $value;
-                }
-            }
-
-            $manifest = [
-                'name' => $name,
-                'description' => self::clipText((string) ($meta['description'] ?? ''), 200) ?: 'Theme designed with AI assistance.',
-                'inspiration' => self::clipText((string) ($meta['inspiration'] ?? ''), 120),
-                'preview_blurb' => self::clipText((string) ($meta['preview_blurb'] ?? ''), 160),
-                'generated' => 'ai',
-            ];
-            if (count($dashboard) >= 4) {
-                $manifest['dashboard'] = $dashboard;
-            }
-            if ($variables !== []) {
-                $manifest['variables'] = $variables;
-            }
+            $manifest = $this->generatedManifest($name, $meta, $css);
 
             Filesystem::atomicWrite($dir . '/theme.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
             Filesystem::atomicWrite($dir . '/site.css', "/* " . str_replace('*/', '', $name) . " — generated with AI assistance. */\n" . self::sanitizeGeneratedCss($css) . "\n");
@@ -540,6 +504,194 @@ final class ThemeManager
         }
 
         return $id;
+    }
+
+    /** How many previous versions of a theme are kept (THM-5). */
+    private const MAX_VERSIONS = 20;
+
+    /** @return string[] the files of a theme that make up one version (top-level files, not assets) */
+    private function versionFiles(string $id): array
+    {
+        $files = [];
+        foreach (scandir($this->themePath($id)) ?: [] as $name) {
+            if ($name[0] !== '.' && is_file($this->themePath($id) . '/' . $name) && preg_match('/\.(json|css|html)$/', $name) === 1) {
+                $files[] = $name;
+            }
+        }
+
+        return $files;
+    }
+
+    /**
+     * THM-5: keep what the theme is now as the next version, in
+     * edit/themes/<id>/.versions/<n>/ (theme.json, site.css, the templates).
+     *
+     * @return int the version number
+     */
+    public function snapshotVersion(string $id, string $note = ''): int
+    {
+        $this->assertThemeIsValid($id);
+        $base = $this->themePath($id) . '/.versions';
+        Filesystem::ensureDirectory($base);
+        $existing = array_map('intval', array_filter(scandir($base) ?: [], static fn(string $n): bool => ctype_digit($n)));
+        $n = ($existing === [] ? 0 : max($existing)) + 1;
+        $dir = $base . '/' . $n;
+        Filesystem::ensureDirectory($dir);
+        foreach ($this->versionFiles($id) as $file) {
+            Filesystem::atomicWrite($dir . '/' . $file, (string) file_get_contents($this->themePath($id) . '/' . $file));
+        }
+        Filesystem::atomicWrite($dir . '/.version', json_encode(['n' => $n, 'created_at' => gmdate('c'), 'note' => self::clipText($note, 200)], JSON_UNESCAPED_SLASHES) . "\n");
+        foreach (array_slice(array_values($existing), 0, max(0, count($existing) + 1 - self::MAX_VERSIONS)) as $old) {
+            $this->deleteDirectory($base . '/' . $old);
+        }
+
+        return $n;
+    }
+
+    /** @return list<array{n:int, created_at:string, note:string}> newest first */
+    public function versions(string $id): array
+    {
+        $this->assertThemeIsValid($id);
+        $base = $this->themePath($id) . '/.versions';
+        $out = [];
+        foreach (is_dir($base) ? (scandir($base) ?: []) : [] as $n) {
+            $info = ctype_digit($n) && is_file($base . '/' . $n . '/.version') ? json_decode((string) file_get_contents($base . '/' . $n . '/.version'), true) : null;
+            if (is_array($info)) {
+                $out[] = ['n' => (int) $n, 'created_at' => (string) ($info['created_at'] ?? ''), 'note' => (string) ($info['note'] ?? '')];
+            }
+        }
+        usort($out, static fn(array $a, array $b): int => $b['n'] <=> $a['n']);
+
+        return $out;
+    }
+
+    /**
+     * THM-5: write a revised design into an existing AI-designed theme as a new
+     * version. The theme as it was is kept first; a design that does not validate
+     * leaves the theme as it was.
+     *
+     * @param array<string,string> $templates kind => HTML
+     * @return int the version number the previous design was kept as
+     */
+    public function reviseGeneratedTheme(string $id, array $meta, string $css, array $templates, string $note = ''): int
+    {
+        $current = $this->themeMeta($id);
+        if (($current['generated'] ?? '') !== 'ai') {
+            throw new RuntimeException('Only a theme designed with AI can be revised this way.');
+        }
+        $kept = $this->snapshotVersion($id, $note);
+        $dir = $this->themePath($id);
+        try {
+            $new = $this->generatedManifest((string) $current['name'], $meta, $css);
+            $manifest = array_replace($current, $new);
+            if (!isset($new['variables'])) {
+                unset($manifest['variables']); // the revised stylesheet may no longer use them
+            }
+            Filesystem::atomicWrite($dir . '/theme.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
+            Filesystem::atomicWrite($dir . '/site.css', "/* " . str_replace('*/', '', (string) $current['name']) . " — generated with AI assistance. */\n" . self::sanitizeGeneratedCss($css) . "\n");
+            foreach ($templates as $kind => $html) {
+                if (in_array($kind, ['page', 'home'], true)) {
+                    Filesystem::atomicWrite($dir . '/' . self::TEMPLATE_FILES[$kind], self::sanitizeGeneratedTemplate($html) . "\n");
+                }
+            }
+            $this->themeListCache = null;
+            $this->assertThemeIsValid($id);
+        } catch (\Throwable $error) {
+            $this->restoreVersionFiles($id, $kept);
+            throw $error;
+        }
+
+        return $kept;
+    }
+
+    /** THM-5: put version $n back; the design as it is now is kept as a new version first, so a revert can be undone. */
+    public function revertToVersion(string $id, int $n): void
+    {
+        if (!in_array($n, array_column($this->versions($id), 'n'), true)) {
+            throw new RuntimeException('There is no version ' . $n . ' of this theme.');
+        }
+        $this->snapshotVersion($id, 'Before going back to version ' . $n);
+        $this->restoreVersionFiles($id, $n);
+    }
+
+    private function restoreVersionFiles(string $id, int $n): void
+    {
+        $from = $this->themePath($id) . '/.versions/' . $n;
+        foreach (scandir($from) ?: [] as $file) {
+            if ($file[0] !== '.' && is_file($from . '/' . $file)) {
+                Filesystem::atomicWrite($this->themePath($id) . '/' . $file, (string) file_get_contents($from . '/' . $file));
+            }
+        }
+        // A home template added by a later version is not part of this one.
+        foreach (['home.html'] as $optional) {
+            if (!is_file($from . '/' . $optional) && is_file($this->themePath($id) . '/' . $optional)) {
+                @unlink($this->themePath($id) . '/' . $optional);
+            }
+        }
+        $this->themeListCache = null;
+    }
+
+    /** The files of a theme as the model sees them (for a revision request). */
+    public function designFiles(string $id): array
+    {
+        $dir = $this->themePath($id);
+        $templates = [];
+        foreach (['page', 'home'] as $kind) {
+            if (is_file($dir . '/' . self::TEMPLATE_FILES[$kind])) {
+                $templates[$kind] = (string) file_get_contents($dir . '/' . self::TEMPLATE_FILES[$kind]);
+            }
+        }
+
+        return [
+            'meta' => $this->themeMeta($id),
+            'css' => (string) @file_get_contents($dir . '/site.css'),
+            'templates' => $templates,
+        ];
+    }
+
+    /** theme.json for a generated theme: only vetted fields of the model's metadata. */
+    private function generatedManifest(string $name, array $meta, string $css): array
+    {
+        $variables = [];
+        foreach (is_array($meta['variables'] ?? null) ? $meta['variables'] : [] as $variable) {
+            if (!is_array($variable)) {
+                continue;
+            }
+            $type = ($variable['type'] ?? '') === 'font' ? 'font' : 'color';
+            $varName = (string) ($variable['name'] ?? '');
+            $default = self::cleanVariableValue($type, (string) ($variable['default'] ?? ''));
+            if (preg_match('/^[a-z0-9-]{1,40}$/', $varName) !== 1 || $default === '' || !str_contains($css, 'var(--' . $varName)) {
+                continue;
+            }
+            $variables[] = ['name' => $varName, 'label' => self::clipText((string) ($variable['label'] ?? $varName), 40), 'type' => $type, 'default' => $default];
+            if (count($variables) >= 8) {
+                break;
+            }
+        }
+
+        $dashboard = [];
+        foreach (['bg', 'surface', 'ink', 'muted', 'line', 'accent', 'accent-2', 'shadow', 'app-bg', 'font-sans', 'font-serif'] as $key) {
+            $value = trim((string) ($meta['dashboard'][$key] ?? ''));
+            if ($value !== '' && strlen($value) <= 200 && preg_match('/[;{}<>\\\\]|\/\*|url\s*\(|expression|@import/i', $value) !== 1) {
+                $dashboard[$key] = $value;
+            }
+        }
+
+        $manifest = [
+            'name' => $name,
+            'description' => self::clipText((string) ($meta['description'] ?? ''), 200) ?: 'Theme designed with AI assistance.',
+            'inspiration' => self::clipText((string) ($meta['inspiration'] ?? ''), 120),
+            'preview_blurb' => self::clipText((string) ($meta['preview_blurb'] ?? ''), 160),
+            'generated' => 'ai',
+        ];
+        if (count($dashboard) >= 4) {
+            $manifest['dashboard'] = $dashboard;
+        }
+        if ($variables !== []) {
+            $manifest['variables'] = $variables;
+        }
+
+        return $manifest;
     }
 
     /**

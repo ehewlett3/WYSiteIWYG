@@ -436,55 +436,6 @@
   });
 })();
 
-// --- AI theme design: submit in the background so a long model call shows
-// progress and a failure keeps what the admin typed (plain POST still works) ---
-(() => {
-  const form = document.querySelector("[data-wysite-ai-theme-form]");
-  if (!form || !window.fetch || !window.FormData) return;
-
-  const status = form.querySelector("[data-wysite-ai-theme-status]");
-  const button = form.querySelector('button[type="submit"]');
-  const setStatus = (message, isError) => {
-    if (!status) return;
-    status.hidden = false;
-    status.textContent = message;
-    status.classList.toggle("is-error", Boolean(isError));
-  };
-
-  form.addEventListener("submit", async (event) => {
-    if (event.defaultPrevented) return;
-    event.preventDefault();
-
-    const started = Date.now();
-    const tick = () => {
-      const seconds = Math.round((Date.now() - started) / 1000);
-      setStatus(`Designing the theme… ${seconds}s. This usually takes one to four minutes; keep this tab open.`);
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    if (button) button.disabled = true;
-
-    try {
-      const response = await fetch(form.action, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-        body: new FormData(form),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.ok === false) {
-        throw new Error(data.message || `The theme could not be designed (HTTP ${response.status}).`);
-      }
-      window.location.href = data.redirect || window.location.href;
-    } catch (error) {
-      setStatus(error.message || "The theme could not be designed.", true);
-      if (button) button.disabled = false;
-    } finally {
-      window.clearInterval(timer);
-    }
-  });
-})();
-
 // --- Managed pages filter (UX-3): text + type, client-side ---
 (() => {
   document.querySelectorAll("[data-wysite-table-filter]").forEach((controls) => {

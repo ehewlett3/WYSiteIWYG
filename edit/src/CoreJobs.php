@@ -60,6 +60,8 @@ final class CoreJobs
             'redirect' => static fn(array $params): string => 'migrate',
         ]);
 
+        AiThemeJob::register($jobs, $s); // THM-5
+
         $jobs->define('import-cleanup', [
             'label' => 'Clean up imported files',
             'params' => static fn(array $input): array => [],
@@ -137,6 +139,12 @@ final class CoreJobs
             'themeImporter' => static fn(): ThemeImporter => $app['themeImporter'] ?? new ThemeImporter($root, $importer(), $themes),
             'searchReplace' => static fn(): SearchReplace => new SearchReplace($repository, $generator),
             'importCleanup' => static fn(): ImportCleanup => $app['importCleanup'] ?? new ImportCleanup($root, $edit),
+            'settings' => $settings,
+            'ai' => static function () use ($app, $edit): AiAssistant {
+                static $fallback = null;
+                return $app['ai'] ?? ($fallback ??= new AiAssistant($edit . '/storage/ai.local.php'));
+            },
+            'aiContext' => static fn(): AiThemeContext => new AiThemeContext($root, $repository, $settings, $themes, $importer(), static fn(): ImportMap => $app['importMap'] ?? new ImportMap($root, $edit, $repository, $generator, $importer())),
             'siteReport' => static fn(): SiteReport => $app['report'] ?? new SiteReport($root, $repository),
             'rescan' => static fn(): SecurityRescan => $app['rescan'] ?? new SecurityRescan($root, $edit, $repository, $settings),
         ];

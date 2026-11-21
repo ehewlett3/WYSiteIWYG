@@ -61,6 +61,15 @@ final class Dashboard
         ];
     }
 
+    /**
+     * Where a freshly installed admin lands. One place, so the Migrate flow can
+     * replace the Manager's import area without touching the installer.
+     */
+    public static function firstRunUrl(string $appUrl, string $siteType = ''): string
+    {
+        return $appUrl . '/index.php?action=manager#manager-import';
+    }
+
     /** The router with every core route from edit/actions/ registered. */
     public static function router(): Router
     {
@@ -289,6 +298,13 @@ function layout(string $title, string $body, string $appUrl, string $siteTitle, 
         <?= render_dashboard_nav($appUrl, $navActive, $user) ?>
       <?php endif; ?>
     </header>
+
+    <?php if (\WYSiteIWYG\SiteType::load(dirname(__DIR__))['storage_exposed']): ?>
+      <div class="wysite-flash wysite-flash--error" role="alert">
+        <strong>Private files are publicly readable.</strong>
+        This server ignores <code>.htaccess</code>, so <code>edit/storage/</code> (accounts, settings, backups) can be downloaded. Deny it in the server configuration, for example nginx: <code>location ~ ^/edit/(storage|tests)/ { deny all; }</code>, then run the check again under Manager &rarr; System status (HTTP checks).
+      </div>
+    <?php endif; ?>
 
     <?php foreach ($flashes as $flash): ?>
       <div class="wysite-flash wysite-flash--<?= h($flash['type']) ?>"><?= render_flash_message((string) $flash['message']) ?></div>

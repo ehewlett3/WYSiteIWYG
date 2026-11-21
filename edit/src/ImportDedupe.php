@@ -288,7 +288,7 @@ final class ImportDedupe
             new \RecursiveDirectoryIterator($this->rootPath, \FilesystemIterator::SKIP_DOTS),
             function (\SplFileInfo $file): bool {
                 $rel = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($this->rootPath)), '/');
-                return !str_starts_with($file->getFilename(), '.') && $rel !== 'edit' && $rel !== 'assets';
+                return !str_starts_with($file->getFilename(), '.') && $rel !== 'edit' && $rel !== 'assets' && !SiteType::isSkipped($rel);
             }
         ));
         foreach ($iterator as $file) {

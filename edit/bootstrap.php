@@ -10,6 +10,9 @@ use WYSiteIWYG\ThemeManager;
 
 require_once __DIR__ . '/src/vendor/autoload.php';
 require_once __DIR__ . '/src/Support.php';
+require_once __DIR__ . '/src/PageVisibility.php';
+require_once __DIR__ . '/src/InstallGate.php';
+require_once __DIR__ . '/src/SiteType.php';
 require_once __DIR__ . '/src/HtmlDocument.php';
 require_once __DIR__ . '/src/RegionSelector.php';
 require_once __DIR__ . '/src/SiteStructureAnalyzer.php';
@@ -152,6 +155,7 @@ return [
     'revisions' => $revisions,
     'backups' => $backups,
     'installToken' => new WYSiteIWYG\InstallToken(__DIR__ . '/storage/install-token.local.php'),
+    'installGate' => new WYSiteIWYG\InstallGate(__DIR__ . '/index.php', WYSiteIWYG\InstallGate::throttleFor(__DIR__ . '/storage/install-throttle.local.php')),
     'rootPath' => $rootPath,
     'editPath' => $editPath,
     'appUrl' => $appUrl,

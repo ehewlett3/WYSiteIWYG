@@ -433,7 +433,7 @@ final class SiteGenerator
         $tags = ['blog' => true];
 
         foreach ($pages as $page) {
-            if (($page['status'] ?? '') === 'draft') {
+            if (!PageVisibility::isListed($page)) {
                 continue;
             }
             foreach ($page['tags'] as $tag) {
@@ -490,6 +490,40 @@ final class SiteGenerator
         }
 
         $this->writeSitemap();
+        $this->syncVisibilityHeaders();
+    }
+
+    /**
+     * VIS-1: an X-Robots-Tag header for every published unlisted page, in a
+     * managed block of the root .htaccess (the block is removed when none are
+     * left). robots.txt is deliberately not used: a Disallow would also reveal
+     * the address.
+     */
+    public function syncVisibilityHeaders(): void
+    {
+        $base = '/' . trim($this->siteBaseUrl, '/');
+        $base = $base === '/' ? '' : $base;
+        $alternatives = [];
+        foreach ($this->repository->listPages() as $page) {
+            if (!PageVisibility::isUnlisted($page) || SitePath::isDraft((string) $page['path'])) {
+                continue;
+            }
+            $path = (string) $page['path'];
+            if (preg_match('/["\r\n]/', $path) === 1) {
+                continue;
+            }
+            $alternatives[] = preg_match('#^(?:(.*)/)?index\.html?$#i', $path, $m) === 1
+                ? ($m[1] === '' ? '(?:/(?:index\.html?)?)?' : preg_quote($m[1], '#') . '(?:/(?:index\.html?)?)?')
+                : preg_quote($path, '#');
+        }
+        sort($alternatives);
+
+        $body = '';
+        if ($alternatives !== []) {
+            $pattern = '^' . preg_quote($base, '#') . '/?(?:' . implode('|', $alternatives) . ')$';
+            $body = "<IfModule mod_headers.c>\n<If \"%{REQUEST_URI} =~ m#" . $pattern . "#\">\nHeader set X-Robots-Tag \"noindex, nofollow\"\n</If>\n</IfModule>";
+        }
+        $this->writeHtaccessBlock('unlisted', $body);
     }
 
     private function tagDir(string $tag): string
@@ -671,10 +705,13 @@ final class SiteGenerator
         $current = is_file($file) ? (string) file_get_contents($file) : '';
         $begin = '# BEGIN WYSiteIWYG ' . $name;
         $end = '# END WYSiteIWYG ' . $name;
-        $block = $begin . "\n" . $body . "\n" . $end . "\n";
+        $block = $body === '' ? '' : $begin . "\n" . $body . "\n" . $end . "\n";
         $pattern = '/' . preg_quote($begin, '/') . '.*?' . preg_quote($end, '/') . '\n?/s';
+        if ($body === '' && preg_match($pattern, $current) !== 1) {
+            return;
+        }
         $next = preg_match($pattern, $current) === 1
-            ? (preg_replace($pattern, $block, $current, 1) ?? $current)
+            ? (preg_replace_callback($pattern, static fn(): string => $block, $current, 1) ?? $current)
             : rtrim($current) . ($current !== '' ? "\n\n" : '') . $block;
 
         if ($next !== $current) {
@@ -730,7 +767,7 @@ final class SiteGenerator
         $x = static fn(string $value): string => htmlspecialchars($value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
         $urls = [];
         foreach ($this->repository->listPages() as $page) {
-            if (($page['paged'] ?? '') !== '' || ($page['status'] ?? '') === 'draft') {
+            if (!PageVisibility::isListed($page)) {
                 continue;
             }
             $mtime = @filemtime($this->rootPath . '/' . $page['path']) ?: time();
@@ -1545,6 +1582,10 @@ final class SiteGenerator
     /** NAV-1: append a link to the shared menu (on every page and template). */
     public function addMenuLink(string $relativePath, string $title): void
     {
+        // VIS-1: automatic menu additions never list an unlisted page.
+        if (PageVisibility::isUnlisted(['visibility' => (string) ($this->repository->getPage($relativePath)['meta']['visibility'] ?? '')])) {
+            return;
+        }
         $url = ltrim($this->repository->publicUrlForPath(SitePath::publicPath($relativePath)), '/');
         $menu = $this->currentMenuHtml();
         $item = '<li><a href="' . h($url === '' ? './' : $url) . '">' . h($title) . '</a></li>';

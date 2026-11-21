@@ -89,6 +89,7 @@ final class BlockRepository
                 'demo' => ($metadata['demo'] ?? '') === '1',
                 'paged' => (string) ($metadata['paged'] ?? ''),
                 'status' => (string) ($metadata['status'] ?? ''),
+                'visibility' => PageVisibility::normalize((string) ($metadata['visibility'] ?? '')),
                 'author' => (string) ($metadata['author'] ?? ''),
                 'image' => (string) ($metadata['image'] ?? ''),
                 'blocks' => array_map(
@@ -200,7 +201,7 @@ final class BlockRepository
         $tag = $tag !== null ? $this->normalizeTag($tag) : null;
 
         foreach ($this->listPages() as $page) {
-            if (($page['tags'] ?? []) === [] || $page['status'] === 'draft' || $page['kind'] !== 'blog-post' && $page['kind'] !== 'page') {
+            if (($page['tags'] ?? []) === [] || !PageVisibility::isListed($page) || $page['kind'] !== 'blog-post' && $page['kind'] !== 'page') {
                 continue;
             }
 
@@ -724,7 +725,7 @@ final class BlockRepository
 
                 $relative = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($root)), '/');
                 if ($file->isDir()) {
-                    if (in_array($relative, ['edit', 'assets'], true)) {
+                    if (in_array($relative, ['edit', 'assets'], true) || SiteType::isSkipped($relative)) {
                         return false;
                     }
                     foreach ($excluded as $path) {

@@ -77,11 +77,19 @@ $routes['install'] = [
             redirect($appUrl . '/index.php');
         }
 
+        // INST-1: no token inside the 30-minute window after edit/index.php landed,
+        // unless WYSITE_INSTALL_TOKEN forces strict mode.
+        $gate = $ctx['app']['installGate'];
+        $tokenRequired = $gate->tokenRequired($installToken->usesEnvironment());
+        $clientIp = (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+
         $tokenError = '';
-        try {
-            $installToken->ensure();
-        } catch (Throwable $error) {
-            $tokenError = $error->getMessage();
+        if ($tokenRequired) {
+            try {
+                $installToken->ensure();
+            } catch (Throwable $error) {
+                $tokenError = $error->getMessage();
+            }
         }
         $siteHasPages = (glob($rootPath . '/*.html') ?: []) !== [] || (glob($rootPath . '/*.htm') ?: []) !== [];
         $systemRows = $systemCheck->run();
@@ -96,12 +104,24 @@ $routes['install'] = [
                 throw new RuntimeException('Your session expired. Refresh and try again.');
             }
 
-            if (!$installToken->verify((string) ($data['setup_token'] ?? ''))) {
-                throw new RuntimeException('The setup token was not correct. Copy it from ' . \WYSiteIWYG\InstallToken::RELATIVE_PATH . ' on the server.');
-            }
+            $gate->ensureAllowed($clientIp);
+            // INST-2: look at the folder before the demo (or anything else) adds files.
+            $siteType = \WYSiteIWYG\SiteType::detect($rootPath);
+            try {
+                if ($tokenRequired && !$installToken->verify((string) ($data['setup_token'] ?? ''))) {
+                    throw new RuntimeException('The setup token was not correct. Copy it from ' . \WYSiteIWYG\InstallToken::RELATIVE_PATH . ' on the server.');
+                }
 
-            $auth->bootstrapAdmin(trim((string) ($data['username'] ?? '')), (string) ($data['password'] ?? ''));
+                $auth->bootstrapAdmin(trim((string) ($data['username'] ?? '')), (string) ($data['password'] ?? ''));
+            } catch (Throwable $error) {
+                $gate->recordFailure($clientIp);
+                throw $error;
+            }
             $installToken->clear();
+            // First entry of the activity log: who set the site up, from where, and how.
+            $ctx['app']['audit']->record(trim((string) ($data['username'] ?? '')), 'install', [
+                'name' => $tokenRequired ? 'setup token' : 'install window',
+            ]);
             $auth->attempt(trim((string) ($data['username'] ?? '')), (string) ($data['password'] ?? ''));
             Flash::push('success', 'WYSiteIWYG is ready. Your admin account has been created.');
 
@@ -110,7 +130,19 @@ $routes['install'] = [
                 Flash::push('success', demo_deploy_message($deployed) . ' Delete it anytime from the Manager.');
             }
 
-            redirect($appUrl . '/index.php');
+            $editPath = $ctx['app']['editPath'];
+            \WYSiteIWYG\SiteType::store($editPath, $siteType);
+            // Is edit/storage/ readable over HTTP (nginx, Caddy ignore .htaccess)? A
+            // failure shows a blocking banner on every dashboard page until fixed.
+            if ($ctx['app']['siteOrigin'] !== '') {
+                \WYSiteIWYG\SiteType::recordStorageProbe($editPath, $systemCheck->probe($ctx['app']['siteOrigin'] . $ctx['siteBaseUrl']));
+                if (\WYSiteIWYG\SiteType::load($editPath)['storage_exposed']) {
+                    Flash::push('error', 'Private files are publicly readable. edit/storage/ can be downloaded by anyone on this server, including password hashes. Fix this before you continue; see the warning on every page.');
+                }
+            }
+
+            Flash::push('success', \WYSiteIWYG\SiteType::welcome($siteType));
+            redirect(\WYSiteIWYG\Dashboard::firstRunUrl($appUrl, $siteType));
         }
 
         ob_start();
@@ -127,18 +159,23 @@ $routes['install'] = [
           </details>
           <form method="post" class="wysite-form">
             <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
+            <?php if ($tokenRequired): ?>
             <label>
               <span>Setup token</span>
               <input type="text" name="setup_token" required autocomplete="off" spellcheck="false">
             </label>
+            <?php endif; ?>
             <?php if ($tokenError !== ''): ?>
               <p class="wysite-flash wysite-flash--error">The setup token could not be created (<?= h($tokenError) ?>). Make <code>edit/storage/</code> writable by the web server, or set the <code>WYSITE_INSTALL_TOKEN</code> environment variable, then reload.</p>
             <?php endif; ?>
             <p class="wysite-muted">
-              <?php if ($installToken->usesEnvironment()): ?>
+              <?php if (!$tokenRequired): ?>
+                No setup token is needed for the first <?= (int) ceil($gate->windowSecondsLeft() / 60) ?> minutes after <code>edit/index.php</code> was uploaded. Create the administrator now; after that, setup asks for a token.
+              <?php elseif ($installToken->usesEnvironment()): ?>
                 Enter the value of the <code>WYSITE_INSTALL_TOKEN</code> environment variable.
               <?php else: ?>
                 To prove you control this server, open <code><?= h(\WYSiteIWYG\InstallToken::RELATIVE_PATH) ?></code> (via SSH, SFTP, or your host's file manager) and copy the token it contains. The file is deleted once setup finishes.
+                Or upload <code>edit/index.php</code> again to reopen setup for 30 minutes.
               <?php endif; ?>
             </p>
             <label>

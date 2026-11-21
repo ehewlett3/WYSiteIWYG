@@ -200,7 +200,7 @@ use function WYSiteIWYG\h;
                   <td><?php if (!$isGenerated): ?><input type="checkbox" name="paths[]" value="<?= h($page['path']) ?>" form="bulk-pages" aria-label="Select <?= h($page['title']) ?>"><?php endif; ?></td>
                   <td>
                     <strong><?= h($page['title']) ?></strong>
-                    <div class="wysite-muted"><?= h($page['path']) ?><?= !empty($page['exclude_template']) ? ' · excluded from template rebuilds' : '' ?></div>
+                    <div class="wysite-muted"><?= h($page['path']) ?><?= !empty($page['exclude_template']) ? ' · excluded from template rebuilds' : '' ?><?= \WYSiteIWYG\PageVisibility::isUnlisted($page) ? ' · <span class="wysite-badge">Unlisted</span>' : '' ?></div>
                   </td>
                   <td><?= h(kind_label($page['kind'])) ?><?= $isGenerated ? ' <span class="wysite-muted">(generated)</span>' : '' ?></td>
                   <td><?= h($page['hashtags'] !== '' ? $page['hashtags'] : '—') ?></td>

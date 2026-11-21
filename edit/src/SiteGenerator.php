@@ -141,6 +141,8 @@ final class SiteGenerator
                     'path' => $candidate['path'],
                     'title' => $title !== '' ? $title : basename($relativePath),
                     'excerpt' => $excerpt,
+                    // As renderPage() does, so a rebuild doesn't change the page's description.
+                    'summary' => $excerpt !== '' ? $excerpt : $this->textSnippet($content),
                     'date' => (string) ($post['date'] ?? '') ?: gmdate('Y-m-d', (int) (@filemtime($this->repository->resolvePath($candidate['path'])) ?: time())),
                     'hashtags' => $this->hashtagsString($tags),
                     'main_menu' => $this->currentMenuHtml(),
@@ -2325,6 +2327,14 @@ final class SiteGenerator
 
     private function injectPageContentSlots(string $template, array $blocks): string
     {
+        // A template derived from a site wraps its slot in page-content markers
+        // already; the slot adds its own, so drop the template's pair (THM-3: a
+        // nested pair made every re-render add another marker to the page).
+        $template = preg_replace(
+            '/<!--\s*WYSITE:BEGIN\s+name="page-content(?:-\d+)?"[^>]*-->\s*(\{\{PAGE_CONTENT_BLOCKS?\}\})\s*<!--\s*WYSITE:END\s+name="page-content(?:-\d+)?"\s*-->/',
+            '$1',
+            $template
+        ) ?? $template;
         $slotCount = substr_count($template, '{{PAGE_CONTENT_BLOCK}}');
         if ($slotCount < 1) {
             return str_replace('{{PAGE_CONTENT_BLOCKS}}', $this->renderPageContentBlocks($blocks), $template);
@@ -2483,6 +2493,12 @@ final class SiteGenerator
 
     private function normalizePageBlockContent(?string $html): string
     {
+        // Stray page-content markers inside a block (left by the nested-marker
+        // render above) are never content: drop them so the page heals on rebuild.
+        if ($html !== null && str_contains($html, 'WYSITE:')) {
+            $html = preg_replace('/\s*<!--\s*WYSITE:(?:BEGIN|END)\s+name="page-content(?:-\d+)?"[^>]*-->\s*/', "\n", $html) ?? $html;
+        }
+
         return $this->stripBlockWrappers($html, ['content-block', 'blog-card'], ['content-stack']);
     }
 

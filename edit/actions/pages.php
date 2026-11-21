@@ -342,7 +342,7 @@ $routes['metadata'] = [
                   <option value="unlisted"<?= \WYSiteIWYG\PageVisibility::normalize((string) ($meta['visibility'] ?? '')) === 'unlisted' ? ' selected' : '' ?>>Unlisted</option>
                 </select>
               </label>
-              <p class="wysite-muted">Anyone with the link can open an unlisted page. It is not a password. Unlisted pages are left out of menus, the sitemap, feeds, the blog and tag pages, and ask search engines not to index them.</p>
+              <p class="wysite-muted">Anyone with the link can open an unlisted page. It is not a password. Saving a page as Unlisted removes its link from the site menu (you can still add it back by hand), and unlisted pages are never added to menus automatically. They are also left out of the sitemap, feeds, the blog and tag pages, and ask search engines not to index them.</p>
               <?php endif; ?>
               <label class="wysite-checkbox">
                 <input type="checkbox" name="exclude_template" value="1" <?= (($meta['exclude_template'] ?? '') === '1') ? 'checked' : '' ?>>
@@ -551,6 +551,12 @@ $routes['save-metadata'] = [
 
         if ($kind !== $page['kind']) {
             $generator->rebuildPage($path);
+        }
+
+        // Unlisted pages are left out of menus: drop an existing menu link when the page becomes unlisted.
+        $removedFromMenu = $generator->removeMenuLinkOnUnlist($path, (string) ($existingMeta['visibility'] ?? ''), (string) ($_POST['visibility'] ?? ''));
+        if ($removedFromMenu !== null) {
+            Flash::push('success', 'Removed ' . $removedFromMenu . ' from the site menu.');
         }
 
         $generator->rebuildTagPages();

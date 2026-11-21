@@ -1217,6 +1217,36 @@ final class SiteGenerator
         }
     }
 
+    /**
+     * VIS-1: a page that has just been set to Unlisted loses its link in the shared
+     * menu (once, on the change; adding it back by hand later is the owner's choice
+     * and is never undone). Returns the page title when a link was removed.
+     */
+    public function removeMenuLinkOnUnlist(string $relativePath, string $oldVisibility, string $newVisibility): ?string
+    {
+        if (PageVisibility::normalize($oldVisibility) === PageVisibility::UNLISTED
+            || PageVisibility::normalize($newVisibility) !== PageVisibility::UNLISTED
+            || !$this->menuLinksTo($relativePath)) {
+            return null;
+        }
+        $url = trim($this->repository->publicUrlForPath($relativePath), '/');
+        $same = function (string $href) use ($url): bool {
+            $href = ltrim(UrlLocalizer::toBaseRelative(html_entity_decode($href, ENT_QUOTES, 'UTF-8'), $this->siteBaseUrl), './');
+            return trim($href, '/') === $url;
+        };
+        $menu = $this->currentMenuHtml();
+        $link = '<a\b[^>]*\bhref="([^"]*)"[^>]*>.*?<\/a>';
+        // A plain <li><a>…</a></li> goes whole; a link inside a sub-menu or bare list item only loses the <a>.
+        $updated = preg_replace_callback('/<li\b[^>]*>\s*' . $link . '\s*<\/li>/is', fn(array $m): string => $same($m[1]) ? '' : $m[0], $menu) ?? $menu;
+        $updated = preg_replace_callback('/' . $link . '/is', fn(array $m): string => $same($m[1]) ? '' : $m[0], $updated) ?? $updated;
+        if ($updated === $menu) {
+            return null;
+        }
+        $this->syncMenu($updated);
+
+        return (string) ($this->repository->getPage($relativePath)['meta']['title'] ?? basename($relativePath));
+    }
+
     /** Re-render one page through the active templates (after a type change). */
     public function rebuildPage(string $relativePath): void
     {

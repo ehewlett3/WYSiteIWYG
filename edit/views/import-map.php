@@ -93,7 +93,7 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
           <h3>Use what was found</h3>
         </div>
       </div>
-      <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-apply" class="wysite-form" data-wysite-confirm="Run the selected steps? A backup is taken first.">
+      <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-apply" class="wysite-form" data-wysite-job="convert" data-wysite-confirm="Run the selected steps? A backup is taken first.">
         <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
         <label class="wysite-checkbox"><input type="checkbox" name="create_theme" value="1" checked><span>Create a theme from this site's layouts (stylesheets, fonts and images are copied into the theme)</span></label>
         <label><span>Theme name</span><input type="text" name="theme_name" placeholder="My imported site"></label>
@@ -103,6 +103,7 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
         <label class="wysite-checkbox"><input type="checkbox" name="convert_pages" value="1" checked><span>Turn every imported page into an editable page, using the content region above</span></label>
         <label class="wysite-checkbox"><input type="checkbox" name="clean_markup" value="1"><span>Clean up page-builder markup in the content (helps when you apply a different theme)</span></label>
         <button class="wysite-button" type="submit">Run</button>
+        <?php include __DIR__ . '/partials/job-progress.php'; ?>
       </form>
     </section>
   <?php endif; ?>

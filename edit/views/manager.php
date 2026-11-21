@@ -75,6 +75,7 @@ use function WYSiteIWYG\h;
             <h3>Demo &amp; bulk actions</h3>
           </div>
         </div>
+        <?php include __DIR__ . '/partials/jobs.php'; /* THM-3: unfinished jobs, Resume */ ?>
         <div class="wysite-hero-actions">
           <?php if (!$hasDemoContent): ?>
           <form method="post" action="<?= h($appUrl) ?>/index.php?action=deploy-demo" data-wysite-confirm="Deploy the demo site? Documentation pages are added at the site root; any existing page at the same path is skipped and left untouched.">

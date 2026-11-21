@@ -142,6 +142,27 @@ test('THM-3: applyTheme() still runs every step inline and matches the job', fun
     assert_same($filesA, $filesB);
 });
 
+test('THM-3: the Manager partial lists unfinished jobs with Resume and Cancel', function (): void {
+    $site = make_site();
+    $site['generator']->createPage('One', 'one');
+    $app = $site + ['editPath' => $site['edit'], 'rootPath' => $site['root']];
+    Jobs::reset();
+    $jobs = Jobs::forApp($app);
+    $id = $jobs->start('rebuild-all', ['backup' => '0']);
+    $jobs->run($id, 0.0);
+    $appUrl = '/edit';
+    $_SESSION = $_SESSION ?? [];
+    ob_start();
+    include dirname(__DIR__) . '/views/partials/jobs.php';
+    $html = (string) ob_get_clean();
+    Jobs::reset();
+    assert_contains('Rebuild every page', $html);
+    assert_contains('name="job" value="' . $id . '"', $html);
+    assert_contains('action=job-run', $html);
+    assert_contains('action=job-cancel', $html);
+    assert_contains('data-wysite-job-progress', $html);
+});
+
 test('THM-3: two requests never run one job at once', function (): void {
     $site = make_site();
     $dir = $site['edit'] . '/storage/jobs';

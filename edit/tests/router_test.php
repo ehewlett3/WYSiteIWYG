@@ -30,6 +30,7 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'import-map', 'import-dedupe-apply', 'import-dedupe-undo', 'import-dedupe', 'rescan-apply', 'rescan',
     'theme-export', 'site-export', 'theme-import', 'redirects-download', 'report', 'purge-preview', 'purge-site',
     'delete-demo', 'search-replace', 'media-trash', 'media', 'revision-diff', 'activity',
+    'job-start', 'job-run', 'job-status', 'job-cancel', // THM-3
     // the bottom view router
     'dashboard', 'themes', 'manager', 'ai', 'users', 'account', 'settings',
 ];
@@ -45,6 +46,7 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'restore-backup', 'save-ai-settings', 'save-settings', 'save-theme-variables', 'search-replace',
     'section-styles-gc', 'set-block-access', 'set-builder-theme', 'set-dashboard-theme', 'set-role', 'site-export',
     'template-from-page', 'theme-export', 'theme-import', 'update-password', 'wxr-import',
+    'job-start', 'job-run', 'job-status', 'job-cancel',
 ];
 
 // Admin-only views: editors were redirected to the dashboard instead of an error.

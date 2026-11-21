@@ -70,10 +70,11 @@ use function WYSiteIWYG\h;
                 </form>
                 <?php endif; ?>
                 <?php if ($user['is_admin']): ?>
-                  <form method="post" action="<?= h($appUrl) ?>/index.php?action=apply-theme" data-wysite-confirm="Apply <?= h($theme['name']) ?>? This rewrites <?= (int) $applyCount ?> page(s)<?= $excludedCount > 0 ? ' (' . (int) $excludedCount . ' excluded page(s) are left as they are)' : '' ?> and the active templates. A backup is taken first.">
+                  <form method="post" action="<?= h($appUrl) ?>/index.php?action=apply-theme" data-wysite-job="apply-theme" data-wysite-confirm="Apply <?= h($theme['name']) ?>? This rewrites <?= (int) $applyCount ?> page(s)<?= $excludedCount > 0 ? ' (' . (int) $excludedCount . ' excluded page(s) are left as they are)' : '' ?> and the active templates. A backup is taken first.">
                     <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
                     <input type="hidden" name="theme" value="<?= h($theme['id']) ?>">
                     <button class="wysite-button" type="submit">Apply Theme</button>
+                    <?php include __DIR__ . '/partials/job-progress.php'; ?>
                   </form>
                   <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=theme-export&theme=<?= rawurlencode($theme['id']) ?>">Export</a>
                   <?php if ($theme['id'] !== $currentTheme['id'] && $theme['id'] !== $themes->defaultThemeId()): ?>

@@ -40,3 +40,14 @@ test('REVIEW-c: a rebuild keeps the same menu current-page mark as a theme apply
         assert_same($before, $after, $path . ' identical after rebuild');
     }
 });
+
+test('REVIEW: a fresh install publishes assets/site.css when the first page or a plugin page renders', function (): void {
+    $site = make_site();
+    assert_true(!is_file($site['root'] . '/assets/site.css'));
+    $site['generator']->renderVirtualPage('members/login', 'Sign in', '<p>x</p>');
+    assert_true(is_file($site['root'] . '/assets/site.css'), 'virtual page publishes the stylesheet');
+
+    $other = make_site();
+    $other['generator']->createPage('Hello', 'hello');
+    assert_true(is_file($other['root'] . '/assets/site.css'), 'a new page publishes the stylesheet');
+});

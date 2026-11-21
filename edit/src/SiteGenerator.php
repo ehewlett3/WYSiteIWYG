@@ -62,6 +62,8 @@ final class SiteGenerator
         $this->assertSlugAvailable($slug);
         $path = $this->pagePathForSlug($slug);
         $target = $this->repository->resolvePath(($draft ? SitePath::DRAFT_PREFIX : '') . $path);
+        // A fresh install has no theme applied yet, so no /assets/site.css: publish the current one.
+        $this->ensurePublishedStylesheet();
 
         $html = $this->renderKind(
             $path === 'index.html' ? 'home' : 'page',
@@ -1601,6 +1603,7 @@ final class SiteGenerator
      */
     public function renderVirtualPage(string $path, string $title, string $contentHtml, array $data = []): string
     {
+        $this->ensurePublishedStylesheet();
         return $this->renderKind('page', $this->themes->currentThemeId(), $data + [
             'path' => $path,
             'title' => $title,

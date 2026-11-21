@@ -225,6 +225,12 @@ final class ExternalSiteImporter
         $this->transport = $transport;
     }
 
+    /** The test transport, if set (PLG-1: PluginContext::http() honours it too). */
+    public function transport(): ?callable
+    {
+        return $this->transport;
+    }
+
     /**
      * IMP-1 options from Site settings: extra query parameters to ignore, and
      * whether image CDN proxy URLs are replaced by the original image.

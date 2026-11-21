@@ -44,11 +44,14 @@ require_once __DIR__ . '/src/MediaLibrary.php';
 require_once __DIR__ . '/src/AiAssistant.php';
 require_once __DIR__ . '/src/SecurityRescan.php';
 require_once __DIR__ . '/src/ImportDedupe.php';
+// PLG-1: plugin system classes; defines WYSITE_APP, which every plugin PHP file checks.
+require_once __DIR__ . '/src/Plugins/autoload.php';
 
 WYSiteIWYG\apply_security_headers();
 
 $https = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-$appUrl = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/edit/index.php')), '/');
+// PLG-3: edit/public.php (behind a plugin mount stub) names the editor script it stands for.
+$appUrl = rtrim(str_replace('\\', '/', dirname(defined('WYSITE_PUBLIC_SCRIPT') ? WYSITE_PUBLIC_SCRIPT : ($_SERVER['SCRIPT_NAME'] ?? '/edit/index.php'))), '/');
 $appUrl = $appUrl === '' ? '/' : $appUrl;
 
 $siteBaseUrl = rtrim(str_replace('\\', '/', dirname($appUrl)), '/');
@@ -92,7 +95,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
 // Sessions are started lazily: the only request public pages make here is
 // session-status, and it must not hand every visitor a session cookie. Anything
 // else (login, install, dashboard) needs one for CSRF tokens and flashes.
-$needsSession = PHP_SAPI !== 'cli' && (isset($_COOKIE[$sessionName]) || (($_GET['action'] ?? '') !== 'session-status'));
+$needsSession = PHP_SAPI !== 'cli' && !defined('WYSITE_PUBLIC_SCRIPT') && (isset($_COOKIE[$sessionName]) || (($_GET['action'] ?? '') !== 'session-status'));
 if (session_status() !== PHP_SESSION_ACTIVE) {
     session_name($sessionName);
     ini_set('session.use_strict_mode', '1');
@@ -146,7 +149,7 @@ WYSiteIWYG\Sanitizer::setSiteHosts(array_filter([
 $ai = new AiAssistant(__DIR__ . '/storage/ai.local.php');
 $componentStyles = new WYSiteIWYG\ComponentStyles($rootPath, $siteBaseUrl);
 
-return [
+$app = [
     'auth' => $auth,
     'repository' => $repository,
     'generator' => $generator,
@@ -177,3 +180,12 @@ return [
     'editorOrigin' => $editorOrigin,
     'siteTitle' => (string) $settings->get('site_name'),
 ];
+
+// PLG-1: plugins in edit/plugins/<id>/ (disabled until an admin enables them).
+// Loading an enabled plugin never takes the app down: failures are recorded and
+// shown in Settings → Plugins. Booting also installs the embed page filter
+// (PLG-2), plugin media references and the sanitizer's plugin-asset allowlist.
+$app['plugins'] = new WYSiteIWYG\Plugins\PluginManager(__DIR__ . '/plugins', __DIR__ . '/storage', $app);
+$app['plugins']->boot();
+
+return $app;

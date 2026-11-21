@@ -941,7 +941,10 @@ final class SiteGenerator
      */
     public function rebuildAllPages(): int
     {
-        return Filesystem::withoutRevisions(fn(): int => $this->rebuildAllPagesInternal());
+        $count = Filesystem::withoutRevisions(fn(): int => $this->rebuildAllPagesInternal());
+        Plugins\PluginManager::fire('pages.rebuilt', ['count' => $count]);
+
+        return $count;
     }
 
     private function rebuildAllPagesInternal(): int
@@ -1560,6 +1563,23 @@ final class SiteGenerator
         Filesystem::withoutRevisions(function () use ($themeId): void {
             $this->applyThemeInternal($themeId);
         });
+        Plugins\PluginManager::fire('theme.applied', ['theme' => $themeId]);
+    }
+
+    /**
+     * PLG-3: a plugin's public page (members login, …) inside the active theme's
+     * page template — site header, menu, footer and CSS — without writing it.
+     */
+    public function renderVirtualPage(string $path, string $title, string $contentHtml, array $data = []): string
+    {
+        return $this->renderKind('page', $this->themes->currentThemeId(), $data + [
+            'path' => $path,
+            'title' => $title,
+            'excerpt' => '',
+            'hashtags' => '',
+            'main_menu' => $this->currentMenuHtml(),
+            'page_content_blocks' => [$contentHtml],
+        ], '/assets/site.css');
     }
 
     private function applyThemeInternal(string $themeId): void

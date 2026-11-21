@@ -171,6 +171,10 @@ final class SiteReport
                 }
             }
 
+            foreach (Plugins\Embeds::issuesIn($html, $path) as $detail) {
+                $findings[] = ['type' => 'Plugin embed', 'detail' => $detail];
+            }
+
             foreach ($this->brokenLinks([$path]) as $missing) {
                 $findings[] = ['type' => 'Missing file', 'detail' => $missing['ref'] . ' → ' . $missing['target']];
             }

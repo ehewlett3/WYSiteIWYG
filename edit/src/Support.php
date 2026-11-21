@@ -54,11 +54,39 @@ final class Filesystem
      */
     public static function writeSitePage(string $path, string $contents): void
     {
-        $contents = PageVisibility::applyRobots($contents);
+        $contents = self::filterSitePage($path, $contents);
         if (self::$revisionsPaused === 0) {
             self::$revisions?->snapshot($path, $contents);
         }
         self::atomicWrite($path, $contents);
+        if (self::$pageSaved !== null) {
+            (self::$pageSaved)($path, self::$revisionsPaused === 0);
+        }
+    }
+
+    /** @var (callable(string, string): string)|null */
+    private static $pageFilter = null;
+    /** @var (callable(string, bool): void)|null */
+    private static $pageSaved = null;
+
+    /**
+     * PLG-2: a filter every page write passes through (plugin embeds get their
+     * server-rendered inner HTML there) and a listener told after each write
+     * (second argument: false during bulk writes such as rebuilds).
+     */
+    public static function setPageHooks(?callable $filter, ?callable $saved = null): void
+    {
+        self::$pageFilter = $filter;
+        self::$pageSaved = $saved;
+    }
+
+    /** What writeSitePage() would store for $contents (also used by the site export). */
+    public static function filterSitePage(string $path, string $contents): string
+    {
+        $contents = self::$pageFilter !== null ? (string) (self::$pageFilter)($path, $contents) : $contents;
+
+        // VIS-1: after embeds render, so the robots tag reflects the final bytes.
+        return PageVisibility::applyRobots($contents);
     }
 
     /** Delete a site page or template, keeping its last version in history. */

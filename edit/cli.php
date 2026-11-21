@@ -10,6 +10,9 @@ declare(strict_types=1);
  *   php edit/cli.php rescan [--apply]        security re-scan of saved content
  *   php edit/cli.php dedupe [--apply]        merge duplicate imported files
  *   php edit/cli.php rebuild                 re-render every page
+ *   php edit/cli.php plugins list            installed plugins and their status
+ *   php edit/cli.php plugins enable <id>     enable a plugin (disable <id> to turn it off)
+ *   php edit/cli.php cron                    run due plugin schedules and scheduled drafts
  */
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -100,8 +103,31 @@ try {
             $out('Rebuilt ' . $app['generator']->rebuildAllPages() . ' page(s).');
             break;
 
+        case 'plugins':
+            $sub = (string) ($positional[0] ?? 'list');
+            $id = (string) ($positional[1] ?? '');
+            if ($sub === 'list') {
+                $list = $app['plugins']->plugins();
+                foreach ($list as $plugin) {
+                    $out(str_pad($plugin['id'], 20) . ' ' . str_pad($plugin['version'], 10) . ' ' . str_pad($plugin['status'], 13) . ' ' . $plugin['name'] . ($plugin['error'] !== '' ? ' — ' . $plugin['error'] : ''));
+                }
+                $out(count($list) . ' plugin(s) in ' . WYSiteIWYG\Filesystem::displayPath($app['plugins']->pluginsDir()) . '.');
+            } elseif (in_array($sub, ['enable', 'disable'], true) && $id !== '') {
+                $app['plugins']->{$sub}($id);
+                $out(($sub === 'enable' ? 'Enabled ' : 'Disabled ') . $id . '.');
+            } else {
+                throw new RuntimeException('Usage: php edit/cli.php plugins list|enable <id>|disable <id>');
+            }
+            break;
+
+        case 'cron':
+            $published = $app['generator']->publishDueDrafts();
+            $ran = $app['plugins']->runDueSchedules();
+            $out('Published ' . count($published) . ' scheduled draft(s); ran ' . count($ran) . ' plugin task(s).' . ($ran !== [] ? ' ' . implode(', ', $ran) : ''));
+            break;
+
         default:
-            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 900)));
+            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 1400)));
             exit($command === '' || $command === 'help' ? 0 : 1);
     }
 } catch (Throwable $error) {

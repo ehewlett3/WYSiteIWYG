@@ -78,6 +78,9 @@ final class Sanitizer
     /** @var string[] Hostnames of this site: absolute URLs to them count as same-origin. */
     private static array $siteHosts = [];
 
+    /** @var string[] PLG-2: enabled plugins whose <head> asset scripts are kept. */
+    private static array $pluginAssetIds = [];
+
     /** Nodes/attributes removed by the current pass. */
     private static int $removed = 0;
 
@@ -131,6 +134,35 @@ final class Sanitizer
     public static function lastRemovedActiveContent(): bool
     {
         return array_diff(self::$lastFindings, ['comment']) !== [];
+    }
+
+    /**
+     * PLG-2: plugin ids (enabled plugins) whose embed asset scripts may stay:
+     * exactly <script src="[../]assets/plugins/<id>/<file>.js" defer
+     * data-wysite-asset="<id>"></script>, nothing broader.
+     *
+     * @param string[] $ids
+     */
+    public static function setPluginAssetIds(array $ids): void
+    {
+        self::$pluginAssetIds = array_values(array_filter(array_map('strval', $ids), static fn(string $id): bool => preg_match('/^[a-z0-9-]{2,40}$/', $id) === 1));
+    }
+
+    private static function isPluginAssetScript(object $element): bool
+    {
+        if (self::$pluginAssetIds === [] || trim((string) $element->textContent) !== '') {
+            return false;
+        }
+        $attributes = [];
+        foreach (iterator_to_array($element->attributes) as $attribute) {
+            $attributes[strtolower((string) $attribute->nodeName)] = (string) $attribute->nodeValue;
+        }
+        $id = $attributes['data-wysite-asset'] ?? '';
+        if (array_diff(array_keys($attributes), ['src', 'defer', 'data-wysite-asset']) !== [] || !isset($attributes['defer']) || !in_array($id, self::$pluginAssetIds, true)) {
+            return false;
+        }
+        // Leading ../ only; no segment below the plugin folder may start with a dot.
+        return preg_match('#^(?:\.\./)*assets/plugins/' . preg_quote($id, '#') . '/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\.js$#', (string) ($attributes['src'] ?? '')) === 1;
     }
 
     /** This site's own hostnames (request host, canonical URL host). */
@@ -422,6 +454,10 @@ final class Sanitizer
         }
         if ($foreign === 'math') {
             return in_array($tag, self::MATH_ELEMENTS, true);
+        }
+
+        if ($tag === 'script' && self::isPluginAssetScript($element)) {
+            return true;
         }
 
         if (in_array($tag, self::DROP_ELEMENTS, true)) {

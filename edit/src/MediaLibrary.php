@@ -110,11 +110,12 @@ final class MediaLibrary
 
     /**
      * How many pages and stylesheets mention each file (by site path in HTML,
-     * by file name in CSS, whose url() values are relative).
+     * by file name in CSS, whose url() values are relative). Paths that enabled
+     * plugins report (PLG-1 mediaReferences, e.g. gallery items) count as a use.
      *
      * @return array<string, int>
      */
-    private function usageIndex(): array
+    public function usageIndex(): array
     {
         $files = $this->files();
         $byName = [];
@@ -175,6 +176,9 @@ final class MediaLibrary
         $siteSettings = $this->editPath . '/storage/site.local.php';
         if (is_file($siteSettings)) {
             $scan((string) file_get_contents($siteSettings), false);
+        }
+        foreach (Plugins\MediaReferences::paths() as $path) {
+            $uses[$path] = ($uses[$path] ?? 0) + 1;
         }
 
         return $uses;

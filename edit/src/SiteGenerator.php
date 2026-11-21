@@ -949,12 +949,8 @@ final class SiteGenerator
     private function rebuildAllPagesInternal(): int
     {
         $count = 0;
-        foreach ($this->repository->listPages() as $pageInfo) {
-            if (!empty($pageInfo['exclude_template']) || ($pageInfo['generated'] ?? '') === 'tag-index') {
-                continue;
-            }
-
-            Filesystem::writeSitePage($this->rootPath . '/' . $pageInfo['path'], $this->renderPageForActiveTemplate($pageInfo['path']));
+        foreach ($this->rebuildablePagePaths() as $path) {
+            $this->rebuildPageForActiveTemplate($path);
             $count++;
         }
 
@@ -1566,20 +1562,94 @@ final class SiteGenerator
 
     private function applyThemeInternal(string $themeId): void
     {
-        $this->themes->assertThemeIsValid($themeId);
-        $this->publishThemeScaffold($themeId, $this->currentMenuHtml());
-
-        foreach ($this->repository->listPages() as $pageInfo) {
-            if (!empty($pageInfo['exclude_template'])) {
-                continue;
-            }
-
-            $html = $this->renderPageForTheme($pageInfo['path'], $themeId, '/assets/site.css');
-            Filesystem::writeSitePage($this->rootPath . '/' . $pageInfo['path'], $html);
+        $this->applyThemeScaffold($themeId, $this->applyThemeBegin($themeId));
+        foreach ($this->applyThemePagePaths() as $path) {
+            $this->applyThemeToPage($path, $themeId);
         }
-
         $this->rebuildTagPages($themeId, '/assets/site.css');
         $this->themes->setCurrentTheme($themeId);
+    }
+
+    /*
+     * THM-3: applyTheme() in resumable pieces, run in this order by the
+     * apply-theme job (CoreJobs): begin -> scaffold -> page (each path) ->
+     * rebuildTagPages($themeId) -> record the theme. Each is safe to repeat.
+     */
+
+    /** Validate $themeId and return the shared menu to publish with its scaffold. */
+    public function applyThemeBegin(string $themeId): string
+    {
+        $this->themes->assertThemeIsValid($themeId);
+
+        return $this->currentMenuHtml();
+    }
+
+    /** Publish the theme's active templates and stylesheet. */
+    public function applyThemeScaffold(string $themeId, string $menuHtml): void
+    {
+        $this->publishThemeScaffold($themeId, $menuHtml);
+    }
+
+    /** @return string[] pages a theme apply rewrites (everything not excluded by its own setting) */
+    public function applyThemePagePaths(): array
+    {
+        $paths = [];
+        foreach ($this->repository->listPages() as $pageInfo) {
+            if (empty($pageInfo['exclude_template'])) {
+                $paths[] = (string) $pageInfo['path'];
+            }
+        }
+
+        return $paths;
+    }
+
+    /** Re-render one page through $themeId's template. */
+    public function applyThemeToPage(string $relativePath, string $themeId): void
+    {
+        $html = $this->renderPageForTheme($relativePath, $themeId, '/assets/site.css');
+        Filesystem::writeSitePage($this->rootPath . '/' . $relativePath, $html);
+    }
+
+    /**
+     * THM-3 consistency check for one page: 'excluded' (its own setting keeps it
+     * out of template rebuilds), 'generated' (tag landing pages, rebuilt
+     * separately), 'same' when the file equals a fresh in-memory render (through
+     * the current theme's templates, as applyTheme() writes, or with $activeTemplates
+     * through the active templates, as rebuildAllPages() writes), else 'differ'.
+     */
+    public function consistencyOf(string $relativePath, bool $activeTemplates = false): string
+    {
+        $page = $this->repository->getPage($relativePath);
+        if (($page['meta']['exclude_template'] ?? '') === '1') {
+            return 'excluded';
+        }
+        if (($page['meta']['generated'] ?? '') === 'tag-index') {
+            return 'generated';
+        }
+        $rendered = PageVisibility::applyRobots($activeTemplates
+            ? $this->renderPageForActiveTemplate($relativePath)
+            : $this->renderPageForTheme($relativePath, $this->themes->currentThemeId(), '/assets/site.css'));
+
+        return $rendered === (string) @file_get_contents($this->repository->resolvePath($relativePath)) ? 'same' : 'differ';
+    }
+
+    /** @return string[] every managed page that rebuildAllPages() re-renders */
+    public function rebuildablePagePaths(): array
+    {
+        $paths = [];
+        foreach ($this->repository->listPages() as $pageInfo) {
+            if (empty($pageInfo['exclude_template']) && ($pageInfo['generated'] ?? '') !== 'tag-index') {
+                $paths[] = (string) $pageInfo['path'];
+            }
+        }
+
+        return $paths;
+    }
+
+    /** Re-render one page through its active template (one unit of rebuildAllPages()). */
+    public function rebuildPageForActiveTemplate(string $relativePath): void
+    {
+        Filesystem::writeSitePage($this->rootPath . '/' . $relativePath, $this->renderPageForActiveTemplate($relativePath));
     }
 
     /** NAV-1: append a link to the shared menu (on every page and template). */

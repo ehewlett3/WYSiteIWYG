@@ -225,50 +225,85 @@ final class ImportMap
      */
     public function convertPages(bool $cleanMarkup = false): array
     {
-        // PERF-1: the shared menu is computed once for the whole conversion.
-        return $this->generator->bulk(fn(): array => $this->convertAllPages($cleanMarkup));
-    }
-
-    private function convertAllPages(bool $cleanMarkup): array
-    {
-        $map = $this->load() ?? throw new RuntimeException('Analyse the imported pages first.');
-        $result = ['converted' => 0, 'skipped' => [], 'failed' => [], 'skipped_reasons' => [], 'needs_attention' => [], 'tag_conflicts' => []];
-        $staged = array_flip($this->stagedPaths());
-        $pending = $staged !== [] ? array_keys($staged) : $this->candidatePaths();
-        $handled = [];
-
-        // Posts first: their tags decide which addresses the generator owns.
-        $clusters = $map['clusters'];
-        usort($clusters, static fn(array $a, array $b): int => ((string) $b['kind'] === 'blog-post') <=> ((string) $a['kind'] === 'blog-post'));
-        $owned = null;
-        foreach ($clusters as $cluster) {
-            $kind = (string) $cluster['kind'];
-            if ($kind !== 'blog-post') {
-                $owned ??= $this->generatedPaths();
-            }
-            $contentRole = $kind === 'blog-post' ? 'blog-post-content' : 'page-content';
-            $selector = (string) ($cluster['roles'][$contentRole]['selector'] ?? '');
-            $todo = [];
-            foreach ($cluster['pages'] as $path) {
-                $path = (string) $path;
-                $handled[$path] = true;
-                if ($kind === 'blog') {
-                    $this->skip($result, $path, 'archive page: replaced by the generated blog and tag pages', $staged);
-                } elseif ($owned !== null && isset($owned[strtolower($path)])) {
-                    $this->skip($result, $path, 'this address belongs to a generated tag page', $staged);
-                } else {
-                    $override = (string) ($cluster['overrides'][$path] ?? '');
-                    $todo[$path] = $override !== '' ? $override : $selector;
+        // IMP-4: the caller took a backup; PERF-1: the shared menu is computed once.
+        return Filesystem::withoutRevisions(fn(): array => $this->generator->bulk(function () use ($cleanMarkup): array {
+            $result = self::emptyConversionResult();
+            $plan = $this->conversionStart();
+            foreach (['posts', 'pages'] as $phase) {
+                foreach ($this->conversionItems($phase, $plan, $result) as $item) {
+                    $this->convertItem($item, $cleanMarkup, $result);
                 }
             }
-            foreach (array_chunk($todo, 50, true) as $chunk) {
-                $this->convertChunk($chunk, $kind === 'blog-post' ? 'blog-post' : 'page', $cleanMarkup, $staged, $result);
+            $this->conversionPublishRest();
+            $this->conversionRebuildTags($result);
+
+            return $result;
+        }));
+    }
+
+    /*
+     * THM-3: convertPages() in resumable pieces, run in this order by the convert
+     * job (CoreJobs): conversionStart() once, conversionItems('posts') and each
+     * item, conversionItems('pages') and each item, conversionPublishRest(),
+     * conversionRebuildTags(). Every item is safe to repeat: a page already
+     * converted by an interrupted request is counted, not converted twice.
+     */
+
+    /** @return array{converted:int, skipped:string[], failed:string[], skipped_reasons:array<string,string>, needs_attention:string[], tag_conflicts:string[]} */
+    public static function emptyConversionResult(): array
+    {
+        return ['converted' => 0, 'skipped' => [], 'failed' => [], 'skipped_reasons' => [], 'needs_attention' => [], 'tag_conflicts' => []];
+    }
+
+    /**
+     * Fix what the conversion works from: staged pages when there are any, else
+     * the unmanaged pages already in the site.
+     *
+     * @return array{staged:bool}
+     */
+    public function conversionStart(): array
+    {
+        $this->load() ?? throw new RuntimeException('Analyse the imported pages first.');
+
+        return ['staged' => $this->stagedPaths() !== []];
+    }
+
+    /**
+     * The work for one phase, in chunks of up to 50 pages ('posts' first: their
+     * tags decide which addresses the generator owns, which 'pages' needs). Pages
+     * that need attention are recorded in $result here.
+     *
+     * @param array{staged:bool} $plan from conversionStart()
+     * @return array<int, array{kind:string, pages?:array<string,string>, skip?:array<string,string>}>
+     */
+    public function conversionItems(string $phase, array $plan, array &$result): array
+    {
+        $map = $this->load() ?? throw new RuntimeException('Analyse the imported pages first.');
+        $items = [];
+        if ($phase === 'posts') {
+            foreach ($map['clusters'] as $cluster) {
+                if ((string) $cluster['kind'] === 'blog-post') {
+                    $items = [...$items, ...$this->clusterItems($cluster, null)];
+                }
+            }
+            return $items;
+        }
+
+        $owned = $this->generatedPaths();
+        $handled = [];
+        foreach ($map['clusters'] as $cluster) {
+            foreach ($cluster['pages'] as $path) {
+                $handled[(string) $path] = true;
+            }
+            if ((string) $cluster['kind'] !== 'blog-post') {
+                $items = [...$items, ...$this->clusterItems($cluster, $owned)];
             }
         }
 
         // Pages the analysis did not see (added since, or without a body): fallback detection.
-        $owned ??= $this->generatedPaths();
+        $pending = !empty($plan['staged']) ? $this->stagedPaths() : $this->candidatePaths();
         $loose = [];
+        $skip = [];
         foreach ($pending as $path) {
             $path = (string) $path;
             if (isset($handled[$path])) {
@@ -276,30 +311,80 @@ final class ImportMap
             }
             $html = $this->importer->importedPageHtml($path);
             if ($html === '' || $this->isRedirectStub($html)) {
-                continue; // stubs are published below
+                continue; // stubs are published by conversionPublishRest()
             }
             if (isset($owned[strtolower($path)])) {
-                $this->skip($result, $path, 'this address belongs to a generated tag page', $staged);
+                $skip[$path] = 'this address belongs to a generated tag page';
                 continue;
             }
             $loose[$path] = '';
             $result['needs_attention'][] = $path;
         }
+        if ($skip !== []) {
+            $items[] = ['kind' => 'skip', 'skip' => $skip];
+        }
         foreach (array_chunk($loose, 50, true) as $chunk) {
-            $this->convertChunk($chunk, 'auto', $cleanMarkup, $staged, $result);
+            $items[] = ['kind' => 'auto', 'pages' => $chunk];
         }
 
-        // What is left in staging is redirect stubs and non-page files.
+        return $items;
+    }
+
+    /**
+     * @param array<string, true>|null $owned addresses the generator writes (null while posts are converted)
+     * @return array<int, array{kind:string, pages?:array<string,string>, skip?:array<string,string>}>
+     */
+    private function clusterItems(array $cluster, ?array $owned): array
+    {
+        $kind = (string) $cluster['kind'];
+        $contentRole = $kind === 'blog-post' ? 'blog-post-content' : 'page-content';
+        $selector = (string) ($cluster['roles'][$contentRole]['selector'] ?? '');
+        $todo = [];
+        $skip = [];
+        foreach ($cluster['pages'] as $path) {
+            $path = (string) $path;
+            if ($kind === 'blog') {
+                $skip[$path] = 'archive page: replaced by the generated blog and tag pages';
+            } elseif ($owned !== null && isset($owned[strtolower($path)])) {
+                $skip[$path] = 'this address belongs to a generated tag page';
+            } else {
+                $override = (string) ($cluster['overrides'][$path] ?? '');
+                $todo[$path] = $override !== '' ? $override : $selector;
+            }
+        }
+        $items = $skip !== [] ? [['kind' => 'skip', 'skip' => $skip]] : [];
+        foreach (array_chunk($todo, 50, true) as $chunk) {
+            $items[] = ['kind' => $kind === 'blog-post' ? 'blog-post' : 'page', 'pages' => $chunk];
+        }
+
+        return $items;
+    }
+
+    /** Carry out one item from conversionItems(). */
+    public function convertItem(array $item, bool $cleanMarkup, array &$result): void
+    {
+        foreach ((array) ($item['skip'] ?? []) as $path => $reason) {
+            $this->skip($result, (string) $path, (string) $reason);
+        }
+        if (isset($item['pages'])) {
+            $this->convertChunk((array) $item['pages'], (string) $item['kind'], $cleanMarkup, $result);
+        }
+    }
+
+    /** What is left in staging is redirect stubs and non-page files: publish them. */
+    public function conversionPublishRest(): void
+    {
         $rest = $this->importer->publishStaged(null, true);
         $this->importer->relocalizeImportedOutput($rest['published']);
+    }
 
+    public function conversionRebuildTags(array &$result): void
+    {
         try {
             $this->generator->rebuildTagPages();
         } catch (RuntimeException $error) {
             $result['tag_conflicts'][] = $error->getMessage();
         }
-
-        return $result;
     }
 
     /**
@@ -324,19 +409,16 @@ final class ImportMap
      * Record a skipped page and take it out of staging. A raw copy already
      * published at the blog index address is removed too: it would block the
      * generated index (the revision history keeps it).
-     *
-     * @param array<string, int> $staged
      */
-    private function skip(array &$result, string $path, string $reason, array &$staged): void
+    private function skip(array &$result, string $path, string $reason): void
     {
-        $result['skipped'][] = $path;
+        if (!in_array($path, $result['skipped'], true)) {
+            $result['skipped'][] = $path;
+        }
         $result['skipped_reasons'][$path] = $reason;
         $file = $this->importer->stagingPath() . '/' . $path;
-        if (isset($staged[$path])) {
-            if (is_file($file)) {
-                @unlink($file);
-            }
-            unset($staged[$path]);
+        if (is_file($file)) {
+            @unlink($file);
         }
         $live = $this->rootPath . '/' . $path;
         if (is_file($live) && !str_contains((string) file_get_contents($live), 'WYSITE:BEGIN') && $path === 'blog/index.html') {
@@ -345,23 +427,26 @@ final class ImportMap
     }
 
     /**
-     * Publish a batch of staged pages, then convert each in place.
+     * Publish a batch of staged pages, then convert each in place. A page that
+     * is no longer staged and is already managed was converted by an earlier,
+     * interrupted run of the same chunk: it is counted, not converted again.
      *
      * @param array<string, string> $chunk path => content selector ('' = fallback detection)
-     * @param array<string, int> $staged
      */
-    private function convertChunk(array $chunk, string $kind, bool $cleanMarkup, array &$staged, array &$result): void
+    private function convertChunk(array $chunk, string $kind, bool $cleanMarkup, array &$result): void
     {
-        $inStaging = array_values(array_filter(array_map('strval', array_keys($chunk)), static fn(string $path): bool => isset($staged[$path])));
+        $staging = $this->importer->stagingPath();
+        $inStaging = array_values(array_filter(array_map('strval', array_keys($chunk)), static fn(string $path): bool => is_file($staging . '/' . $path)));
         if ($inStaging !== []) {
             $published = $this->importer->publishStaged($inStaging, true);
             $this->importer->relocalizeImportedOutput($published['published']);
-            foreach ($inStaging as $path) {
-                unset($staged[$path]);
-            }
         }
         foreach ($chunk as $path => $selector) {
             $path = (string) $path;
+            if (!in_array($path, $inStaging, true) && $this->isManaged($path)) {
+                $result['converted']++;
+                continue;
+            }
             try {
                 $this->generator->importExistingPage($path, [
                     'kind' => $kind,
@@ -373,6 +458,13 @@ final class ImportMap
                 $result['failed'][] = $path . ' - ' . $error->getMessage();
             }
         }
+    }
+
+    private function isManaged(string $path): bool
+    {
+        $file = $this->rootPath . '/' . $path;
+
+        return is_file($file) && str_contains((string) file_get_contents($file), 'WYSITE:BEGIN');
     }
 
     /** The menu of the largest group, as the site's shared menu HTML. */

@@ -44,6 +44,8 @@ require_once __DIR__ . '/src/MediaLibrary.php';
 require_once __DIR__ . '/src/AiAssistant.php';
 require_once __DIR__ . '/src/SecurityRescan.php';
 require_once __DIR__ . '/src/ImportDedupe.php';
+require_once __DIR__ . '/src/Jobs.php';
+require_once __DIR__ . '/src/CoreJobs.php';
 
 WYSiteIWYG\apply_security_headers();
 

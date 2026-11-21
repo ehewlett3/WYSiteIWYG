@@ -5,6 +5,8 @@ declare(strict_types=1);
  * UX-8: WYSiteIWYG from the command line, without web request time limits.
  *
  *   php edit/cli.php import <url> [--max-pages=500] [--overwrite] [--keep-scripts]
+ *   php edit/cli.php migrate <url> [--theme=keep|<id>] [--api|--crawl]
+ *                                            import, analyse, theme and convert in one go
  *   php edit/cli.php analyze                 analyse imported pages (Import map)
  *   php edit/cli.php publish-due             publish scheduled drafts (for cron)
  *   php edit/cli.php rescan [--apply]        security re-scan of saved content
@@ -56,6 +58,11 @@ try {
                 count($result['saved']), !empty($result['staged']) ? ' to staging (review them in Manager → Import map)' : '',
                 count($result['assets_saved']), count($result['failed']), count($result['duplicates']), count($result['limit_skipped'])));
             break;
+
+        case 'migrate':
+            require_once __DIR__ . '/src/WordPressApiImporter.php';
+            require_once __DIR__ . '/src/Migrate.php';
+            exit(WYSiteIWYG\Migrate::run($app, (string) ($positional[0] ?? ''), $options, $out));
 
         case 'analyze':
             $map = (new WYSiteIWYG\ImportMap($app['rootPath'], $app['editPath'], $app['repository'], $app['generator'], $app['externalImporter']))->analyze();

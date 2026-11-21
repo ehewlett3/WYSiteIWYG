@@ -20,7 +20,8 @@ WYSiteIWYG is a PHP-powered static site editor that lives entirely inside the si
 - Creates pages and posts (optionally as private **drafts**, optionally added to the menu). Drafts are published now or on a scheduled date. Pages can be moved (the old address redirects), deleted, or unpublished.
 - Explicit page types (Home / Page / Blog post). Hashtags put posts on `/blog/` and on per-tag landing pages, paginated (`/blog/page/2/`).
 - RSS feeds (`/blog/feed.xml`, `/<tag>/feed.xml`), `sitemap.xml`, a default `robots.txt`, and SEO/Open Graph metadata on every page.
-- Revision history for every page (view, compare with the current version, restore in Page details) and a full backup before every bulk operation (Manager → Backups); backups include custom themes.
+- Revision history for every page (view, compare with the current version, restore in Page details) and a full backup before every bulk operation (Settings → Backups, which also holds site snapshots); backups include custom themes.
+- **Unlisted** pages are reachable by link but kept out of every listing and out of search engines. They are not a password. See [Unlisted pages](#unlisted-pages).
 - Bulk actions on the page list, site-wide **search & replace** (text, alt text, links), a **media library** (where each file is used, unused files), and an **activity log** of who changed what.
 
 **Site, navigation, themes**
@@ -29,21 +30,30 @@ WYSiteIWYG is a PHP-powered static site editor that lives entirely inside the si
 - Theme preview (any page) and apply. Per-theme colour/font **customization**, an optional **Home** template, and blog templates synthesized from a theme's page template when it has none. A theme's `assets/` folder is published to `/assets/theme/<id>/`.
 - Builds a theme from imported pages by tagging their menu/content regions (optionally AI-assisted with your own API key). Themes made this way are **self-contained**: stylesheets, fonts and images are copied into the theme (`{{THEME_ASSET_BASE}}`), never loaded from the source site.
 - **Import map**: compares every imported page to find the menu and content automatically, reads the site name, tagline, language, logo, favicon and footer (offered for Site settings; a sidebar is reported but not carried over), groups pages by layout, shows how many pages each region selector matches and which pages need attention, lets you correct a selector, then creates a theme from the site and converts every page in one step. AI (when configured) only reviews regions the comparison was unsure about.
-- Themes can be exported and installed as zip files.
-- Optionally designs a whole new theme with AI from a brief, sample sites, and screenshots ("make it look like this"). It uses your own Anthropic or OpenAI-compatible API key, and you choose a model per task: a fast one for region detection, a capable one for theme design.
+- Themes can be exported and installed as zip files. A theme's AI revision history is left out of exports.
+- **Copy a site's look** (Migrate step 4, or Themes → Copy another site's look): give an address and confirm you may reuse the design. WYSite reads the start page and up to four more pages from the same site and builds a self-contained theme. Regions it isn't sure about are reported, so you can fix just those in the manual designer. Nothing changes on your site until you apply the theme.
+- **Design a theme with AI** (Themes → Advanced): describe a look, give sample sites or screenshots ("make it look like this"), or tick **Restyle my current site** to start from the site's own layout and styles. The design runs as a background job and passes automatic checks on its stylesheet, with one repair round. It uses your own Anthropic or OpenAI-compatible API key (Settings → AI), and you choose a model per task: a fast one for region detection, a capable one for theme design.
+- **Revise with AI**: an AI-designed theme can be revised with feedback. Each earlier version is kept (the last 20) and can be restored from the theme's card.
+- Theme cards show a four-up preview (home page, a page, a post and the blog index), and so does Migrate step 4.
+
+**Plugins**
+- Gallery and Members ship in `edit/plugins/`. Plugins are off until an administrator enables them. See [Plugins](#plugins).
 
 **Migration from WordPress**
+- **The Migrate flow** (Migrate in the menu) takes a site from source to live in six steps. See [Moving a site](#moving-a-site-the-migrate-flow).
 - **Import a WordPress export** (Tools → Export → All content): posts, pages, dates, tags, authors, excerpts, drafts and permalinks, with media mirrored locally.
-- Or crawl a live site. The crawl runs in resumable batches and removes source scripts by default. It mirrors assets, detects posts (date, tags, body) when importing, keeps `/feed/` working, redirects old category/tag archives to tag pages, and redirects `?p=123`-style links.
-- **One file per resource**: www and apex hosts, cache-busting and tracking query strings, image CDN copies and redirects all resolve to the same file; a persistent, content-hashed index means re-runs download nothing twice and different files never overwrite each other. Pages that name another URL as canonical become redirects. **Manager → Find duplicate imported files** cleans up older imports (undoable).
+- **WordPress REST API first.** When a site has a REST API (`/wp-json/wp/v2/`), WYSite reads its pages, posts, dates, tags and featured images directly: 100 items per request, so 50 items take a handful of requests instead of one per rendered page. The Import step selects this option when it detects WordPress. If the API is missing or blocked, the site is crawled instead.
+- **Or crawl a live site.** The crawl runs in resumable batches and removes source scripts by default. It starts from the known pages you list and the URLs in the site's sitemaps, then follows links. It mirrors assets, detects posts (date, tags, body) when importing, keeps `/feed/` working, redirects old category/tag archives to tag pages, and redirects `?p=123`-style links.
+- **One file per resource**: www and apex hosts, cache-busting and tracking query strings, image CDN copies and redirects all resolve to the same file; a persistent, content-hashed index means re-runs download nothing twice and different files never overwrite each other. Pages that name another URL as canonical become redirects. Each image is kept once. Imports don't resize images; the Gallery plugin makes 480 and 960 pixel copies locally with GD when GD is installed. **Tools → Find duplicate imported files** cleans up older imports (undoable).
+- **Same-folder WordPress.** When WYSite sits in the WordPress folder (`wp-content/uploads/` exists under the site root), a link to this site's own uploads is read from disk and referenced in place. Files are read only when a page links to them.
 - Crawled pages are **staged** privately until you review them in the Import map or publish them.
 - Imported content keeps its own navs and headings, doesn't duplicate the page title, and can be cleaned of page-builder wrappers; `/assets/wysite-content.css` styles common CMS markup under any theme.
 - A **Site report** lists broken links, missing assets, forms, search/comment forms, embeds and accessibility problems, with one-click fixes.
-- A command line (`php edit/cli.php`) for long imports, scheduled publishing from cron, re-scans and clean-ups.
+- A command line (`php edit/cli.php`) for long imports, the whole migration in one command (`migrate`), scheduled publishing and plugin tasks (`cron`), resumable jobs (`job`), re-scans and clean-ups.
 
 **Security**
-- First-run install requires a setup token from the server's filesystem.
-- A server-side sanitizer removes scripts, event handlers and `javascript:` URLs from everything saved or imported; admins can mark specific blocks as raw HTML. It is tested against parser-differential (mXSS) payloads in a real browser. On PHP 8.4 it uses the HTML5 parser browsers use; on 8.2–8.3 it uses a compatibility parser. Every version serializes the cleaned tree before saving. **Manager → Security re-scan** cleans content saved earlier.
+- The first-run install asks for a setup token from the server's filesystem, except during the 30-minute install window after `edit/index.php` is uploaded. See [The install window](#the-install-window).
+- A server-side sanitizer removes scripts, event handlers and `javascript:` URLs from everything saved or imported; admins can mark specific blocks as raw HTML. It is tested against parser-differential (mXSS) payloads in a real browser. On PHP 8.4 it uses the HTML5 parser browsers use; on 8.2–8.3 it uses a compatibility parser. Every version serializes the cleaned tree before saving. **Tools → Security re-scan** cleans content saved earlier.
 - Public pages carry a hash-based **Content-Security-Policy** (Settings), so script that slips past the sanitizer, inline event handlers included, doesn't run.
 - Imported SVG and XML files are made inert; frames may only show pages or PDFs from this site.
 - The editor can run on its own origin (`WYSITE_EDITOR_ORIGIN`, see DEPLOYMENT.md).
@@ -54,14 +64,50 @@ WYSiteIWYG is a PHP-powered static site editor that lives entirely inside the si
 See **[DEPLOYMENT.md](DEPLOYMENT.md)** for a step-by-step guide to dropping `/edit/` into a new or existing site.
 
 1. Copy `/edit/` into your site's web root (PHP 8.2+ with `ext-dom`, PHP 8.4 recommended; `ext-curl`, `ext-fileinfo`, `ext-zip` recommended).
-2. Visit `/edit/`. The install page runs a **server check** and asks for a **setup token**. Open `edit/storage/install-token.local.php` on the server (SSH, SFTP or your host's file manager) and copy the token, or set the `WYSITE_INSTALL_TOKEN` environment variable instead.
+2. Visit `/edit/` within 30 minutes of uploading `edit/index.php`. The install page runs a **server check**, then creates the administrator. If the window has closed, it asks for the **setup token** instead. See [The install window](#the-install-window).
 3. Create the first administrator. Tick "install the demo site" only on an empty site; existing pages are never overwritten.
-4. Visit **Settings** to set the site name and public URL, then **Theme** to pick a look.
+4. Visit **Settings** to set the site name and public URL, then **Themes** to pick a look.
 5. Open a page from the dashboard and click a block badge (or **Select section**) to edit.
+
+### The install window
+
+The installer asks for no setup token for 30 minutes after `edit/index.php` last changed. Uploading, unzipping, git and rsync all change that time, so a fresh upload opens the window. After it closes, the installer asks for the setup token. Copy it from `edit/storage/install-token.local.php` on the server (SSH, SFTP or your host's file manager), or set the `WYSITE_INSTALL_TOKEN` environment variable before you install. Setting that variable always requires the token. To reopen the window, upload `edit/index.php` again.
+
+The trade-off: anyone who can reach `/edit/` during the window can create the first administrator. Install straight after uploading, or set `WYSITE_INSTALL_TOKEN`.
+
+If the site was claimed by mistake, delete `edit/storage/users.local.php`. This removes every editor account, but not the site's pages, and sends you back to the installer.
+
+## Moving a site: the Migrate flow
+
+**Migrate** (administrators only) takes a site from its source to live in six steps. Each step saves its choices, so you can leave and come back. The Manager's panels are now split between Migrate, **Tools** (site report, search & replace, security re-scan, duplicate files, bulk jobs) and **Settings** (backups, system status, activity).
+
+1. **Source**: the pages already in this folder, a WordPress site by its address, a WordPress export file, or any other website by its address.
+2. **Import**: reads the pages and media. A WordPress address is checked first; the REST API is used when the site has one. The known-pages box takes addresses the crawler might miss. Crawled pages are staged until you review them.
+3. **Review**: shows the menu and content areas found on each kind of page, the site's name, tagline and logo, and which pages need attention. Correct a selector in the import map if needed.
+4. **Look**: keep the original look, copy another site's look, design a look with AI, or apply an installed theme. The four-up preview shows a home page, a page, a post and the blog index before you choose.
+5. **Convert and apply**: a consistency report, then one resumable job that takes a backup, converts the pages and applies the look.
+6. **Tidy up and go live**: clean up the imported files, check broken links and forms, redirect the old addresses, set the public address, and mark the migration finished.
+
+From the command line, `php edit/cli.php migrate <url>` runs the import, analysis, theme and conversion in one go. See [DEPLOYMENT.md](DEPLOYMENT.md#optional-scheduled-publishing-plugin-tasks-and-jobs).
+
+## Unlisted pages
+
+A page's **Visibility** can be **Public** or **Unlisted** (Page details). An unlisted page still publishes at its address, but it is left out of the sitemap, the feeds, the blog and tag pages, and the automatic menu additions. Saving a page as unlisted removes its menu link; you can add it back by hand. It carries `noindex, nofollow`, so search engines don't index it.
+
+**Unlisted is not a password.** Anyone with the link can open the page. For content that needs sign-in, use a protected folder with the Members plugin. Drafts stay drafts whatever their visibility.
+
+## Plugins
+
+Plugins add features from their own folder, `edit/plugins/<id>/`. Two are bundled:
+
+- **Gallery**: masonry image galleries with a full-screen viewer. Insert one into any page from the editor's Insert menu, and manage galleries under **Galleries**.
+- **Members**: visitor accounts, sign-in at `/members/login`, groups, and protected folders (for example an uploaded wiki). It needs PHP's `pdo_sqlite` extension. See [edit/docs/members.md](edit/docs/members.md).
+
+A plugin on disk does nothing until an administrator enables it, under **Settings → Plugins**, or with `php edit/cli.php plugins enable <id>`. To remove one, disable it first, then delete its folder. Plugin authors can read [edit/docs/plugins.md](edit/docs/plugins.md).
 
 ## URLs and servers
 
-- New pages are written as folders (`about/index.html`), which work on any static server with no rewrite rules. Sites with flat files (`about.html`) can switch with **Manager → Convert to folder URLs**. Public addresses don't change, and the old files redirect.
+- New pages are written as folders (`about/index.html`), which work on any static server with no rewrite rules. Sites with flat files (`about.html`) can switch with **Tools → Convert to folder URLs**. Public addresses don't change, and the old files redirect.
 - Pages are location-agnostic (relative `<base href>` and base-relative links), so the same files work at the domain root or in any subdirectory.
 - On Apache, the root `.htaccess` adds clean URLs for flat files and hides `.git/`, `doc/` and handoff notes. The `edit/storage/`, `edit/tests/`, `edit/views/`, `edit/src/` and `edit/actions/` folders carry their own `Require all denied` files, and `edit/plugins/` only serves each plugin's `assets/` folder.
 - **nginx, Caddy, `php -S` and other servers ignore `.htaccess`.** Deny these paths yourself, e.g. for nginx:
@@ -77,7 +123,8 @@ See **[DEPLOYMENT.md](DEPLOYMENT.md)** for a step-by-step guide to dropping `/ed
   location /feed/ { index index.xml; }
   ```
 
-  **Manager → System status → Run HTTP checks** warns if `edit/storage/` is publicly readable.
+  **Settings → System status → Run HTTP checks** warns if `edit/storage/` is publicly readable.
+- Members-only folders on nginx need a rule as well. Members shows the rule for each protected folder. See [DEPLOYMENT.md](DEPLOYMENT.md#members-and-protected-folders).
 - Sessions follow the editor's 8-hour idle timeout. On Debian/Ubuntu, PHP's session clean-up cron uses `php.ini`'s `session.gc_maxlifetime` (24 minutes by default); raise it if editors get signed out early.
 
 ## Marker format
@@ -118,6 +165,8 @@ Themes built from imported sites also record `regions` (CSS selectors of the men
 
 Legacy `theme.php` manifests are still read, as plain data; they are never executed.
 
+AI-designed themes keep their earlier versions in `edit/themes/<id>/.versions/`. Theme exports leave that folder out.
+
 ## Folder layout
 
 ```text
@@ -131,8 +180,10 @@ Legacy `theme.php` manifests are still read, as plain data; they are never execu
 /edit/assets/                    Editor, dashboard JS/CSS, vendored ProseMirror
 /edit/templates/                 Active templates (published from the applied theme)
 /edit/themes/                    Theme packages
+/edit/plugins/<id>/              Plugins, one folder each (only assets/ is web-readable)
+/members/                        Visitor sign-in, when the Members plugin is enabled
 /edit/src/vendor/                Bundled third-party PHP (HTML5 parser; see manifest.json)
-/edit/cli.php                    Command line (imports, publish-due, rescan, dedupe, rebuild)
+/edit/cli.php                    Command line (imports, migrate, cron, job, plugins, rescan, dedupe, rebuild)
 /edit/storage/                   Per-install state (git-ignored): users, settings, drafts, revisions, backups,
                                  import staging, the asset index, saved sections, trash, audit log
 /edit/tests/                     Test suites

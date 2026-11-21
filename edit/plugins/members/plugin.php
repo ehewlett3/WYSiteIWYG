@@ -51,8 +51,21 @@ return static function (Registrar $r): void {
     $api = new MembersApi($accounts, new Sessions($runtime), $runtime);
     $verifyEditor = static function (string $username, string $password) use ($manager): bool {
         $auth = $manager()->app('auth');
+        if (!is_object($auth) || !method_exists($auth, 'verifyPassword')) {
+            return false;
+        }
+        // Editor passwords share the dashboard's throttle (edit/storage/login-throttle.local.php),
+        // so this form is not a second budget for guessing them.
+        $throttle = new \WYSiteIWYG\LoginThrottle($manager()->storageDir() . '/login-throttle.local.php');
+        $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+        $throttle->ensureAllowed($username, $ip);
+        if (!$auth->verifyPassword($username, $password)) {
+            $throttle->recordFailure($username, $ip);
 
-        return is_object($auth) && method_exists($auth, 'verifyPassword') && $auth->verifyPassword($username, $password);
+            return false;
+        }
+
+        return true;
     };
     $folders = static fn(): Folders => new Folders($context()->storage(), $context()->rootPath(), $runtime->baseUrl());
 

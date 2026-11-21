@@ -298,6 +298,45 @@ test('MEM-1: changing the password signs out other sessions', function (): void 
     }
 });
 
+test('REVIEW: editor passwords guessed on the members login share the editor throttle', function (): void {
+    $site = members_site();
+    $savedIp = $_SERVER['REMOTE_ADDR'] ?? null;
+    try {
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.7';
+        $site['auth']->bootstrapAdmin('boss', 'admin password 1');
+        // Failures on the members form count against the editor's own sign-in...
+        for ($i = 0; $i < 8; $i++) {
+            members_login($site, 'boss', 'guess ' . $i);
+        }
+        assert_throws(fn() => $site['auth']->attempt('boss', 'admin password 1'), 'Too many sign-in attempts');
+        // ...and a locked editor cannot keep guessing on the members form.
+        [$locked, $token] = members_login($site, 'boss', 'admin password 1');
+        assert_same('', $token);
+        assert_contains('Too many sign-in attempts', $locked->body());
+    } finally {
+        $_SERVER['REMOTE_ADDR'] = $savedIp;
+        members_done($site);
+    }
+});
+
+test('REVIEW: editors whose names differ only in case keep their own member role', function (): void {
+    $site = members_site();
+    try {
+        $site['auth']->bootstrapAdmin('Boss', 'admin password 1');
+        $site['auth']->createUser('boss', 'editor password 1', false);
+        $site['api']->accounts()->saveGroup('staff', 'Staff');
+        [, $adminToken] = members_login($site, 'Boss', 'admin password 1');
+        [, $editorToken] = members_login($site, 'boss', 'editor password 1');
+        members_as($site, $adminToken);
+        assert_same(['editors', 'staff'], $site['api']->current()->groups);
+        members_as($site, $editorToken);
+        $member = $site['api']->current();
+        assert_true($member === null || ($member->groups === ['editors'] && !$member->isAdmin), 'the non-admin editor must not get the admin role');
+    } finally {
+        members_done($site);
+    }
+});
+
 test('MEM-1: editors sign in on the members login; groups follow their role live', function (): void {
     $site = members_site();
     try {

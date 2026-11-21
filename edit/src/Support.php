@@ -140,12 +140,19 @@ final class Filesystem
     /**
      * Write a file atomically (temp file + rename). $mode defaults to 0600 for
      * per-install *.local.php state (credentials, keys, tokens) and 0644 for
-     * everything else; it is applied to the temp file before the rename so the
+     * everything else (an existing file keeps its current mode); it is applied to the temp file before the rename so the
      * final file is never briefly world-readable.
      */
     public static function atomicWrite(string $path, string $contents, ?int $mode = null): void
     {
-        $mode ??= str_ends_with($path, '.local.php') ? 0600 : 0644;
+        if ($mode === null) {
+            // Rewriting an existing file keeps its permission bits (a page that was 0664
+            // must not drop to 0644). Ownership is never touched. New files get the default.
+            $existing = is_file($path) ? @fileperms($path) : false;
+            $mode = $existing !== false
+                ? $existing & 0777
+                : (str_ends_with($path, '.local.php') ? 0600 : 0644);
+        }
 
         self::ensureDirectory(dirname($path));
         $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';

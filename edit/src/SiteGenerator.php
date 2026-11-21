@@ -1847,8 +1847,11 @@ final class SiteGenerator
             );
 
         $isPageLike = in_array($kind, ['page', 'home'], true);
+        // THM-7: rendered content is held back and substituted in the same single pass as
+        // the tokens, so token-looking text inside content is never scanned.
+        $deferred = [];
         if ($isPageLike) {
-            $template = $this->injectPageContentSlots($template, $pageContentBlocks);
+            $template = $this->injectPageContentSlots($template, $pageContentBlocks, $deferred);
         }
 
         // A homepage rendered through the page template must still record itself
@@ -1909,7 +1912,12 @@ final class SiteGenerator
             $template = preg_replace('#</head>#i', "  {{HEAD_META}}\n</head>", $template, 1) ?? $template;
         }
 
-        $html = str_replace(array_keys($replacements), array_values($replacements), $template);
+        $replacements = array_merge($replacements, $deferred);
+        $html = preg_replace_callback(
+            '/\{\{[A-Za-z0-9_]+\}\}/',
+            static fn(array $match): string => $replacements[$match[0]] ?? $match[0],
+            $template
+        ) ?? $template;
         $html = $this->injectMetaExtras($html, (array) ($data['meta_extra'] ?? []));
         $html = $this->applyOptionalSlots($html);
 
@@ -2323,11 +2331,18 @@ final class SiteGenerator
         return implode("\n\n", $markup);
     }
 
-    private function injectPageContentSlots(string $template, array $blocks): string
+    /**
+     * Replace the page content tokens with deferred markers; $deferred gets
+     * marker => rendered HTML for renderKind() to substitute with the other tokens.
+     *
+     * @param array<string, string> $deferred
+     */
+    private function injectPageContentSlots(string $template, array $blocks, array &$deferred): string
     {
         $slotCount = substr_count($template, '{{PAGE_CONTENT_BLOCK}}');
         if ($slotCount < 1) {
-            return str_replace('{{PAGE_CONTENT_BLOCKS}}', $this->renderPageContentBlocks($blocks), $template);
+            $deferred['{{PAGE_CONTENT_BLOCKS}}'] = $this->renderPageContentBlocks($blocks);
+            return $template;
         }
 
         $distributedBlocks = $this->distributePageBlocksToSlots($blocks, $slotCount);
@@ -2335,17 +2350,19 @@ final class SiteGenerator
 
         $template = preg_replace_callback(
             '/\{\{PAGE_CONTENT_BLOCK\}\}/',
-            function () use (&$slotIndex, $distributedBlocks): string {
+            function () use (&$slotIndex, $distributedBlocks, &$deferred): string {
                 $blockName = $slotIndex === 0 ? 'page-content' : 'page-content-' . ($slotIndex + 1);
-                $slotHtml = $distributedBlocks[$slotIndex] ?? '';
+                $marker = '{{WYSITE_SLOT_' . $slotIndex . '}}';
+                $deferred[$marker] = $this->renderSinglePageContentBlock($blockName, $distributedBlocks[$slotIndex] ?? '');
                 $slotIndex++;
 
-                return $this->renderSinglePageContentBlock($blockName, $slotHtml);
+                return $marker;
             },
             $template
         ) ?? $template;
+        $deferred['{{PAGE_CONTENT_BLOCKS}}'] = '';
 
-        return str_replace('{{PAGE_CONTENT_BLOCKS}}', '', $template);
+        return $template;
     }
 
     private function distributePageBlocksToSlots(array $blocks, int $slotCount): array

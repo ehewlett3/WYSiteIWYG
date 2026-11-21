@@ -17,6 +17,7 @@ namespace WYSiteIWYG\Tests;
  *   blog_page   true: the site has a /blog/ page listing the posts (default true)
  *   srcset      entries in each post image's srcset, 1..5 (default 5)
  *   shortlinks  true: post bodies link to ?p=N shortlinks (default true)
+ *   blocks      true: page bodies use WordPress block markup (columns, gallery, buttons, cover, ...) (default false)
  *   head_assets true: typical WordPress head, 2 stylesheets + 4 scripts (default true)
  *
  * Returns:
@@ -39,11 +40,21 @@ function fake_wordpress(array $options = []): array
     $sizes = max(1, min(5, (int) ($options['srcset'] ?? 5)));
     $shortlinks = (bool) ($options['shortlinks'] ?? true);
     $headAssets = (bool) ($options['head_assets'] ?? true);
+    $blocks = !empty($options['blocks'])
+        ? '<div class="wp-block-columns"><div class="wp-block-column"><p>Left</p></div><div class="wp-block-column"><p class="has-text-align-center">Right</p></div></div>'
+            . '<figure class="wp-block-gallery has-nested-images columns-3"><figure class="wp-block-image"><img src="x.jpg" alt=""><figcaption class="wp-element-caption">Cap</figcaption></figure></figure>'
+            . '<div class="wp-block-buttons"><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="/about/">Go</a></div></div>'
+            . '<div class="wp-block-cover"><div class="wp-block-cover__inner-container"><p>Cover</p></div></div>'
+            . '<div class="wp-block-media-text"><div class="wp-block-media-text__content"><p>Media</p></div></div>'
+            . '<figure class="wp-block-table"><table><tr><td>1</td></tr></table></figure><hr class="wp-block-separator">'
+            . '<figure class="wp-block-embed is-type-video wp-embed-aspect-16-9 wp-has-aspect-ratio"><div class="wp-block-embed__wrapper"><iframe src="https://example.org/v"></iframe></div></figure>'
+            . '<div class="special-area"><p>Only this</p></div>'
+        : '';
     $site = 'https://' . $host;
 
     $menu = '<nav id="site-navigation" class="main-navigation"><ul id="primary-menu" class="menu"><li class="menu-item"><a href="' . $site . '/">Home</a></li><li class="menu-item"><a href="' . $site . '/about/">About</a></li><li class="menu-item"><a href="' . $site . '/blog/">Blog</a></li></ul></nav>';
     $head = static function (string $title, string $extra = '') use ($site, $headAssets): string {
-        $h = '<!doctype html><html lang="en-US"><head><meta charset="utf-8"><title>' . $title . ' &#8211; Example Parish</title>';
+        $h = '<!doctype html><html lang="en-US"><head><meta charset="utf-8"><title>' . $title . ' &#8211; Example Parish</title><meta property="og:site_name" content="Example Parish"><link rel="icon" href="' . $site . '/wp-content/uploads/2020/01/favicon.png">';
         if ($headAssets) {
             $h .= '<link rel="stylesheet" id="wp-block-library-css" href="' . $site . '/wp-includes/css/dist/block-library/style.min.css?ver=6.5" media="all">'
                 . '<link rel="stylesheet" id="theme-css" href="' . $site . '/wp-content/themes/twentytwenty/style.css?ver=2.1" media="all">'
@@ -54,8 +65,8 @@ function fake_wordpress(array $options = []): array
         }
         return $h . '<link rel="https://api.w.org/" href="' . $site . '/wp-json/">' . $extra . '</head>';
     };
-    $chrome = static fn(string $bodyClass, string $inner): string => '<body class="' . $bodyClass . '"><header id="site-header" class="header-footer-group"><div class="site-title"><a href="' . $site . '/">Example Parish</a></div><img class="custom-logo" src="' . $site . '/wp-content/uploads/2020/01/logo.png" srcset="' . $site . '/wp-content/uploads/2020/01/logo.png 400w, ' . $site . '/wp-content/uploads/2020/01/logo-300x100.png 300w">' . $menu . '</header>'
-        . '<main id="site-content">' . $inner . '</main><footer id="site-footer"><p>&copy; Example Parish</p></footer></body></html>';
+    $chrome = static fn(string $bodyClass, string $inner): string => '<body class="' . $bodyClass . '"><header id="site-header" class="header-footer-group"><div class="site-title"><a href="' . $site . '/">Example Parish</a></div><p class="site-description">Prayer and community</p><img class="custom-logo" src="' . $site . '/wp-content/uploads/2020/01/logo.png" srcset="' . $site . '/wp-content/uploads/2020/01/logo.png 400w, ' . $site . '/wp-content/uploads/2020/01/logo-300x100.png 300w">' . $menu . '</header>'
+        . '<main id="site-content">' . $inner . '</main><aside id="secondary" class="widget-area"><h2>Archives</h2><ul><li>May 2023</li></ul></aside><footer id="site-footer"><p>&copy; Example Parish</p></footer></body></html>';
     // The first $sizes of these are listed in the srcset; src is always the first.
     $variants = array_slice(['-1024x683' => '1024w', '-300x200' => '300w', '-768x512' => '768w', '-1536x1024' => '1536w', '' => '2000w'], 0, $sizes, true);
     $img = static function (int $n) use ($site, $variants): string {
@@ -87,7 +98,7 @@ function fake_wordpress(array $options = []): array
     for ($i = 1; $i <= $pages; $i++) {
         $slug = $i === 1 ? 'about' : 'page-' . $i;
         $pageLinks .= '<a href="' . $site . '/' . $slug . '/">P' . $i . '</a> ';
-        $routes[$host . '/' . $slug . '/'] = ['text/html', $head('Page ' . $i) . $chrome('page-template-default page page-id-' . (900 + $i), '<article class="page type-page"><header class="entry-header"><h1 class="entry-title">Page ' . $i . '</h1></header><div class="entry-content"><p>Page body ' . $i . ' ' . str_repeat("dolor sit $i ", 40) . '</p></div></article>')];
+        $routes[$host . '/' . $slug . '/'] = ['text/html', $head('Page ' . $i) . $chrome('page-template-default page page-id-' . (900 + $i), '<article class="page type-page"><header class="entry-header"><h1 class="entry-title">Page ' . $i . '</h1></header><div class="entry-content"><p>Page body ' . $i . ' ' . str_repeat("dolor sit $i ", 40) . '</p>' . $blocks . '</div></article>')];
     }
     $routes[$host . '/'] = ['text/html', $head('Home') . $chrome('home blog', '<div class="entry-content"><p>Welcome home</p>' . $pageLinks . '</div>' . $postLinks)];
     if ($blogPage) {
@@ -103,6 +114,7 @@ function fake_wordpress(array $options = []): array
         $routes[$host . '/' . $js] = ['application/javascript', '/* ' . $js . ' */' . str_repeat('x', 5000)];
     }
     $routes[$host . '/wp-content/uploads/2020/01/logo.png'] = ['image/png', 'LOGO'];
+    $routes[$host . '/wp-content/uploads/2020/01/favicon.png'] = ['image/png', 'FAVICON'];
     $routes[$host . '/wp-content/uploads/2020/01/logo-300x100.png'] = ['image/png', 'LOGO300'];
 
     $log = new \ArrayObject();

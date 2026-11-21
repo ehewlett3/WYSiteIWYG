@@ -189,7 +189,8 @@ function wire_site(string $root, string $siteBaseUrl = '/'): array
     $edit = $root . '/edit';
     $repository = new \WYSiteIWYG\BlockRepository($root, $edit);
     $themes = new \WYSiteIWYG\ThemeManager($edit . '/storage/config.php', $edit . '/themes', $edit . '/storage/state.local.php');
-    $generator = new \WYSiteIWYG\SiteGenerator($root, $repository, $themes, $siteBaseUrl);
+    $settings = new \WYSiteIWYG\SiteSettings($edit . '/storage/site.local.php');
+    $generator = new \WYSiteIWYG\SiteGenerator($root, $repository, $themes, $siteBaseUrl, $settings);
     $revisions = new \WYSiteIWYG\Revisions($root, $edit . '/storage/revisions');
     \WYSiteIWYG\Filesystem::setRevisions($revisions);
 
@@ -199,6 +200,7 @@ function wire_site(string $root, string $siteBaseUrl = '/'): array
         'repository' => $repository,
         'themes' => $themes,
         'generator' => $generator,
+        'settings' => $settings,
         'revisions' => $revisions,
         'backups' => new \WYSiteIWYG\Backups($root, $edit . '/storage/backups'),
     ];

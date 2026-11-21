@@ -87,14 +87,158 @@ final class ImportMap
 
             return $this->looksLikePostListing($lower, $html) ? 'blog' : 'page';
         });
+        $previous = $this->load();
         $map = $analyzer->analyzeSource($paths, $load);
         if ($map['pages_total'] === 0) {
             throw new RuntimeException('There are no imported pages to analyse. Import a site first.');
         }
+        // THM-1: the footer (offered as a setting) and sidebar (reported) come from the largest layout that has them.
+        $map['identity'] ??= [];
+        foreach ($map['clusters'] as $cluster) {
+            $chrome = (array) ($cluster['chrome'] ?? []);
+            if (!isset($map['identity']['footer_html']) && ($chrome['footer']['html'] ?? '') !== '') {
+                $map['identity']['footer_html'] = ['value' => (string) $chrome['footer']['html'], 'source' => 'the footer of the ' . $cluster['kind'] . ' layout'];
+            }
+            if (!isset($map['sidebar']) && isset($chrome['sidebar'])) {
+                $map['sidebar'] = ['selector' => (string) $chrome['sidebar']['selector'], 'layout' => (string) $cluster['id']];
+            }
+        }
+        // THM-2: pages the owner picked by hand keep their choice when the site is analysed again.
+        foreach ((array) ($previous['clusters'] ?? []) as $old) {
+            foreach ((array) ($old['overrides'] ?? []) as $page => $selector) {
+                foreach ($map['clusters'] as &$cluster) {
+                    if (in_array($page, $cluster['pages'], true)) {
+                        $cluster['overrides'][$page] = $selector;
+                    }
+                }
+                unset($cluster);
+            }
+        }
+        $map['inventory'] = $this->contentInventory($map, $load);
         $map['created_at'] = gmdate('c');
         $this->save($map);
 
         return $map;
+    }
+
+    /**
+     * THM-2: the class names and tags used inside the content regions, with the
+     * number of pages each appears on (streamed, one page in memory at a time).
+     * Archives are left out (they are replaced by generated pages).
+     *
+     * @param callable(string): string $load
+     * @return array{pages:int, classes:array<string,int>, tags:array<string,int>}
+     */
+    private function contentInventory(array $map, callable $load): array
+    {
+        $classes = [];
+        $tags = [];
+        $pages = 0;
+        foreach ($map['clusters'] as $cluster) {
+            $kind = (string) $cluster['kind'];
+            $selector = (string) ($cluster['roles'][$kind === 'blog-post' ? 'blog-post-content' : 'page-content']['selector'] ?? '');
+            if ($kind === 'blog' || $selector === '') {
+                continue;
+            }
+            foreach ($cluster['pages'] as $path) {
+                $html = $load((string) $path);
+                if ($html === '') {
+                    continue;
+                }
+                $matches = RegionSelector::match($selector, HtmlDocument::parse($html));
+                if (count($matches) !== 1) {
+                    continue;
+                }
+                $pages++;
+                $seenClasses = [];
+                $seenTags = [];
+                foreach ((new \DOMXPath($matches[0]->ownerDocument))->query('descendant-or-self::*', $matches[0]) ?: [] as $node) {
+                    if (!$node instanceof \DOMElement) {
+                        continue;
+                    }
+                    $seenTags[strtolower($node->localName ?? $node->tagName)] = true;
+                    foreach (preg_split('/\s+/', trim($node->getAttribute('class'))) ?: [] as $class) {
+                        if ($class !== '' && strlen($class) <= 80 && preg_match('/^[A-Za-z_][A-Za-z0-9_-]*$/', $class) === 1) {
+                            $seenClasses[$class] = true;
+                        }
+                    }
+                }
+                foreach (array_keys($seenClasses) as $class) {
+                    $classes[$class] = ($classes[$class] ?? 0) + 1;
+                }
+                foreach (array_keys($seenTags) as $tag) {
+                    $tags[$tag] = ($tags[$tag] ?? 0) + 1;
+                }
+            }
+        }
+        arsort($classes);
+        arsort($tags);
+
+        return ['pages' => $pages, 'classes' => array_slice($classes, 0, 300, true), 'tags' => $tags];
+    }
+
+    /**
+     * THM-2: use a different content region on one page. The selector must match
+     * exactly one element on that page; it is stored in overrides[path] of the
+     * page's layout group, which convertPages() prefers over the group selector.
+     */
+    public function setOverride(string $clusterId, string $page, string $selector): array
+    {
+        $map = $this->load() ?? throw new RuntimeException('Analyse the imported pages first.');
+        $selector = trim($selector);
+        RegionSelector::assertValid($selector);
+        foreach ($map['clusters'] as &$cluster) {
+            if ($cluster['id'] !== $clusterId) {
+                continue;
+            }
+            if (!in_array($page, $cluster['pages'], true)) {
+                throw new RuntimeException('That page is not in this layout group.');
+            }
+            $count = count(RegionSelector::match($selector, $this->parse($page)));
+            if ($count !== 1) {
+                throw new RuntimeException('That choice does not point at exactly one place on the page.');
+            }
+            $cluster['overrides'][$page] = $selector;
+            $contentRole = $cluster['kind'] === 'blog-post' ? 'blog-post-content' : 'page-content';
+            $cluster['attention'] = array_values(array_filter((array) $cluster['attention'], static fn(array $item): bool => !($item['page'] === $page && $item['role'] === $contentRole)));
+            $this->save($map);
+
+            return $cluster;
+        }
+        unset($cluster);
+
+        throw new RuntimeException('Unknown layout group.');
+    }
+
+    /**
+     * THM-1: save the chosen identity fields to Site settings, except those the
+     * owner already changed. Returns field => 'saved' | 'kept' (owner's value)
+     * | 'unavailable'.
+     *
+     * @param string[] $fields
+     * @return array<string, string>
+     */
+    public function applyIdentity(SiteSettings $settings, array $fields): array
+    {
+        $identity = (array) (($this->load() ?? [])['identity'] ?? []);
+        $result = [];
+        foreach ($fields as $field) {
+            $field = (string) $field;
+            if (!isset($identity[$field]['value'])) {
+                $result[$field] = 'unavailable';
+            } elseif ($settings->isCustomized($field)) {
+                $result[$field] = 'kept';
+            } else {
+                try {
+                    $settings->update([$field => $identity[$field]['value']]);
+                    $result[$field] = 'saved';
+                } catch (RuntimeException) {
+                    $result[$field] = 'unavailable';
+                }
+            }
+        }
+
+        return $result;
     }
 
     /** A top-level folder page whose content is mostly a list of linked post teasers. */

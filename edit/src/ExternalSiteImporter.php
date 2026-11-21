@@ -1814,7 +1814,7 @@ final class ExternalSiteImporter
         while ($title->firstChild) {
             $title->removeChild($title->firstChild);
         }
-        $title->appendChild($dom->createTextNode('{{TITLE}}'));
+        $title->appendChild($dom->createTextNode('{{TITLE}} | {{SITE_NAME}}'));
     }
 
     private function upsertDescription(DOMDocument $dom, DOMElement $head): void

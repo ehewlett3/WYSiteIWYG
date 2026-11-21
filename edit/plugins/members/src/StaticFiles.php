@@ -29,7 +29,9 @@ final class StaticFiles
     /** Names the gate never serves: dotfiles, PHP-family source and server config. */
     public static function isBlocked(string $name): bool
     {
+        // Server-side scripts (PHP, CGI, SSI…) would otherwise be handed out as source.
         return $name === '' || $name[0] === '.' || preg_match('/\.(?:php[0-9]?|phtml|pht|phps|phar|inc)(?:\.|$)/i', $name) === 1
+            || preg_match('/\.(?:cgi|fcgi|pl|py|rb|sh|asp|aspx|jsp|shtml)$/i', $name) === 1
             || preg_match('/\.(?:sqlite3?|db|sql|log|bak|env|ini|htpasswd)$/i', $name) === 1;
     }
 
@@ -71,6 +73,10 @@ final class StaticFiles
         }
         $path = realpath($root . ($segments === [] ? '' : '/' . implode('/', $segments)));
         if ($path === false || ($path !== $root && !str_starts_with($path, $root . '/'))) {
+            return null;
+        }
+        // A link inside the folder may resolve to a name the gate never serves.
+        if ($path !== $root && self::segments(substr($path, strlen($root) + 1)) === null) {
             return null;
         }
 

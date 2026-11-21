@@ -250,11 +250,18 @@ final class Folders
         $base = '/' . trim($baseUrl, '/');
         $base = $base === '/' ? '' : $base;
 
+        // ^~ keeps other regex locations (image caching rules…) from serving files
+        // directly, but it also skips the server's PHP location: PHP needs its own
+        // nested location, or nginx would send PHP source as a static file.
         return "location ^~ {$base}/{$folder}/ {\n"
-            . "    # members-only folder: send everything except PHP to the gate\n"
-            . "    if (\$uri !~* \\.(php[0-9]?|phtml|phar)\$) {\n"
-            . "        rewrite ^{$base}/{$folder}/(.*)\$ {$base}/members/index.php/gate/{$folder}/\$1 last;\n"
+            . "    # members-only folder: PHP runs as usual, everything else goes to the gate\n"
+            . "    location ~* \\.(php[0-9]?|phtml|phar)\$ {\n"
+            . "        # For PHP apps here, replace the next line with the lines of your main\n"
+            . "        # PHP location (include fastcgi…; fastcgi_pass …;). Until then PHP\n"
+            . "        # files answer 403, so their source is never sent.\n"
+            . "        return 403;\n"
             . "    }\n"
+            . "    rewrite ^{$base}/{$folder}/(.*)\$ {$base}/members/index.php/gate/{$folder}/\$1 last;\n"
             . '}';
     }
 

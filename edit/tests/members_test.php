@@ -298,6 +298,45 @@ test('MEM-1: changing the password signs out other sessions', function (): void 
     }
 });
 
+test('REVIEW: editor passwords guessed on the members login share the editor throttle', function (): void {
+    $site = members_site();
+    $savedIp = $_SERVER['REMOTE_ADDR'] ?? null;
+    try {
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.7';
+        $site['auth']->bootstrapAdmin('boss', 'admin password 1');
+        // Failures on the members form count against the editor's own sign-in...
+        for ($i = 0; $i < 8; $i++) {
+            members_login($site, 'boss', 'guess ' . $i);
+        }
+        assert_throws(fn() => $site['auth']->attempt('boss', 'admin password 1'), 'Too many sign-in attempts');
+        // ...and a locked editor cannot keep guessing on the members form.
+        [$locked, $token] = members_login($site, 'boss', 'admin password 1');
+        assert_same('', $token);
+        assert_contains('Too many sign-in attempts', $locked->body());
+    } finally {
+        $_SERVER['REMOTE_ADDR'] = $savedIp;
+        members_done($site);
+    }
+});
+
+test('REVIEW: editors whose names differ only in case keep their own member role', function (): void {
+    $site = members_site();
+    try {
+        $site['auth']->bootstrapAdmin('Boss', 'admin password 1');
+        $site['auth']->createUser('boss', 'editor password 1', false);
+        $site['api']->accounts()->saveGroup('staff', 'Staff');
+        [, $adminToken] = members_login($site, 'Boss', 'admin password 1');
+        [, $editorToken] = members_login($site, 'boss', 'editor password 1');
+        members_as($site, $adminToken);
+        assert_same(['editors', 'staff'], $site['api']->current()->groups);
+        members_as($site, $editorToken);
+        $member = $site['api']->current();
+        assert_true($member === null || ($member->groups === ['editors'] && !$member->isAdmin), 'the non-admin editor must not get the admin role');
+    } finally {
+        members_done($site);
+    }
+});
+
 test('MEM-1: editors sign in on the members login; groups follow their role live', function (): void {
     $site = members_site();
     try {
@@ -558,6 +597,15 @@ function members_gate_site(): array
     file_put_contents($root . '/outside-secret.txt', 'outside');
     symlink($root . '/outside-secret.txt', $root . '/wiki/escape.txt');
     symlink($root . '/edit', $root . '/wiki/editlink');
+    // REVIEW: links that stay inside the folder but lead to something the gate never serves.
+    symlink($root . '/wiki/app.php', $root . '/wiki/readme.txt');
+    symlink($root . '/wiki/.env', $root . '/wiki/sub/dot.txt');
+    foreach (['run.cgi', 'tool.pl', 'job.py', 'go.sh', 'page.shtml'] as $script) {
+        file_put_contents($root . '/wiki/' . $script, "#!/bin/sh\necho secret-source\n");
+    }
+    mkdir($root . '/wiki/.private');
+    file_put_contents($root . '/wiki/.private/x.txt', 'hidden');
+    symlink($root . '/wiki/.private', $root . '/wiki/shortcut');
     $accounts = $site['api']->accounts();
     $accounts->saveGroup('staff', 'Staff');
     $site['sam'] = $site['api']->sessions()->create($accounts->create('sam', MEMBERS_PASSWORD, ['groups' => ['staff']])->id)['token'];
@@ -625,7 +673,7 @@ test('MEM-3: the gate refuses traversal, dotfiles, PHP, symlink escapes and unpr
             '/gate/wiki/%2E%2E%2Foutside-secret.txt', '/gate/wiki/..%2foutside-secret.txt', '/gate/wiki/%252e%252e/x', '/gate/wiki/sub/%2e%2e/%2e%2e/x',
             '/gate/wiki/.env', '/gate/wiki/.htaccess', '/gate/wiki/sub/.git/config', '/gate/wiki/app.php', '/gate/wiki/app.PHP', '/gate/wiki/app.php/extra',
             '/gate/wiki/app.phtml', '/gate/wiki/x.phar', '/gate/wiki/data.sqlite', '/gate/wiki/escape.txt', '/gate/wiki/editlink/storage/config.php',
-            '/gate/wiki/nothing.txt', '/gate/wiki/back\\slash', '/gate/open/free.txt', '/gate/edit/storage/config.php', '/gate/nope/x', '/gate/', '/gate',
+            '/gate/wiki/nothing.txt', '/gate/wiki/back\\slash', '/gate/wiki/readme.txt', '/gate/wiki/sub/dot.txt', '/gate/wiki/shortcut/x.txt', '/gate/wiki/run.cgi', '/gate/wiki/tool.pl', '/gate/wiki/job.py', '/gate/wiki/go.sh', '/gate/wiki/page.shtml', '/gate/open/free.txt', '/gate/edit/storage/config.php', '/gate/nope/x', '/gate/', '/gate',
         ] as $path) {
             assert_same(404, $status($path), $path);
         }
@@ -744,6 +792,12 @@ test('MEM-3: the self-check warns when the server serves a protected file', func
         assert_contains('NOT protected', $served['detail']);
         assert_contains('location ^~ /wiki/ {', $served['nginx']);
         assert_contains('rewrite ^/wiki/(.*)$ /members/index.php/gate/wiki/$1 last;', $served['nginx']);
+        // REVIEW: inside a ^~ prefix location nginx's own PHP location never runs, so
+        // PHP files need a nested location of their own (fail closed: 403), or nginx
+        // hands out their source as static files.
+        assert_contains('location ~* \.(php[0-9]?|phtml|phar)$ {', $served['nginx']);
+        assert_contains('return 403;', $served['nginx']);
+        assert_not_contains('if (', $served['nginx']);
         assert_same('pass', $folders->selfCheck('wiki', 'https://example.org', fn() => 303)['status']);
         assert_same('', $folders->selfCheck('wiki', 'https://example.org', fn() => 403)['nginx']);
         assert_same('warn', $folders->selfCheck('wiki', 'https://example.org', fn() => null)['status']);

@@ -145,6 +145,11 @@ final class Accounts
         if ($row !== null && $row['source'] !== 'editor') {
             throw new \RuntimeException('That username belongs to a member account.');
         }
+        if ($row !== null && (string) $row['username'] !== $username) {
+            // Usernames are case-insensitive here but not for editors: never hand one
+            // editor the member row of another whose name differs only in case.
+            throw new \RuntimeException('That username belongs to another editor account.');
+        }
         if ($row === null) {
             $this->db()->prepare("INSERT INTO members (username, status, source, created_at) VALUES (?, 'active', 'editor', ?)")
                 ->execute([$username, gmdate('Y-m-d H:i:s', $this->runtime->now())]);
@@ -454,12 +459,11 @@ final class Accounts
         $isAdmin = false;
         $status = (string) $row['status'];
         if ($row['source'] === 'editor') {
-            $editors = $this->runtime->editors();
-            $key = strtolower((string) $row['username']);
-            if (!isset($editors[$key])) {
+            $editorIsAdmin = $this->runtime->editorIsAdmin((string) $row['username']);
+            if ($editorIsAdmin === null) {
                 $groups = [];
                 $status = 'disabled'; // the editor account is gone
-            } elseif ($editors[$key]) {
+            } elseif ($editorIsAdmin) {
                 $isAdmin = true;
                 $groups = $this->groupNames();
             } else {

@@ -113,6 +113,26 @@ test('PLG-2: Embeds::rerender() updates every page with that embed, exclude_temp
     }
 });
 
+test('REVIEW: an embed id that is not a plain slug never reaches the renderer', function (): void {
+    $site = plugin_site(['hello'], ['hello']);
+    try {
+        $file = $site['root'] . '/ids.html';
+        foreach (['../../storage/users.local', 'a/b', 'x y', str_repeat('a', 65), "a\nb"] as $bad) {
+            $page = str_replace('data-embed-id="world"', 'data-embed-id="' . htmlspecialchars($bad) . '"', embeds_test_page('<p>kept</p>'));
+            Filesystem::writeSitePage($file, $page);
+            assert_same($page, (string) file_get_contents($file), 'not rendered: ' . $bad);
+            assert_contains('invalid id', json_encode($site['plugins']->embeds()->lastIssues()));
+        }
+        // Plain slugs (and no id at all) still render.
+        foreach (['world', 'My_Gallery-2', ''] as $good) {
+            Filesystem::writeSitePage($file, str_replace('data-embed-id="world"', 'data-embed-id="' . $good . '"', embeds_test_page('')));
+            assert_contains('hello-embed', (string) file_get_contents($file), 'rendered: ' . $good);
+        }
+    } finally {
+        plugin_site_done($site);
+    }
+});
+
 test('PLG-2: a missing plugin or a failing render keeps the existing inner HTML and is reported', function (): void {
     $site = plugin_site(['hello']);
     try {

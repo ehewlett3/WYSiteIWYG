@@ -55,6 +55,17 @@ final class Runtime
         return array_change_key_case(($this->editors)(), CASE_LOWER);
     }
 
+    /**
+     * The role of the editor account with exactly this name (editor names are
+     * case-sensitive: "Boss" and "boss" can be two accounts), null when none.
+     */
+    public function editorIsAdmin(string $username): ?bool
+    {
+        $editors = ($this->editors)();
+
+        return array_key_exists($username, $editors) ? (bool) $editors[$username] : null;
+    }
+
     public function now(): int
     {
         return $this->clock !== null ? (int) ($this->clock)() : time();

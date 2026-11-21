@@ -73,6 +73,10 @@ final class StaticFiles
         if ($path === false || ($path !== $root && !str_starts_with($path, $root . '/'))) {
             return null;
         }
+        // A link inside the folder may resolve to a name the gate never serves.
+        if ($path !== $root && self::segments(substr($path, strlen($root) + 1)) === null) {
+            return null;
+        }
 
         return $path;
     }

@@ -558,6 +558,12 @@ function members_gate_site(): array
     file_put_contents($root . '/outside-secret.txt', 'outside');
     symlink($root . '/outside-secret.txt', $root . '/wiki/escape.txt');
     symlink($root . '/edit', $root . '/wiki/editlink');
+    // REVIEW: links that stay inside the folder but lead to something the gate never serves.
+    symlink($root . '/wiki/app.php', $root . '/wiki/readme.txt');
+    symlink($root . '/wiki/.env', $root . '/wiki/sub/dot.txt');
+    mkdir($root . '/wiki/.private');
+    file_put_contents($root . '/wiki/.private/x.txt', 'hidden');
+    symlink($root . '/wiki/.private', $root . '/wiki/shortcut');
     $accounts = $site['api']->accounts();
     $accounts->saveGroup('staff', 'Staff');
     $site['sam'] = $site['api']->sessions()->create($accounts->create('sam', MEMBERS_PASSWORD, ['groups' => ['staff']])->id)['token'];
@@ -625,7 +631,7 @@ test('MEM-3: the gate refuses traversal, dotfiles, PHP, symlink escapes and unpr
             '/gate/wiki/%2E%2E%2Foutside-secret.txt', '/gate/wiki/..%2foutside-secret.txt', '/gate/wiki/%252e%252e/x', '/gate/wiki/sub/%2e%2e/%2e%2e/x',
             '/gate/wiki/.env', '/gate/wiki/.htaccess', '/gate/wiki/sub/.git/config', '/gate/wiki/app.php', '/gate/wiki/app.PHP', '/gate/wiki/app.php/extra',
             '/gate/wiki/app.phtml', '/gate/wiki/x.phar', '/gate/wiki/data.sqlite', '/gate/wiki/escape.txt', '/gate/wiki/editlink/storage/config.php',
-            '/gate/wiki/nothing.txt', '/gate/wiki/back\\slash', '/gate/open/free.txt', '/gate/edit/storage/config.php', '/gate/nope/x', '/gate/', '/gate',
+            '/gate/wiki/nothing.txt', '/gate/wiki/back\\slash', '/gate/wiki/readme.txt', '/gate/wiki/sub/dot.txt', '/gate/wiki/shortcut/x.txt', '/gate/open/free.txt', '/gate/edit/storage/config.php', '/gate/nope/x', '/gate/', '/gate',
         ] as $path) {
             assert_same(404, $status($path), $path);
         }
@@ -744,6 +750,12 @@ test('MEM-3: the self-check warns when the server serves a protected file', func
         assert_contains('NOT protected', $served['detail']);
         assert_contains('location ^~ /wiki/ {', $served['nginx']);
         assert_contains('rewrite ^/wiki/(.*)$ /members/index.php/gate/wiki/$1 last;', $served['nginx']);
+        // REVIEW: inside a ^~ prefix location nginx's own PHP location never runs, so
+        // PHP files need a nested location of their own (fail closed: 403), or nginx
+        // hands out their source as static files.
+        assert_contains('location ~* \.(php[0-9]?|phtml|phar)$ {', $served['nginx']);
+        assert_contains('return 403;', $served['nginx']);
+        assert_not_contains('if (', $served['nginx']);
         assert_same('pass', $folders->selfCheck('wiki', 'https://example.org', fn() => 303)['status']);
         assert_same('', $folders->selfCheck('wiki', 'https://example.org', fn() => 403)['nginx']);
         assert_same('warn', $folders->selfCheck('wiki', 'https://example.org', fn() => null)['status']);

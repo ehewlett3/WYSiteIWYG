@@ -1,0 +1,136 @@
+<?php
+declare(strict_types=1);
+
+use WYSiteIWYG\ExternalSiteImporter;
+use WYSiteIWYG\ImportMap;
+use WYSiteIWYG\ThemeImporter;
+use function WYSiteIWYG\Tests\assert_contains;
+use function WYSiteIWYG\Tests\assert_same;
+use function WYSiteIWYG\Tests\assert_true;
+use function WYSiteIWYG\Tests\fake_wordpress;
+use function WYSiteIWYG\Tests\make_site;
+use function WYSiteIWYG\Tests\test;
+
+require_once __DIR__ . '/fixtures/fake_wordpress.php';
+
+/**
+ * Run the migration against a fake WordPress site on a scratch site:
+ * crawl -> Import map analyse -> theme -> apply -> convert.
+ *
+ * $options: 'wp' (fake_wordpress options), 'max_pages' (default 500), 'crawl_runs' (default 1),
+ * 'stop_after' ('crawl'|'analyze'|'theme'|'convert', default 'convert'),
+ * 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
+ *
+ * @return array<string, mixed> site (make_site()) plus wp, importer, crawl, map, analysis, themeId, result, peak_mb
+ */
+function migrate_fake_site(array $options = []): array
+{
+    $stop = (string) ($options['stop_after'] ?? 'convert');
+    $site = make_site();
+    $wp = fake_wordpress((array) ($options['wp'] ?? []));
+    if (isset($options['prepare'])) {
+        ($options['prepare'])($wp); // adjust routes before the crawl
+    }
+    $importer = new ExternalSiteImporter($site['root'], $site['edit']);
+    $importer->setTransport($wp['transport']);
+    $out = $site + ['wp' => $wp, 'importer' => $importer];
+
+    // The importer caps one run at 500 pages; further runs pick up the rest.
+    for ($run = 0; $run < (int) ($options['crawl_runs'] ?? 1); $run++) {
+        $jobId = $importer->startImportJob($wp['url'], (int) ($options['max_pages'] ?? 500), false, false);
+        do {
+            $step = $importer->runImportJob($jobId, 0);
+        } while (!$step['done']);
+        $out['crawl'] = $step['result'];
+    }
+    if ($stop === 'crawl') {
+        return $out;
+    }
+
+    $map = new ImportMap($site['root'], $site['edit'], $site['repository'], $site['generator'], $importer);
+    $out['map'] = $map;
+    $out['analysis'] = $map->analyze();
+    if ($stop === 'analyze') {
+        return $out + ['peak_mb' => memory_get_peak_usage(true) / 1048576];
+    }
+
+    $out['themeId'] = (new ThemeImporter($site['root'], $importer, $site['themes']))->importFromPages('Example', $map->themeSources(), ['rights_confirmed' => true]);
+    $site['generator']->applyTheme($out['themeId']);
+    if (($menuHtml = $map->menuHtml()) !== null) {
+        $site['generator']->syncMenu($site['generator']->normalizeMenuHtml($menuHtml));
+    }
+    if ($stop === 'theme') {
+        return $out + ['peak_mb' => memory_get_peak_usage(true) / 1048576];
+    }
+
+    $out['result'] = $map->convertPages((bool) ($options['clean_markup'] ?? false));
+    $out['peak_mb'] = memory_get_peak_usage(true) / 1048576;
+
+    return $out;
+}
+
+test('TEST-0: the fake WordPress fixture crawls and exposes its routes', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 5, 'pages' => 2], 'stop_after' => 'crawl']);
+    assert_true(count($run['crawl']['saved']) >= 8, 'home, blog, category, pages and posts are saved');
+    assert_true(count($run['wp']['log']) > 0);
+    assert_true(isset($run['wp']['routes']['example.com/2023/05/post-1/']));
+});
+
+test('FIX-1: a /blog/ page on the source becomes the generated blog index', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 8, 'pages' => 3, 'shortlinks' => false]]);
+    $root = $run['root'];
+    $result = $run['result'];
+    assert_same([], $result['failed']);
+    assert_same([], $result['tag_conflicts']);
+    assert_true($result['converted'] >= 11, 'pages, posts and the home page converted');
+    assert_true(in_array('blog/index.html', $result['skipped'], true), 'the source /blog/ page is skipped');
+    $blog = (string) file_get_contents($root . '/blog/index.html');
+    assert_contains('generated="tag-index"', $blog, 'the generated index owns /blog/');
+    foreach (range(1, 8) as $n) {
+        assert_contains('2023/05/post-' . $n . '/', $blog, 'index lists post ' . $n);
+    }
+    assert_true(is_file($root . '/blog/feed.xml'), 'feed exists');
+    assert_same([], $run['repository']->listImportCandidates(), 'no unmanaged page remains');
+});
+
+test('FIX-1: a folder page that is only a list of posts is treated as an archive', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 8, 'pages' => 2, 'blog_page' => false, 'shortlinks' => false], 'prepare' => static function (array $wp): void {
+        $home = $wp['routes']['example.com/'];
+        $wp['routes']['example.com/'] = [$home[0], str_replace('Welcome home', '<a href="https://example.com/news/">News</a>', $home[1])];
+        $category = $wp['routes']['example.com/category/news/'];
+        $wp['routes']['example.com/news/'] = $category;
+    }]);
+    $kinds = [];
+    foreach ($run['analysis']['clusters'] as $cluster) {
+        foreach ($cluster['pages'] as $path) {
+            $kinds[$path] = $cluster['kind'];
+        }
+    }
+    assert_same('blog', $kinds['news/index.html'] ?? null);
+    assert_true(!is_file($run['root'] . '/news/index.html'), 'the archive is not published as a raw page');
+    assert_same([], $run['repository']->listImportCandidates());
+});
+
+test('FIX-2: a 620-page source is analysed in full and every page is accounted for', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 600, 'pages' => 20, 'srcset' => 1, 'shortlinks' => false], 'crawl_runs' => 2]);
+    $analysis = $run['analysis'];
+    assert_true($analysis['pages_total'] >= 620, 'pages_total ' . $analysis['pages_total']);
+    $byKind = [];
+    foreach ($analysis['clusters'] as $cluster) {
+        $byKind[$cluster['kind']] = $cluster;
+    }
+    foreach (['home', 'page', 'blog-post'] as $kind) {
+        assert_true(isset($byKind[$kind]), 'layout ' . $kind);
+    }
+    assert_same(600, $byKind['blog-post']['roles']['blog-post-content']['matches']['1'], 'selector counted on every post, not a sample');
+    assert_true($run['peak_mb'] < 128, 'peak memory ' . round($run['peak_mb']) . ' MB');
+
+    $r = $run['result'];
+    assert_same([], $r['failed']);
+    assert_same([], $r['needs_attention']);
+    assert_same($analysis['pages_total'], $r['converted'] + count($r['skipped']), 'every page is converted or skipped');
+    assert_same(count($r['skipped']), count($r['skipped_reasons']), 'each skipped page has a reason');
+    assert_same([], $run['repository']->listImportCandidates(), 'no unmanaged page remains');
+    assert_same([], $run['importer']->stagedPages(), 'staging is empty');
+    assert_true(is_file($run['root'] . '/blog/feed.xml'));
+});

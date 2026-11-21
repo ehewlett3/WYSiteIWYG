@@ -35,30 +35,115 @@ final class SiteStructureAnalyzer
     public function analyze(array $pages, array $options = []): array
     {
         ksort($pages);
-        $parsed = [];
-        foreach ($pages as $path => $html) {
-            $dom = HtmlDocument::parse((string) $html);
-            $body = $dom->getElementsByTagName('body')->item(0);
-            if (!$body instanceof \DOMElement) {
+
+        return $this->analyzeSource(array_map('strval', array_keys($pages)), static fn(string $path): string => (string) $pages[$path], $options);
+    }
+
+    /**
+     * FIX-2: analyse any number of pages with one DOM in memory at a time.
+     * Pass 1 streams every page and keeps only its kind and layout fingerprint,
+     * then groups them. Pass 2 runs the detailed analysis on up to MAX_SAMPLE
+     * pages per group (spread evenly across it) and a final streaming pass
+     * counts how often each selector matches on every page of the group.
+     *
+     * @param string[] $paths
+     * @param callable(string): string $load returns a page's HTML ('' = skip)
+     * @return array{version:int, pages_total:int, clusters: array<int, array>}
+     */
+    public function analyzeSource(array $paths, callable $load, array $options = []): array
+    {
+        sort($paths, SORT_STRING);
+        $groups = [];
+        $total = 0;
+        $threshold = (float) ($options['similarity'] ?? 0.8);
+        foreach ($paths as $path) {
+            $page = $this->parsePage((string) $path, (string) $load((string) $path));
+            if ($page === null) {
                 continue;
             }
-            $nodes = [];
-            $this->index($body, '', 0, $nodes);
-            $parsed[(string) $path] = [
-                'dom' => $dom,
-                'body' => $body,
-                'nodes' => $nodes,
-                'title' => $this->pageTitle($dom),
-                'kind' => $this->kindFor((string) $path, (string) $html),
-            ];
+            $total++;
+            $fingerprint = [];
+            foreach ($page['nodes'] as $pathSig => $node) {
+                // Layout = the top three levels; deeper differences are content.
+                if ($node['depth'] <= 3) {
+                    $fingerprint[$pathSig] = true;
+                }
+            }
+            $kind = $page['kind'];
+            unset($page);
+
+            $placed = false;
+            foreach ($groups as &$group) {
+                if ($group['kind'] !== $kind) {
+                    continue;
+                }
+                $intersection = count(array_intersect_key($fingerprint, $group['fingerprint']));
+                $union = count($fingerprint + $group['fingerprint']);
+                if ($union > 0 && $intersection / $union >= $threshold) {
+                    $group['paths'][] = (string) $path;
+                    $placed = true;
+                    break;
+                }
+            }
+            unset($group);
+            if (!$placed) {
+                $groups[] = ['kind' => $kind, 'fingerprint' => $fingerprint, 'paths' => [(string) $path]];
+            }
         }
+        usort($groups, static fn(array $a, array $b): int => count($b['paths']) <=> count($a['paths']));
 
         $clusters = [];
-        foreach ($this->cluster($parsed, (float) ($options['similarity'] ?? 0.8)) as $index => $paths) {
-            $clusters[] = $this->analyzeCluster('c' . ($index + 1), $paths, $parsed);
+        foreach ($groups as $index => $group) {
+            $parsed = [];
+            foreach ($this->sample($group['paths']) as $path) {
+                $page = $this->parsePage($path, (string) $load($path));
+                if ($page !== null) {
+                    $parsed[$path] = $page;
+                }
+            }
+            $clusters[] = $this->analyzeCluster('c' . ($index + 1), $group['paths'], array_keys($parsed), $parsed, $load);
+            unset($parsed);
         }
 
-        return ['version' => 1, 'pages_total' => count($parsed), 'clusters' => $clusters];
+        return ['version' => 1, 'pages_total' => $total, 'clusters' => $clusters];
+    }
+
+    /** Up to MAX_SAMPLE paths spread evenly across the group. */
+    private function sample(array $paths): array
+    {
+        $count = count($paths);
+        if ($count <= self::MAX_SAMPLE) {
+            return array_values($paths);
+        }
+        $sample = [];
+        for ($i = 0; $i < self::MAX_SAMPLE; $i++) {
+            $sample[] = $paths[(int) floor($i * $count / self::MAX_SAMPLE)];
+        }
+
+        return $sample;
+    }
+
+    /** @return array{dom:\DOMDocument, body:\DOMElement, nodes:array, title:string, kind:string}|null */
+    private function parsePage(string $path, string $html): ?array
+    {
+        if ($html === '') {
+            return null;
+        }
+        $dom = HtmlDocument::parse($html);
+        $body = $dom->getElementsByTagName('body')->item(0);
+        if (!$body instanceof \DOMElement) {
+            return null;
+        }
+        $nodes = [];
+        $this->index($body, '', 0, $nodes);
+
+        return [
+            'dom' => $dom,
+            'body' => $body,
+            'nodes' => $nodes,
+            'title' => $this->pageTitle($dom),
+            'kind' => $this->kindFor($path, $html),
+        ];
     }
 
     /**
@@ -144,48 +229,11 @@ final class SiteStructureAnalyzer
     }
 
     /**
-     * Group pages that share a layout (Jaccard similarity of their top-level
-     * structure) and a kind.
-     *
-     * @return array<int, string[]>
+     * @param string[] $paths every page of the group
+     * @param string[] $sample the pages analysed in detail ($parsed holds them)
      */
-    private function cluster(array $parsed, float $threshold): array
+    private function analyzeCluster(string $id, array $paths, array $sample, array $parsed, callable $load): array
     {
-        $clusters = [];
-        foreach ($parsed as $path => $page) {
-            $fingerprint = [];
-            foreach ($page['nodes'] as $pathSig => $node) {
-                // Layout = the top three levels; deeper differences are content.
-                if ($node['depth'] <= 3) {
-                    $fingerprint[$pathSig] = true;
-                }
-            }
-            $placed = false;
-            foreach ($clusters as &$cluster) {
-                if ($cluster['kind'] !== $page['kind']) {
-                    continue;
-                }
-                $intersection = count(array_intersect_key($fingerprint, $cluster['fingerprint']));
-                $union = count($fingerprint + $cluster['fingerprint']);
-                if ($union > 0 && $intersection / $union >= $threshold) {
-                    $cluster['paths'][] = $path;
-                    $placed = true;
-                    break;
-                }
-            }
-            unset($cluster);
-            if (!$placed) {
-                $clusters[] = ['kind' => $page['kind'], 'fingerprint' => $fingerprint, 'paths' => [$path]];
-            }
-        }
-
-        usort($clusters, static fn(array $a, array $b): int => count($b['paths']) <=> count($a['paths']));
-        return array_map(static fn(array $cluster): array => $cluster['paths'], $clusters);
-    }
-
-    private function analyzeCluster(string $id, array $paths, array $parsed): array
-    {
-        $sample = array_slice($paths, 0, self::MAX_SAMPLE);
         $n = count($sample);
         $kind = $parsed[$sample[0]]['kind'];
 
@@ -212,7 +260,7 @@ final class SiteStructureAnalyzer
         $roles = [];
         $menu = $n > 1 ? $this->findMenu($repPage, $isChrome) : $this->findMenuSingle($repPage);
         if ($menu !== null) {
-            $roles['main-menu'] = $this->role($menu['el'], $menu['confidence'], $otherDocs, $paths, $parsed);
+            $roles['main-menu'] = $this->role($menu['el'], $menu['confidence'], $otherDocs, $sample, $parsed);
         }
 
         $content = $n > 1 ? $this->findContent($sample, $parsed, $stats, $isChrome, $representative) : $this->findContentSingle($repPage);
@@ -225,14 +273,14 @@ final class SiteStructureAnalyzer
             if ($kind === 'blog') {
                 $items = $this->findArchiveItems($content['el']);
                 if ($items !== null) {
-                    $roles['blog-items'] = $this->role($items, $content['confidence'], $otherDocs, $paths, $parsed);
+                    $roles['blog-items'] = $this->role($items, $content['confidence'], $otherDocs, $sample, $parsed);
                     $intro = $this->findArchiveIntro($content['el'], $items);
                     if ($intro !== null) {
-                        $roles['blog-index-content'] = $this->role($intro, $content['confidence'] * 0.8, $otherDocs, $paths, $parsed);
+                        $roles['blog-index-content'] = $this->role($intro, $content['confidence'] * 0.8, $otherDocs, $sample, $parsed);
                     }
                 }
             } else {
-                $roles[$contentRole] = $this->role($content['el'], $content['confidence'], $otherDocs, $paths, $parsed);
+                $roles[$contentRole] = $this->role($content['el'], $content['confidence'], $otherDocs, $sample, $parsed);
             }
 
             $title = $this->findTitle($repPage, $content['el']);
@@ -241,6 +289,7 @@ final class SiteStructureAnalyzer
             }
         }
 
+        $roles = $this->countAcross($paths, $sample, $roles, $load);
         $attention = [];
         foreach ($roles as $role => $info) {
             if (!isset($info['per_page'])) {
@@ -259,7 +308,7 @@ final class SiteStructureAnalyzer
             'pages' => $paths,
             'representative' => $representative,
             'roles' => array_map(static function (array $info): array {
-                unset($info['per_page']);
+                unset($info['per_page'], $info['base'], $info['tally']);
                 return $info;
             }, $roles),
             'attention' => $attention,
@@ -304,7 +353,58 @@ final class SiteStructureAnalyzer
             'confidence' => round(min($confidence, $matchRate), 2),
             'matches' => ['1' => $ones, '0' => count(array_filter($perPage, static fn(int $c): bool => $c === 0)), 'many' => count(array_filter($perPage, static fn(int $c): bool => $c > 1))],
             'per_page' => $perPage,
+            'base' => $confidence,
         ];
+    }
+
+    /**
+     * Honest "found on N / M": match every selector on every page of the group
+     * that was not part of the detailed sample, one DOM at a time. Only pages
+     * that do not match exactly once are kept (they need attention).
+     *
+     * @param string[] $paths
+     * @param string[] $sample
+     */
+    private function countAcross(array $paths, array $sample, array $roles, callable $load): array
+    {
+        $rest = array_values(array_diff($paths, $sample));
+        if ($rest === [] || $roles === []) {
+            return $roles;
+        }
+        foreach ($roles as $role => $info) {
+            if (isset($info['per_page'])) {
+                $roles[$role]['tally'] = [(int) $info['matches']['1'], (int) $info['matches']['0'], (int) $info['matches']['many']];
+            }
+        }
+        foreach ($rest as $path) {
+            $html = (string) $load($path);
+            if ($html === '') {
+                continue;
+            }
+            $dom = HtmlDocument::parse($html);
+            foreach ($roles as $role => $info) {
+                if (!isset($info['tally'])) {
+                    continue;
+                }
+                $count = count(RegionSelector::match((string) $info['selector'], $dom));
+                $roles[$role]['tally'][$count === 1 ? 0 : ($count === 0 ? 1 : 2)]++;
+                if ($count !== 1) {
+                    $roles[$role]['per_page'][$path] = $count;
+                }
+            }
+            unset($dom);
+        }
+        foreach ($roles as $role => $info) {
+            if (!isset($info['tally'])) {
+                continue;
+            }
+            [$ones, $zero, $many] = $info['tally'];
+            $roles[$role]['matches'] = ['1' => $ones, '0' => $zero, 'many' => $many];
+            $roles[$role]['confidence'] = round(min((float) $info['base'], $ones / max(1, count($paths))), 2);
+            unset($roles[$role]['tally']);
+        }
+
+        return $roles;
     }
 
     /** @return array{el:\DOMElement, confidence:float}|null */

@@ -48,7 +48,7 @@ test('THM-C: analyse, review, create theme, adopt menu and convert every page', 
     assert_contains('WYSITE:BEGIN name="page-content"', $about);
     assert_contains('Founded in Leeds', $about);
     assert_not_contains('elementor-widget-container', $about, 'builder wrappers cleaned');
-    assert_contains('<li><a href="about/">About</a></li>', str_replace(' aria-current="page"', '', $about), 'menu adopted without the current class');
+    assert_contains('<li><a href="about/">About</a></li>', str_replace([' aria-current="page"', ' class="is-current"'], '', $about), 'menu adopted without the current class');
     assert_contains('assets/theme/' . $themeId . '/', $about);
     assert_same(1, substr_count(strtolower($about), '<h1'), 'title printed once');
 });

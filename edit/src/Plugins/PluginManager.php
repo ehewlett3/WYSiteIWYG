@@ -204,7 +204,7 @@ final class PluginManager
     /**
      * Installed plugins for Settings → Plugins and the CLI.
      *
-     * @return array<int, array{id:string, name:string, version:string, description:string, status:string, error:string, missing:string[], hasSettings:bool}>
+     * @return array<int, array{id:string, name:string, version:string, description:string, status:string, error:string, missing:string[], hasSettings:bool, disableWarning:?string}>
      */
     public function plugins(): array
     {
@@ -235,6 +235,7 @@ final class PluginManager
                 'error' => $error,
                 'missing' => $info['missing'],
                 'hasSettings' => isset($this->loaded[$id]) && $this->loaded[$id]->settingsSchema() !== [],
+                'disableWarning' => $status === 'enabled' ? $this->disableWarning($id) : null,
             ];
         }
 
@@ -348,6 +349,23 @@ final class PluginManager
         MediaReferences::setProvider(fn(): array => $this->mediaReferences());
         SiteType::setExtraSkipped(fn(): array => $this->excludedPaths());
         Sanitizer::setPluginAssetIds(array_keys($this->loaded));
+    }
+
+    /** What disabling a loaded plugin does, in words, or null when it has nothing to warn about. */
+    public function disableWarning(string $id): ?string
+    {
+        $provider = isset($this->loaded[$id]) ? $this->loaded[$id]->disableWarningProvider() : null;
+        if ($provider === null) {
+            return null;
+        }
+        try {
+            $text = trim((string) $provider($this->context($id)));
+        } catch (Throwable $error) {
+            error_log('WYSiteIWYG: disable warning of plugin ' . $id . ' failed: ' . $error->getMessage());
+            return null;
+        }
+
+        return $text === '' ? null : $text;
     }
 
     /** @return string[] site folders loaded plugins keep out of scans, sitemap and imports */

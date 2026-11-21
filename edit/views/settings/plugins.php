@@ -41,6 +41,7 @@ $list = $plugins->plugins();
               <td>
                 <strong><?= h($plugin['name']) ?></strong> <code><?= h($plugin['id']) ?></code>
                 <?php if ($plugin['description'] !== ''): ?><br><span class="wysite-muted"><?= h($plugin['description']) ?></span><?php endif; ?>
+                <?php if (($plugin['disableWarning'] ?? null) !== null): ?><br><span class="wysite-muted"><strong>If disabled:</strong> <?= h($plugin['disableWarning']) ?></span><?php endif; ?>
                 <?php if ($plugin['error'] !== ''): ?><br><span class="wysite-muted"><?= h($plugin['error']) ?></span><?php endif; ?>
               </td>
               <td><?= h($plugin['version']) ?></td>
@@ -51,7 +52,7 @@ $list = $plugins->plugins();
                     <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=plugin&amp;plugin=<?= rawurlencode($plugin['id']) ?>&amp;page=settings">Settings</a>
                   <?php endif; ?>
                   <?php if (in_array($plugin['status'], ['enabled', 'failed'], true)): ?>
-                    <form method="post" action="<?= h($appUrl) ?>/index.php?action=plugin-disable" data-wysite-confirm="Disable <?= h($plugin['name']) ?>? Its pages and public routes go offline; its data is kept.">
+                    <form method="post" action="<?= h($appUrl) ?>/index.php?action=plugin-disable" data-wysite-confirm="Disable <?= h($plugin['name']) ?>? Its pages and public routes go offline; its data is kept.<?= ($plugin['disableWarning'] ?? null) !== null ? h(' ' . $plugin['disableWarning']) : '' ?>">
                       <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
                       <input type="hidden" name="plugin" value="<?= h($plugin['id']) ?>">
                       <button class="wysite-button wysite-button--ghost" type="submit">Disable</button>

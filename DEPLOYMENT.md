@@ -198,11 +198,13 @@ Theme design can take a few minutes, so raise these limits if they are lower:
 
 ## Updating
 
-Replace everything in `/edit/` **except `edit/storage/`**, which holds your accounts, settings, plugin data, and backups. Themes you created live in `edit/themes/`, and your own plugins in `edit/plugins/<id>/`, so keep those folders too.
+Replace everything in `/edit/` **except `edit/storage/` and `edit/templates/`**. `storage/` holds your accounts, settings, plugin data, and backups. `templates/` holds the layout your applied theme published (header, menu, footer); the copies in a release are only the stock defaults, and overwriting yours would put every page back on the stock layout at the next rebuild (saving Site settings rebuilds every page). Themes you created live in `edit/themes/`, and your own plugins in `edit/plugins/<id>/`, so keep those folders too.
 
 ```sh
-rsync -a --exclude storage/ --exclude 'themes/*/' --exclude 'plugins/<your-plugin-id>/' /tmp/wysite/edit/ /path/to/webroot/edit/
+rsync -a --exclude storage/ --exclude templates/ --exclude 'themes/*/' --exclude 'plugins/<your-plugin-id>/' /tmp/wysite/edit/ /path/to/webroot/edit/
 rsync -a /tmp/wysite/edit/themes/ /path/to/webroot/edit/themes/   # refresh built-in themes, keep yours
 ```
+
+If you never applied a theme, or want a release's new template features, apply your theme again after updating (Themes → Apply); that republishes `edit/templates/` from the theme.
 
 AI-designed themes keep their earlier versions in `edit/themes/<id>/.versions/`. Updates that keep `themes/` keep that history too, and theme exports leave it out.

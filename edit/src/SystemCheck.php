@@ -142,7 +142,8 @@ final class SystemCheck
         return true;
     }
 
-    private function httpStatus(string $url): ?int
+    /** HTTP status of a GET to $url (no redirects followed), null when it cannot be reached. */
+    public function httpStatus(string $url): ?int
     {
         $context = stream_context_create([
             'http' => ['method' => 'GET', 'timeout' => 4, 'ignore_errors' => true, 'follow_location' => 0, 'user_agent' => 'WYSiteIWYG system check'],

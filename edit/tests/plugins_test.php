@@ -311,14 +311,14 @@ test('PLG-1: every plugin PHP file and the plugins folder are protected from dir
     $edit = dirname(__DIR__);
     $files = array_merge(glob($edit . '/plugins/*/*.php') ?: [], glob($edit . '/plugins/*/*/*.php') ?: [], glob(__DIR__ . '/fixtures/plugins/*/*.php') ?: []);
     foreach ($files as $file) {
-        $contents = (string) file_get_contents($file);
-        $head = "<?php\ndefined('WYSITE_APP') || exit;";
-        if (preg_match('/\A<\?php\n(?:declare\(strict_types=1\);\n\n)?namespace [A-Za-z0-9_\\\\]+;\n\n/', $contents, $m) === 1) {
-            // PHP requires `namespace` before any other statement, so class files put the guard right after it.
-            assert_same("defined('WYSITE_APP') || exit;", substr($contents, strlen($m[0]), 30), $file);
+        if (basename($file) === 'include.php') {
+            // An include facade is required by separate PHP apps, so it defines WYSITE_APP instead of exiting
+            // (it is still unreachable from the web through plugins/.htaccess).
+            assert_contains("defined('WYSITE_APP') || define('WYSITE_APP', true);", (string) file_get_contents($file), $file);
             continue;
         }
-        assert_same($head, substr($contents, 0, strlen($head)), $file);
+        // The guard is the first statement; PHP only allows declare()/namespace before it.
+        assert_true(preg_match('/\A<\?php\n(?:declare\(strict_types=1\);\n\n)?(?:namespace [A-Za-z0-9_\\\\]+;\n\n)?defined\(\'WYSITE_APP\'\) \|\| exit;/', (string) file_get_contents($file)) === 1, $file);
     }
     $htaccess = (string) file_get_contents($edit . '/plugins/.htaccess');
     assert_contains('RewriteRule ^ - [F]', $htaccess);

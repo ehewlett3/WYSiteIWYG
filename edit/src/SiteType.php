@@ -18,9 +18,27 @@ final class SiteType
     /** Folders that are never pages: a CMS core, dependencies, server scripts. */
     public const ALWAYS_SKIPPED = ['wp-admin', 'wp-includes', 'wp-content', 'node_modules', 'vendor', 'cgi-bin'];
 
+    /** @var (callable(): string[])|null folders (root-relative) plugins keep out of scans, sitemaps and imports */
+    private static $extraSkipped = null;
+
+    /** Plugins: a provider of root-relative folders to skip like the always-skipped ones (e.g. members-only folders). */
+    public static function setExtraSkipped(?callable $provider): void
+    {
+        self::$extraSkipped = $provider;
+    }
+
     /** True when any segment of a root-relative path is an always-skipped folder. */
     public static function isSkipped(string $relativePath): bool
     {
+        if (self::$extraSkipped !== null) {
+            $normalized = trim(str_replace('\\', '/', $relativePath), '/');
+            foreach ((self::$extraSkipped)() as $folder) {
+                $folder = trim((string) $folder, '/');
+                if ($folder !== '' && ($normalized === $folder || str_starts_with($normalized, $folder . '/'))) {
+                    return true;
+                }
+            }
+        }
         foreach (explode('/', strtolower(str_replace('\\', '/', $relativePath))) as $segment) {
             if (in_array($segment, self::ALWAYS_SKIPPED, true)) {
                 return true;

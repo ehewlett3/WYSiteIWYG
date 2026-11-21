@@ -10,6 +10,7 @@ use WYSiteIWYG\AssetPolicy;
 use WYSiteIWYG\Filesystem;
 use WYSiteIWYG\Router;
 use WYSiteIWYG\Sanitizer;
+use WYSiteIWYG\SiteType;
 
 /**
  * PLG-1: discovers plugins in edit/plugins/<id>/ (the folder is injectable, so
@@ -345,7 +346,27 @@ final class PluginManager
             }
         );
         MediaReferences::setProvider(fn(): array => $this->mediaReferences());
+        SiteType::setExtraSkipped(fn(): array => $this->excludedPaths());
         Sanitizer::setPluginAssetIds(array_keys($this->loaded));
+    }
+
+    /** @return string[] site folders loaded plugins keep out of scans, sitemap and imports */
+    public function excludedPaths(): array
+    {
+        $paths = [];
+        foreach ($this->loaded as $id => $registrar) {
+            foreach ($registrar->excludeProviders() as $provider) {
+                try {
+                    foreach ((array) $provider($this->context($id)) as $path) {
+                        $paths[] = (string) $path;
+                    }
+                } catch (Throwable $error) {
+                    error_log('WYSiteIWYG: excluded paths of plugin ' . $id . ' failed: ' . $error->getMessage());
+                }
+            }
+        }
+
+        return $paths;
     }
 
     /** Undo activate() (tests, and when switching sites in one process). */
@@ -356,6 +377,7 @@ final class PluginManager
             Embeds::setActive(null);
             Filesystem::setPageHooks(null, null);
             MediaReferences::setProvider(null);
+            SiteType::setExtraSkipped(null);
             Sanitizer::setPluginAssetIds([]);
         }
     }

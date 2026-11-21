@@ -53,6 +53,8 @@ final class Registrar
     private array $mediaProviders = [];
     /** @var array<string, object> */
     private array $services = [];
+    /** @var callable[] */
+    private array $excludeProviders = [];
 
     public function __construct(string $pluginId)
     {
@@ -234,6 +236,12 @@ final class Registrar
         $this->mediaProviders[] = $provider;
     }
 
+    /** $provider(PluginContext $ctx): string[] site folders (root-relative) to leave out of scans, sitemap and imports. */
+    public function excludePaths(callable $provider): void
+    {
+        $this->excludeProviders[] = $provider;
+    }
+
     public function service(string $name, object $service): void
     {
         self::assertName($name, 'service');
@@ -291,6 +299,12 @@ final class Registrar
     public function mediaProviders(): array
     {
         return $this->mediaProviders;
+    }
+
+    /** @return callable[] */
+    public function excludeProviders(): array
+    {
+        return $this->excludeProviders;
     }
 
     /** @return array<string, object> */

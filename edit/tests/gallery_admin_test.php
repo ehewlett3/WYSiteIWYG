@@ -89,6 +89,13 @@ test('GAL-2: create, save, item, upload, media and delete actions', function ():
         assert_true(preg_match('/^g_[a-z0-9]+$/', $payload['item']['id']) === 1);
         assert_same(400, $admin::item($site['ctx'], ['path' => '../../etc/passwd'])[0]);
         assert_same(400, $admin::item($site['ctx'], ['path' => 'assets/uploads/lib/missing.jpg'])[0]);
+        // REVIEW: the editor's private files are not site media (and get no variants written next to them).
+        gallery_image($site, 'edit/storage/private.jpg', 1400, 700);
+        assert_same(400, $admin::item($site['ctx'], ['path' => 'edit/storage/private.jpg'])[0]);
+        assert_same(400, $admin::item($site['ctx'], ['path' => 'Edit/storage/private.jpg'])[0]);
+        assert_same([], glob($site['root'] . '/edit/storage/private-*') ?: []);
+        gallery_image($site, '.hidden/x.jpg', 1400, 700);
+        assert_same(400, $admin::item($site['ctx'], ['path' => '.hidden/x.jpg'])[0]);
         file_put_contents($site['root'] . '/assets/uploads/lib/fake.jpg', '<?php echo 1;');
         assert_same(400, $admin::item($site['ctx'], ['path' => 'assets/uploads/lib/fake.jpg'])[0], 'not an image');
 

@@ -60,9 +60,12 @@ final class Gallery
             return false;
         }
         foreach (explode('/', $path) as $segment) {
-            if ($segment === '' || $segment === '.' || $segment === '..') {
-                return false;
+            if ($segment === '' || $segment[0] === '.') {
+                return false; // also ".", ".." and hidden folders
             }
+        }
+        if (strtolower(explode('/', $path)[0]) === 'edit') {
+            return false; // the editor's own (private) files are not site media
         }
 
         return in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), self::IMAGE_EXTENSIONS, true);

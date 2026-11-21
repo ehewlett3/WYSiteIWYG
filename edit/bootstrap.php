@@ -15,6 +15,7 @@ require_once __DIR__ . '/src/InstallGate.php';
 require_once __DIR__ . '/src/SiteType.php';
 require_once __DIR__ . '/src/HtmlDocument.php';
 require_once __DIR__ . '/src/RegionSelector.php';
+require_once __DIR__ . '/src/SiteIdentity.php';
 require_once __DIR__ . '/src/SiteStructureAnalyzer.php';
 require_once __DIR__ . '/src/SitePath.php';
 require_once __DIR__ . '/src/Sanitizer.php';
@@ -48,6 +49,7 @@ require_once __DIR__ . '/src/ImportDedupe.php';
 require_once __DIR__ . '/src/Plugins/autoload.php';
 require_once __DIR__ . '/src/Jobs.php';
 require_once __DIR__ . '/src/CoreJobs.php';
+require_once __DIR__ . '/src/MigrationFlow.php';
 
 WYSiteIWYG\apply_security_headers();
 

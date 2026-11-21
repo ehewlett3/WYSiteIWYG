@@ -129,9 +129,23 @@ $routes['import-map-apply'] = [
         }
         if (!empty($_POST['convert_pages'])) {
             $converted = $importMap->convertPages(!empty($_POST['clean_markup']));
-            $messages[] = 'Converted ' . $converted['converted'] . ' page(s)' . ($converted['skipped'] !== [] ? ', skipped ' . count($converted['skipped']) . ' archive page(s)' : '') . '.';
+            $messages[] = 'Converted ' . $converted['converted'] . ' page(s)'
+                . ($converted['skipped'] !== [] ? ', skipped ' . count($converted['skipped']) : '')
+                . ($converted['failed'] !== [] ? ', ' . count($converted['failed']) . ' failed' : '') . '.';
+            $reasons = array_count_values(array_values($converted['skipped_reasons'] ?? []));
+            foreach (array_slice($reasons, 0, 5, true) as $reason => $count) {
+                $messages[] = '- Skipped ' . $count . ': ' . $reason;
+            }
             foreach (array_slice($converted['failed'], 0, 5) as $failure) {
                 $messages[] = '- Failed: ' . $failure;
+            }
+            $attention = $converted['needs_attention'] ?? [];
+            if ($attention !== []) {
+                $messages[] = '- Needs attention (no layout matched, content picked automatically): '
+                    . implode(', ', array_slice($attention, 0, 5)) . (count($attention) > 5 ? ' and ' . (count($attention) - 5) . ' more' : '');
+            }
+            foreach (array_slice($converted['tag_conflicts'] ?? [], 0, 3) as $conflict) {
+                $messages[] = '- Tag page not built: ' . $conflict;
             }
         }
         Flash::push('success', implode("\n", $messages) ?: 'Nothing was selected.');

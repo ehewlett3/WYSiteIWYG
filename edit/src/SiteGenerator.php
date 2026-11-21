@@ -751,6 +751,7 @@ final class SiteGenerator
     public function syncMenu(string $menuHtml): void
     {
         $menuHtml = $this->normalizeMenuHtml($menuHtml);
+        $this->menuMemo = null;
 
         foreach ($this->repository->listPages() as $page) {
             foreach ($page['blocks'] as $block) {
@@ -2101,7 +2102,46 @@ final class SiteGenerator
         return '<div class="tag-links">' . implode('', $links) . '</div>';
     }
 
+    /** PERF-1: menu HTML memoized while a bulk operation runs (see bulk()). */
+    private ?string $menuMemo = null;
+    private int $bulkDepth = 0;
+
+    /**
+     * Run a bulk operation (converting or re-applying many pages) with the shared
+     * menu computed once instead of once per page. Every write bumps the file
+     * generation, so a generation-keyed cache would never hit here; the memo is
+     * dropped when the operation ends and whenever the menu is synced.
+     *
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    public function bulk(callable $fn): mixed
+    {
+        $this->bulkDepth++;
+        try {
+            return $fn();
+        } finally {
+            if (--$this->bulkDepth === 0) {
+                $this->menuMemo = null;
+            }
+        }
+    }
+
     private function currentMenuHtml(): string
+    {
+        if ($this->bulkDepth > 0 && $this->menuMemo !== null) {
+            return $this->menuMemo;
+        }
+        $menu = $this->computeCurrentMenuHtml();
+        if ($this->bulkDepth > 0) {
+            $this->menuMemo = $menu;
+        }
+
+        return $menu;
+    }
+
+    private function computeCurrentMenuHtml(): string
     {
         foreach ($this->repository->listPages() as $page) {
             foreach ($page['blocks'] as $block) {

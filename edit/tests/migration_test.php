@@ -298,3 +298,13 @@ test('IMP-7: known pages are queued first and every outcome is recorded', functi
     assert_same('skipped', $rows['not a url']['status']);
     assert_true(in_array('hidden/index.html', $run['crawl']['saved'], true), 'known pages beat the page limit');
 });
+
+test('PERF-1: converting a large site is not quadratic', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 150, 'pages' => 5, 'srcset' => 1, 'shortlinks' => false], 'max_pages' => 0, 'stop_after' => 'theme']);
+    $started = microtime(true);
+    $result = $run['map']->convertPages(false);
+    $elapsed = microtime(true) - $started;
+    assert_same([], $result['failed']);
+    assert_true($elapsed < 10, 'converted ' . $result['converted'] . ' pages in ' . round($elapsed, 1) . ' s');
+    assert_same(7, $run['generator']->bulk(static fn(): int => 3 + $run['generator']->bulk(static fn(): int => 4)), 'bulk scopes nest and return the callback value');
+});

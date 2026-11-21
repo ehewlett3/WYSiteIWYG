@@ -225,6 +225,12 @@ final class ImportMap
      */
     public function convertPages(bool $cleanMarkup = false): array
     {
+        // PERF-1: the shared menu is computed once for the whole conversion.
+        return $this->generator->bulk(fn(): array => $this->convertAllPages($cleanMarkup));
+    }
+
+    private function convertAllPages(bool $cleanMarkup): array
+    {
         $map = $this->load() ?? throw new RuntimeException('Analyse the imported pages first.');
         $result = ['converted' => 0, 'skipped' => [], 'failed' => [], 'skipped_reasons' => [], 'needs_attention' => [], 'tag_conflicts' => []];
         $staged = array_flip($this->stagedPaths());

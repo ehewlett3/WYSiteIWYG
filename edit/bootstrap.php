@@ -25,6 +25,7 @@ require_once __DIR__ . '/src/SiteSettings.php';
 require_once __DIR__ . '/src/SystemCheck.php';
 require_once __DIR__ . '/src/SiteReport.php';
 require_once __DIR__ . '/src/WxrImporter.php';
+require_once __DIR__ . '/src/WordPressApiImporter.php';
 require_once __DIR__ . '/src/UrlLocalizer.php';
 require_once __DIR__ . '/src/BlockRepository.php';
 require_once __DIR__ . '/src/UrlCanonicalizer.php';
@@ -148,6 +149,11 @@ if ($settings->embedHosts() !== []) {
 }
 // Absolute URLs to these hosts count as same-origin for the frame rules.
 WYSiteIWYG\Sanitizer::setSiteHosts(array_filter([
+    (string) parse_url($siteOrigin, PHP_URL_HOST),
+    (string) parse_url((string) $settings->get('canonical_base_url'), PHP_URL_HOST),
+]));
+// IMP-9: links back to this very site that point into wp-content/uploads/ are read from disk.
+$externalImporter->setLocalHosts(array_filter([
     (string) parse_url($siteOrigin, PHP_URL_HOST),
     (string) parse_url((string) $settings->get('canonical_base_url'), PHP_URL_HOST),
 ]));

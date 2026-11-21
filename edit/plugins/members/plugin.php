@@ -59,7 +59,7 @@ return static function (Registrar $r): void {
     $r->settings([
         ['key' => 'registration', 'label' => 'Registration', 'type' => 'select', 'default' => 'closed',
             'options' => ['closed' => 'Closed: administrators create members', 'invite' => 'By invitation: administrators make single-use links', 'approval' => 'Open: anyone may register, an administrator approves'],
-            'help' => 'Invitation links work in every mode that is not closed.'],
+            'help' => 'An invitation link made by an administrator works in every mode, including Closed.'],
         ['key' => 'invite_days', 'label' => 'Invitation links last (days)', 'type' => 'number', 'default' => 7],
         ['key' => 'reset_hours', 'label' => 'Password reset links last (hours)', 'type' => 'number', 'default' => 24],
     ]);

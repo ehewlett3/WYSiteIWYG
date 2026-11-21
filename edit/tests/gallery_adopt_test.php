@@ -378,3 +378,61 @@ test('GAL-3: an already managed page keeps its metadata and blocks', function ()
         gallery_done($site);
     }
 });
+
+test('GAL-3: the adopt page and its actions are admin-only with CSRF, and the page has no inline script', function (): void {
+    [$site, $page] = adopt_fixture(3);
+    $get = $_GET;
+    try {
+        $router = new WYSiteIWYG\Router(['login' => static fn(): array => ['username' => 'ed', 'is_admin' => false], 'adminDenied' => static fn(): never => throw new RuntimeException('admin')]);
+        $site['plugins']->registerRoutes($router, static function (): void {
+        }, static function (): void {
+        });
+        foreach (['p--gallery--adopt' => 'GET', 'pd--gallery--adopt-apply' => 'POST', 'pd--gallery--adopt-undo' => 'POST'] as $action => $method) {
+            $route = $router->route($action);
+            assert_true($route !== null, $action . ' registered');
+            assert_same('admin', $route['auth'], $action . ' is admin-only');
+            assert_same([$method], $route['methods']);
+            if ($method === 'POST') {
+                assert_true($route['csrf'], $action . ' checks CSRF');
+            }
+        }
+
+        $admin = WYSiteIWYG\PluginGallery\GalleryAdmin::class;
+        $_GET = [];
+        $form = $admin::adoptPage($site['ctx']);
+        assert_contains($page, $form);
+        assert_contains('(not managed yet)', $form);
+        assert_not_contains('<script', $form);
+
+        $_GET = ['path' => $page];
+        $before = adopt_snapshot_tree($site['root']);
+        $previewHtml = $admin::adoptPage($site['ctx']);
+        assert_same($before, adopt_snapshot_tree($site['root']), 'viewing the preview wrote something');
+        assert_contains('3</strong> images found', $previewHtml);
+        assert_contains('What will change in the page', $previewHtml);
+        assert_contains('name="csrf_token"', $previewHtml);
+        assert_contains('name="expect_sha1"', $previewHtml);
+        assert_not_contains('<script', $previewHtml);
+        assert_not_contains(' onclick', $previewHtml);
+
+        $_GET = ['path' => '../etc/passwd.html'];
+        assert_contains('Choose an HTML page', $admin::adoptPage($site['ctx']));
+
+        [$ok, $message] = $admin::adoptApply($site['ctx'], ['path' => $page, 'selector' => '', 'visibility' => '', 'gallery_title' => 'My work']);
+        assert_true($ok, $message);
+        assert_contains('Adopted 3 images', $message);
+        assert_contains('Removed script tag', $message);
+        $_GET = [];
+        assert_contains('Adopted galleries', $admin::adoptPage($site['ctx']));
+        $record = adopt_adopter($site)->adoptions()[0];
+        [$ok, $message] = $admin::adoptUndo($site['ctx'], $record['id']);
+        assert_true($ok, $message);
+        [$ok] = $admin::adoptUndo($site['ctx'], 'a_ffffffffff');
+        assert_false($ok);
+        [$ok] = $admin::adoptApply($site['ctx'], ['path' => 'nope.html']);
+        assert_false($ok);
+    } finally {
+        $_GET = $get;
+        gallery_done($site);
+    }
+});

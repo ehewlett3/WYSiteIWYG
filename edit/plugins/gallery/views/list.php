@@ -27,6 +27,14 @@ use WYSiteIWYG\PluginGallery\GalleryAdmin as A;
     </form>
   </section>
 
+  <?php if ($ctx->isAdmin()): ?>
+  <section class="wysite-panel">
+    <h3>Adopt a gallery from an existing page</h3>
+    <p class="wysite-muted">Already have a page with a gallery of images, such as a migrated portfolio? Turn it into a managed gallery without changing how the page looks. You see exactly what changes before anything is written, and you can undo it.</p>
+    <p><a class="wysite-button" href="<?= A::e($ctx->url('adopt')) ?>">Adopt a gallery from an existing page</a></p>
+  </section>
+  <?php endif; ?>
+
   <section class="wysite-panel">
     <?php if ($entries === []): ?>
       <p class="wysite-muted">No galleries yet.</p>

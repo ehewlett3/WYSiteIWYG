@@ -316,8 +316,12 @@ use function WYSiteIWYG\h;
                 <input type="url" name="url" required placeholder="https://example.com/">
               </label>
               <label>
-                <span>New pages to import this run <em>(up to 500)</em></span>
-                <input type="number" name="max_pages" min="1" max="500" value="50">
+                <span>Stop after this many new pages <em>(leave empty for no limit; the storage budget and free-disk check still apply)</em></span>
+                <input type="number" name="page_limit" min="1" value="" placeholder="No limit">
+              </label>
+              <label>
+                <span>Known pages <em>(optional, one address per line: pages the crawler might not find by itself; the site's sitemaps are read automatically)</em></span>
+                <textarea name="known_urls" rows="3" class="wysite-code-field" placeholder="https://example.com/old-page/&#10;/another-page/"></textarea>
               </label>
               <label class="wysite-checkbox">
                 <input type="checkbox" name="overwrite" value="1">
@@ -330,8 +334,8 @@ use function WYSiteIWYG\h;
               <button class="wysite-button" type="submit">Import Site</button>
             </form>
             <details class="wysite-muted">
-              <summary>Importing more than 500 pages, or retrying pages that failed</summary>
-              <p>Run the import again with the <strong>same starting URL</strong> and overwrite <strong>off</strong>. Pages you already imported are kept and don't count toward the limit, but the crawler still follows their links, so each run imports the next batch of new pages. Repeat until the report shows nothing skipped after the page limit.</p>
+              <summary>Stopping early, or retrying pages that failed</summary>
+              <p>If you set a page limit, run the import again with the <strong>same starting URL</strong> and overwrite <strong>off</strong>. Pages you already imported are kept and don't count toward the limit, but the crawler still follows their links, so each run imports the next batch of new pages.</p>
               <p>The same re-run retries anything that failed last time: pages that were never saved are imported, and images or other files missing from pages you already have are downloaded and those pages are pointed at them. Files already downloaded aren't fetched again. To retry just a few specific files without re-crawling, paste their URLs into <strong>Backfill specific assets</strong> below.</p>
               <p>If an import was interrupted partway through a run, use <strong>Resume</strong> instead to pick up exactly where it stopped.</p>
             </details>

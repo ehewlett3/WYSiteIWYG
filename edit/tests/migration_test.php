@@ -19,7 +19,7 @@ require_once __DIR__ . '/fixtures/fake_wordpress.php';
  *
  * $options: 'wp' (fake_wordpress options), 'max_pages' (default 500), 'crawl_runs' (default 1),
  * 'stop_after' ('crawl'|'analyze'|'theme'|'convert', default 'convert'),
- * 'keep_scripts' (default false), 'image_variants' ('largest'|'all'), 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
+ * 'job_options' (startImportJob options: known_urls, seed_sitemaps), 'keep_scripts' (default false), 'image_variants' ('largest'|'all'), 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
  *
  * @return array<string, mixed> site (make_site()) plus wp, importer, crawl, map, analysis, themeId, result, peak_mb
  */
@@ -38,11 +38,12 @@ function migrate_fake_site(array $options = []): array
 
     // The importer caps one run at 500 pages; further runs pick up the rest.
     for ($run = 0; $run < (int) ($options['crawl_runs'] ?? 1); $run++) {
-        $jobId = $importer->startImportJob($wp['url'], (int) ($options['max_pages'] ?? 500), false, (bool) ($options['keep_scripts'] ?? false));
+        $jobId = $importer->startImportJob($wp['url'], (int) ($options['max_pages'] ?? 500), false, (bool) ($options['keep_scripts'] ?? false), (array) ($options['job_options'] ?? []));
         do {
             $step = $importer->runImportJob($jobId, 0);
         } while (!$step['done']);
         $out['crawl'] = $step['result'];
+        $out['job'] = $jobId;
     }
     if ($stop === 'crawl') {
         return $out;
@@ -220,4 +221,80 @@ test('IMP-1: a missing original falls back to the widest listed size without rep
     $run = migrate_fake_site(['wp' => ['posts' => 5, 'pages' => 1, 'shortlinks' => false, 'srcset' => 2], 'stop_after' => 'crawl']);
     assert_same(5, count(files_with_extension($run['root'] . '/assets', ['jpg'])), 'one JPEG per photo');
     assert_same([], $run['crawl']['assets_failed'], 'the probe for the original is not reported');
+});
+
+/** Add sitemap routes (robots.txt + a nested index) listing every post and page of the fixture. */
+function add_fake_sitemaps(array $wp, string $robots = 'sitemap_index.xml'): void
+{
+    $site = 'https://example.com';
+    $urls = [];
+    foreach ($wp['routes']->getArrayCopy() as $key => $_) {
+        if (preg_match('#^example\.com/(2023/05/post-\d+/|about/|page-\d+/)$#', (string) $key)) {
+            $urls[] = $site . '/' . substr((string) $key, strlen('example.com/'));
+        }
+    }
+    $set = static fn(array $list): string => '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        . implode('', array_map(static fn(string $u): string => '<url><loc>' . htmlspecialchars($u) . '</loc></url>', $list)) . '</urlset>';
+    $chunks = array_chunk($urls, 300);
+    $children = [];
+    foreach ($chunks as $i => $chunk) {
+        $wp['routes']['example.com/wp-sitemap-posts-' . $i . '.xml'] = ['application/xml', $set($chunk)];
+        $children[] = $site . '/wp-sitemap-posts-' . $i . '.xml';
+    }
+    // A nested index and an off-site entry that must be ignored.
+    $wp['routes']['example.com/sitemap_index.xml'] = ['application/xml', '<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>' . $site . '/inner-index.xml</loc></sitemap><sitemap><loc>https://elsewhere.test/sitemap.xml</loc></sitemap></sitemapindex>'];
+    $wp['routes']['example.com/inner-index.xml'] = ['application/xml', '<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . implode('', array_map(static fn(string $u): string => '<sitemap><loc>' . $u . '</loc></sitemap>', $children)) . '</sitemapindex>'];
+    $wp['routes']['example.com/robots.txt'] = ['text/plain', "User-agent: *\nDisallow: /wp-admin/\nSitemap: " . $site . '/' . $robots . "\n"];
+}
+
+test('IMP-7: the 620-page fixture imports in one job from its sitemaps, with no page limit', function (): void {
+    $run = migrate_fake_site([
+        'wp' => ['posts' => 600, 'pages' => 20, 'srcset' => 1, 'shortlinks' => false],
+        'max_pages' => 0,
+        'stop_after' => 'crawl',
+        'prepare' => static function (array $wp): void {
+            add_fake_sitemaps($wp);
+            // Make the pages reachable only through the sitemap: the home page links to nothing.
+            $home = $wp['routes']['example.com/'];
+            $wp['routes']['example.com/'] = [$home[0], '<html><body><p>Welcome</p></body></html>'];
+        },
+    ]);
+    $crawl = $run['crawl'];
+    assert_same([], $crawl['limit_skipped'], 'nothing skipped by a limit');
+    assert_true(count($crawl['saved']) >= 620, 'pages saved in one job: ' . count($crawl['saved']));
+    assert_same([], $crawl['failed']);
+    $inventory = $run['importer']->importJobInventory($run['job']);
+    assert_same(0, $inventory['counts']['queued'] + $inventory['counts']['failed']);
+    assert_true($inventory['counts']['fetched'] >= 620, 'inventory records fetched pages: ' . $inventory['counts']['fetched']);
+    $statuses = array_column($inventory['sitemaps'], 'status');
+    assert_true(in_array('fetched', $statuses, true) && in_array('skipped', $statuses, true), 'fetched sitemaps and skipped (off-site / missing) ones are listed');
+    assert_true(!isset($inventory['sitemaps']['https://elsewhere.test/sitemap.xml']) || $inventory['sitemaps']['https://elsewhere.test/sitemap.xml']['status'] === 'skipped', 'off-site sitemap is never fetched');
+    foreach ($run['wp']['log'] as $requested) {
+        assert_true(!str_contains((string) $requested, 'elsewhere.test'), 'no request left the source site');
+    }
+});
+
+test('IMP-7: known pages are queued first and every outcome is recorded', function (): void {
+    $run = migrate_fake_site([
+        'wp' => ['posts' => 2, 'pages' => 1, 'shortlinks' => false],
+        'stop_after' => 'crawl',
+        'job_options' => ['known_urls' => "https://example.com/hidden/\n/hidden-two/\nhttps://example.com/gone/\nhttps://other.example.org/x/\nnot a url\n# comment\n"],
+        'max_pages' => 4,
+        'prepare' => static function (array $wp): void {
+            foreach (['hidden', 'hidden-two'] as $slug) {
+                $wp['routes']['example.com/' . $slug . '/'] = ['text/html', '<!doctype html><html><head><title>' . $slug . '</title></head><body><h1>' . $slug . '</h1></body></html>'];
+            }
+        },
+    ]);
+    $rows = [];
+    foreach ($run['importer']->importJobInventory($run['job'])['pages'] as $row) {
+        $rows[$row['url']] = $row;
+    }
+    assert_same('fetched', $rows['https://example.com/hidden/']['status']);
+    assert_same('fetched', $rows['https://example.com/hidden-two/']['status'], 'a relative line resolves against the site');
+    assert_same('failed', $rows['https://example.com/gone/']['status']);
+    assert_contains('404', $rows['https://example.com/gone/']['reason']);
+    assert_same('skipped', $rows['https://other.example.org/x/']['status']);
+    assert_same('skipped', $rows['not a url']['status']);
+    assert_true(in_array('hidden/index.html', $run['crawl']['saved'], true), 'known pages beat the page limit');
 });

@@ -88,6 +88,7 @@ if (context) {
       option.textContent = `${role.label}${role.required ? " *" : ""}`;
       roleSelect.appendChild(option);
     });
+    if (context.preselect) roleSelect.value = context.preselect;
   }
 
   function selectElementForRole(roleId, element) {

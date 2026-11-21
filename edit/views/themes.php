@@ -69,6 +69,7 @@ use function WYSiteIWYG\h;
                   <button class="wysite-button wysite-button--ghost" type="submit">Preview</button>
                 </form>
                 <?php endif; ?>
+                <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=themes&amp;fourup=<?= rawurlencode($theme['id']) ?>#fourup">Preview on 4 pages</a>
                 <?php if ($user['is_admin']): ?>
                   <form method="post" action="<?= h($appUrl) ?>/index.php?action=apply-theme" data-wysite-job="apply-theme" data-wysite-confirm="Apply <?= h($theme['name']) ?>? This rewrites <?= (int) $applyCount ?> page(s)<?= $excludedCount > 0 ? ' (' . (int) $excludedCount . ' excluded page(s) are left as they are)' : '' ?> and the active templates. A backup is taken first.">
                     <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
@@ -97,6 +98,27 @@ use function WYSiteIWYG\h;
           </form>
         <?php endif; ?>
       </section>
+
+      <?php
+        $fourUpTheme = preg_match('/^[a-z0-9-]+$/', (string) ($_GET['fourup'] ?? '')) === 1 ? (string) $_GET['fourup'] : '';
+        if ($fourUpTheme !== '' && in_array($fourUpTheme, array_column($availableThemes, 'id'), true)):
+      ?>
+      <section class="wysite-panel" id="fourup">
+        <?php include __DIR__ . '/partials/theme-fourup.php'; ?>
+      </section>
+      <?php endif; ?>
+
+      <?php if ($user['is_admin']): ?>
+      <section class="wysite-panel" id="copy-look">
+        <div class="wysite-panel__heading">
+          <div>
+            <p class="wysite-kicker">Copy a look</p>
+            <h3>Copy another site's look</h3>
+          </div>
+        </div>
+        <?php $copyReturn = 'themes'; include __DIR__ . '/partials/theme-copy.php'; ?>
+      </section>
+      <?php endif; ?>
 
       <?php if ($user['is_admin'] && $currentVariables !== []): ?>
       <section class="wysite-panel">

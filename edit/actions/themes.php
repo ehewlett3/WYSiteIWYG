@@ -71,6 +71,50 @@ $routes['apply-theme'] = [
     },
 ];
 
+// THM-4: copy another site's look in one step.
+$routes['theme-copy'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'rejectMessage' => 'The copy-a-look request was rejected.',
+    'handler' => static function (array $ctx): void {
+        ['app' => $app, 'appUrl' => $appUrl] = $ctx;
+
+        @set_time_limit(180);
+        $back = (string) ($_POST['return'] ?? '') === 'migrate'
+            ? static fn(string $id): string => $appUrl . '/index.php?action=migrate&step=4&copied=' . rawurlencode($id) . '#look-copy'
+            : static fn(string $id): string => $appUrl . '/index.php?action=themes&copied=' . rawurlencode($id) . '#copied';
+        try {
+            $copier = new \WYSiteIWYG\ThemeCopier($app['externalImporter'], $app['themeImporter'], $app['themes']);
+            $result = $copier->copy((string) ($_POST['url'] ?? ''), trim((string) ($_POST['name'] ?? '')) ?: 'Copied look', !empty($_POST['rights_confirmed']));
+        } catch (RuntimeException $e) {
+            Flash::push('error', $e->getMessage());
+            redirect((string) ($_POST['return'] ?? '') === 'migrate' ? $appUrl . '/index.php?action=migrate&step=4#look-copy' : $appUrl . '/index.php?action=themes#copy-look');
+        }
+        redirect($back($result['theme']));
+    },
+];
+
+// THM-4: open the manual designer on one weak region of a copied theme.
+$routes['theme-copy-fix'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'rejectMessage' => 'The designer request was rejected.',
+    'handler' => static function (array $ctx): void {
+        ['externalImporter' => $externalImporter, 'themes' => $themes, 'appUrl' => $appUrl] = $ctx;
+
+        $themeId = trim((string) ($_POST['theme'] ?? ''));
+        $themes->assertThemeIsValid($themeId);
+        $kind = (string) ($_POST['kind'] ?? '');
+        $role = (string) ($_POST['role'] ?? '');
+        if (!in_array($role, array_column($externalImporter->templateRoles($kind), 'id'), true)) {
+            throw new RuntimeException('Unknown region.');
+        }
+        $themes->setBuilderTheme($themeId);
+        $source = $externalImporter->cacheTemplateSource((string) ($_POST['url'] ?? ''), $kind);
+        redirect($appUrl . '/index.php?action=external-template-preview&id=' . rawurlencode((string) $source['id']) . '&region=' . rawurlencode($role));
+    },
+];
+
 $routes['delete-theme'] = [
     'methods' => ['POST'],
     'auth' => 'admin',
@@ -235,6 +279,10 @@ $routes['external-template-preview'] = [
 
         \WYSiteIWYG\send_csp('preview');
         $source = $externalImporter->getCachedTemplateSource((string) ($_GET['id'] ?? ''));
+        $region = (string) ($_GET['region'] ?? '');
+        if ($region !== '') {
+            $source['preselect'] = $region; // THM-4: open on the region the analysis was unsure about
+        }
         echo $externalImporter->renderTemplateDesignerHtml($source, $appUrl, Csrf::token(), $user['username'], \WYSiteIWYG\csp_nonce());
         return;
     },

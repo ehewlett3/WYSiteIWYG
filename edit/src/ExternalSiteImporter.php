@@ -484,6 +484,7 @@ final class ExternalSiteImporter
             'sourceUrl' => (string) $source['url'],
             'roles' => $this->templateRoles($kind),
             'suggestions' => $suggestions,
+            'preselect' => in_array((string) ($source['preselect'] ?? ''), array_column($this->templateRoles($kind), 'id'), true) ? (string) $source['preselect'] : '',
         ];
 
         $isLocal = ($source['source'] ?? '') === 'local';

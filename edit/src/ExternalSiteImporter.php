@@ -74,6 +74,8 @@ final class ExternalSiteImporter
     /** @var array<string, array{asset?:array<string,mixed>, error?:string}> downloads finished ahead of the rewrite */
     private array $prefetched = [];
     private bool $parallelDownloads = true;
+    /** @var string[] hosts that are this site itself (IMP-9) */
+    private array $localHosts = [];
     /** @var array<string, array<string, mixed>> pages fetched ahead of the crawl, by URL */
     private array $pageCache = [];
     /** @var array<string, string> source URL => local path */
@@ -2945,6 +2947,31 @@ final class ExternalSiteImporter
             return $assetMap[$key];
         }
 
+        // IMP-9: an upload that already sits in this site's wp-content/uploads/ is
+        // referenced where it is: no download, no copy, nothing there is ever changed.
+        if (($inPlace = $this->localUploadPath($rawUrl, $sourceHosts)) !== null) {
+            $assetMap[$key] = $inPlace;
+            $index->record($key, [
+                'path' => $inPlace,
+                'sha256' => (string) hash_file('sha256', $this->rootPath . '/' . $inPlace),
+                'bytes' => (int) filesize($this->rootPath . '/' . $inPlace),
+                'content_type' => $this->inPlaceContentType($inPlace),
+                'etag' => '',
+                'last_modified' => '',
+                'final_url' => $rawUrl,
+                'in_place' => true,
+                'aliases' => [$rawUrl],
+            ]);
+            if ($this->linksOnly) {
+                $this->pageAssets[$rawUrl] = $inPlace;
+            }
+            if (!$this->collecting) {
+                $this->emitProgress(['type' => 'asset_in_place', 'url' => $rawUrl, 'path' => $inPlace]);
+            }
+
+            return $inPlace;
+        }
+
         if ($this->collecting) {
             if ($known === null) {
                 $this->collected[$canon->fetchUrl($rawUrl)] = true;
@@ -4895,6 +4922,60 @@ final class ExternalSiteImporter
         }
 
         return array_keys($hosts);
+    }
+
+    /**
+     * Hosts that are this very site (the dashboard passes the request host): URLs
+     * on them that point into wp-content/uploads/ are read from disk (IMP-9).
+     *
+     * @param string[] $hosts
+     */
+    public function setLocalHosts(array $hosts): void
+    {
+        $this->localHosts = array_values(array_unique(array_map(static fn($host): string => strtolower(trim((string) $host)), $hosts)));
+    }
+
+    /**
+     * IMP-9: the root-relative path of the existing upload $url names, or null.
+     * Applies when the URL's host is this site's own or a source host while
+     * wp-content/uploads/ exists under the site root. The file must be a regular
+     * file that really lives inside that folder (no .. or symlink escape) and not
+     * server-executable content.
+     *
+     * @param string[] $sourceHosts
+     */
+    private function localUploadPath(string $url, array $sourceHosts): ?string
+    {
+        $parts = parse_url($url);
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $path = rawurldecode((string) ($parts['path'] ?? ''));
+        if ($host === '' || ($at = strpos($path, '/wp-content/uploads/')) === false) {
+            return null;
+        }
+        $uploads = $this->rootPath . '/wp-content/uploads';
+        if (!is_dir($uploads) || (!in_array($host, $this->localHosts, true) && !$this->hostMatches($sourceHosts, $host))) {
+            return null;
+        }
+        $relative = ltrim(substr($path, $at), '/');
+        if (str_contains($relative, "\0") || str_contains($relative, '\\') || preg_match('~(^|/)\.\.?(/|$)~', $relative) === 1
+            || preg_match('~(^|/)\.[^/]*$|\.(?:php\d?|phtml|phar|pl|py|cgi|sh|htaccess|ini)$~i', $relative) === 1
+            || pathinfo($relative, PATHINFO_EXTENSION) === '') {
+            return null;
+        }
+        $real = realpath($this->rootPath . '/' . $relative);
+        $base = realpath($uploads);
+        if ($real === false || $base === false || !is_file($real) || !str_starts_with($real, $base . '/')) {
+            return null;
+        }
+
+        return $relative;
+    }
+
+    private function inPlaceContentType(string $relative): string
+    {
+        $type = function_exists('mime_content_type') ? @mime_content_type($this->rootPath . '/' . $relative) : false;
+
+        return is_string($type) ? $type : '';
     }
 
     private function hostMatches(array $sourceHosts, string $host): bool

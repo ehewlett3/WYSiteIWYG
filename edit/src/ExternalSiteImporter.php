@@ -795,8 +795,21 @@ final class ExternalSiteImporter
                     }
 
                     $fetched = $this->fetchImportableDocument($url);
-                    $relativePath = $this->localDocumentPathForUrl($url, (string) $fetched['content_type']);
+                    $relativePath = $this->localDocumentPathForUrl((string) $fetched['url'], (string) $fetched['content_type']);
                     $aliasPath = '';
+                    $urlQuery = (string) parse_url($url, PHP_URL_QUERY);
+                    // FIX-4: key "seen" on the final URL after redirects too, so a
+                    // WordPress 301 from ?p=N to the permalink costs one request.
+                    $finalKey = $canon->page((string) $fetched['url']);
+                    if ($finalKey !== $urlKey) {
+                        if (isset($seen[$finalKey]) || isset($visitedLocalPaths[$this->localPathForUrl((string) $fetched['url'])])) {
+                            $this->recordAliasRedirect($queryRedirects, $url, $this->localPathForUrl((string) $fetched['url']));
+                            $duplicates[] = $this->localPathForUrl((string) $fetched['url']);
+                            $progress('page_duplicate', ['url' => $url, 'path' => $this->localPathForUrl((string) $fetched['url'])]);
+                            continue;
+                        }
+                        $seen[$finalKey] = true;
+                    }
                     // IMP-3: a page that names another URL as canonical (?p=123,
                     // ?replytocom=…, an old slug) is the same page: store it once
                     // under the canonical address and redirect the alias there.
@@ -808,7 +821,9 @@ final class ExternalSiteImporter
                         $canonicalPath = $this->localPathForUrl($canonicalHref);
                         if ($canonicalPath !== $relativePath) {
                             if (isset($seen[$canonicalKey]) || isset($visitedLocalPaths[$canonicalPath]) || isset($queued[$canonicalKey])) {
-                                if ($this->writePageRedirectStub($relativePath, $canonicalPath, $overwrite)) {
+                                // FIX-4: a query-string alias gets only a server redirect,
+                                // never a stub file a static server cannot route to.
+                                if ($urlQuery === '' && $this->writePageRedirectStub($relativePath, $canonicalPath, $overwrite)) {
                                     $resourcesSaved[] = $relativePath;
                                 }
                                 $this->recordAliasRedirect($queryRedirects, $url, $canonicalPath);
@@ -883,7 +898,7 @@ final class ExternalSiteImporter
                         }
                         Filesystem::writeSitePage($target, $keepScripts ? $rewritten['html'] : Sanitizer::document($rewritten['html']));
                         $saved[] = $relativePath;
-                        if ($aliasPath !== '' && $this->writePageRedirectStub($aliasPath, $relativePath, $overwrite)) {
+                        if ($aliasPath !== '' && $urlQuery === '' && $this->writePageRedirectStub($aliasPath, $relativePath, $overwrite)) {
                             $resourcesSaved[] = $aliasPath;
                         }
                         $sourceQuery = (string) parse_url($url, PHP_URL_QUERY);
@@ -1120,6 +1135,7 @@ final class ExternalSiteImporter
 
         $toUrl = $toPath === 'index.html' ? '/' : '/' . (str_ends_with($toPath, '/index.html') ? substr($toPath, 0, -strlen('index.html')) : $toPath);
         $html = '<!doctype html><html><head><meta charset="utf-8">'
+            . '<!-- WYSITE:REDIRECT to="' . h($toPath) . '" -->'
             . '<link rel="canonical" href="' . h($toUrl) . '">'
             . '<meta http-equiv="refresh" content="0; url=' . h($toUrl) . '">'
             . '<title>Redirecting</title></head><body>'

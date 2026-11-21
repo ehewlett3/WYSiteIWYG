@@ -134,3 +134,11 @@ test('FIX-2: a 620-page source is analysed in full and every page is accounted f
     assert_same([], $run['importer']->stagedPages(), 'staging is empty');
     assert_true(is_file($run['root'] . '/blog/feed.xml'));
 });
+
+test('FIX-4: ?p=N shortlinks leave no stub files and no unmanaged pages', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 8, 'pages' => 3, 'shortlinks' => true]]);
+    assert_same([], $run['result']['failed']);
+    assert_same([], glob($run['root'] . '/index-p-*.html') ?: [], 'no index-p-* stubs');
+    assert_same([], $run['repository']->listImportCandidates(), 'no unmanaged page remains');
+    assert_true(count($run['importer']->queryRedirects()) >= 8, 'the redirect map covers the ?p=N aliases');
+});

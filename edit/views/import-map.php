@@ -27,7 +27,7 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
         <p class="wysite-kicker">Import map</p>
         <h2><?= $map === null ? 'Find the menu and content on every imported page' : (int) $map['pages_total'] . ' page(s) in ' . count($map['clusters']) . ' layout(s)' ?></h2>
       </div>
-      <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=manager">Back to Manager</a>
+      <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=migrate&amp;step=3">Back to Migrate</a>
     </div>
     <p class="wysite-muted">WYSiteIWYG compares the imported pages with each other: what is the same on every page is the site's header, menu and footer; what changes from page to page is the content. Check each layout below, fix any region that looks wrong, then create a theme from the site and turn every page into an editable page.</p>
     <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-analyze" class="wysite-inline-form">
@@ -151,19 +151,8 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
           <h3>Use what was found</h3>
         </div>
       </div>
-      <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-apply" class="wysite-form" data-wysite-job="convert" data-wysite-confirm="Run the selected steps? A backup is taken first.">
-        <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
-        <label class="wysite-checkbox"><input type="checkbox" name="create_theme" value="1" checked data-wysite-derived-toggle><span>Create a theme from this site's layouts (stylesheets, fonts and images are copied into the theme)</span></label>
-        <label><span>Theme name</span><input type="text" name="theme_name" placeholder="My imported site"></label>
-        <label class="wysite-checkbox"><input type="checkbox" name="rights_confirmed" value="1"><span>I have the right to reuse this site's design and assets</span></label>
-        <label class="wysite-checkbox"><input type="checkbox" name="apply_theme" value="1" checked><span>Apply that theme to the whole site</span></label>
-        <label class="wysite-checkbox"><input type="checkbox" name="use_menu" value="1" checked><span>Use the imported menu as the site menu</span></label>
-        <label class="wysite-checkbox"><input type="checkbox" name="convert_pages" value="1" checked><span>Turn every imported page into an editable page, using the content region above</span></label>
-        <label class="wysite-checkbox"><input type="checkbox" name="clean_markup" value="1" data-wysite-clean-markup><span>Clean up page-builder markup in the content (helps when you apply a different theme)</span></label>
-        <p class="wysite-muted" data-wysite-clean-note>The theme made from this site keeps the old class names working, so this is off. It turns on by itself if you do not create the theme from this site.</p>
-        <button class="wysite-button" type="submit">Run</button>
-        <?php include __DIR__ . '/partials/job-progress.php'; ?>
-      </form>
+      <p>Choose the look, then convert the pages, in the Migrate flow.</p>
+      <a class="wysite-button" href="<?= h($appUrl) ?>/index.php?action=migrate&amp;step=4">Continue to the look</a>
     </section>
   <?php endif; ?>
 </main>

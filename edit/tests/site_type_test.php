@@ -73,5 +73,5 @@ test('INST-2: the detected type and storage probe are stored, and the first-run 
     assert_false(SiteType::load($site['edit'])['storage_exposed'], 'a passing re-check clears the warning');
 
     require_once dirname(__DIR__) . '/src/Dashboard.php';
-    assert_contains('action=manager', \WYSiteIWYG\Dashboard::firstRunUrl('/edit', SiteType::WORDPRESS));
+    assert_contains('action=migrate&step=1&type=wordpress', \WYSiteIWYG\Dashboard::firstRunUrl('/edit', SiteType::WORDPRESS));
 });

@@ -65,9 +65,11 @@ $routes['save-settings'] = [
         }
 
         $settings->update($input);
-        $rebuilt = $generator->rebuildAllPages();
-        Flash::push('success', 'Saved site settings and rebuilt ' . $rebuilt . ' page(s).');
-        redirect_to_view($appUrl, 'settings');
+        // UI-1: the rebuild is a job (progress bar, resumable) rather than one long request.
+        $jobs = \WYSiteIWYG\Jobs::forApp($ctx['app']);
+        $jobId = $jobs->start('rebuild-all', ['backup' => 0], ['user' => (string) ($ctx['user']['username'] ?? '')]);
+        Flash::push('success', 'Saved the site settings. Every page is being rebuilt.');
+        redirect($appUrl . '/index.php?action=settings&tab=site&rebuild=' . rawurlencode($jobId));
     },
 ];
 
@@ -76,7 +78,11 @@ $routes['settings'] = [
     'auth' => 'admin',
     'adminDenied' => 'redirect', // editors are sent back to the dashboard, as before
     'handler' => static function (array $ctx): void {
-        render_dashboard_view('settings', $ctx);
+        $rebuild = (string) ($_GET['rebuild'] ?? '');
+        render_dashboard_view('settings', $ctx, [
+            'tab' => (string) ($_GET['tab'] ?? 'site'),
+            'rebuildJob' => preg_match('/^[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$/', $rebuild) === 1 ? $rebuild : '',
+        ]);
     },
 ];
 

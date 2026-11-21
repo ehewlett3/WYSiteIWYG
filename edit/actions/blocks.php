@@ -201,7 +201,7 @@ $routes['section-styles-gc'] = [
         Flash::push('success', !empty($_POST['reset'])
             ? 'Copied sections now follow the current theme (' . $removed . ' saved look(s) removed).'
             : 'Removed ' . $removed . ' unused section style group(s).');
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'tools');
     },
 ];
 

@@ -64,7 +64,7 @@ $routes['import-analyze'] = [
             }
         }
         Flash::push('success', 'Analysed ' . $map['pages_total'] . ' page(s): found ' . count($map['clusters']) . ' layout(s).' . ($reviewed > 0 ? ' AI reviewed ' . $reviewed . ' uncertain region(s).' : ''));
-        redirect($appUrl . '/index.php?action=import-map');
+        redirect($appUrl . '/index.php?action=' . (($_POST['return'] ?? '') === 'migrate' ? 'migrate&step=3' : 'import-map'));
     },
 ];
 
@@ -198,7 +198,7 @@ $routes['import-map-identity'] = [
         $kept = array_keys(array_filter($result, static fn(string $r): bool => $r === 'kept'));
         Flash::push('success', ($saved !== [] ? 'Saved to Site settings: ' . implode(', ', array_map(static fn(string $f): string => str_replace('_', ' ', $f), $saved)) . '.' : 'Nothing was saved.')
             . ($kept !== [] ? ' Kept your own value for: ' . implode(', ', array_map(static fn(string $f): string => str_replace('_', ' ', $f), $kept)) . '.' : ''));
-        redirect($appUrl . '/index.php?action=import-map');
+        redirect($appUrl . '/index.php?action=' . (($_POST['return'] ?? '') === 'migrate' ? 'migrate&step=3' : 'import-map'));
     },
 ];
 

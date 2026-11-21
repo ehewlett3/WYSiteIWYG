@@ -140,7 +140,7 @@ $routes['external-site-import'] = [
         }
 
         Flash::push($results['failed'] === [] && ($results['assets_failed'] ?? []) === [] ? 'success' : 'error', $message);
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'migrate');
     },
 ];
 
@@ -169,9 +169,14 @@ $routes['discard-import-job'] = [
     'handler' => static function (array $ctx): void {
         ['externalImporter' => $externalImporter, 'appUrl' => $appUrl] = $ctx;
 
-        $externalImporter->discardImportJob((string) ($_POST['job'] ?? ''));
+        $discardId = (string) ($_POST['job'] ?? '');
+        if (\WYSiteIWYG\WordPressApiImporter::isApiJob($discardId)) {
+            (new \WYSiteIWYG\WordPressApiImporter($ctx['generator'], $externalImporter, $ctx['editPath']))->discard($discardId);
+        } else {
+            $externalImporter->discardImportJob($discardId);
+        }
         Flash::push('success', 'Discarded the unfinished import. Files it already saved are kept.');
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'migrate');
     },
 ];
 
@@ -239,7 +244,7 @@ $routes['external-assets-import'] = [
         }
 
         Flash::push($results['assets_failed'] === [] ? 'success' : 'error', $message);
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'migrate');
     },
 ];
 
@@ -356,7 +361,7 @@ $routes['import-all'] = [
         $candidates = $repository->listImportCandidates();
         if ($candidates === []) {
             Flash::push('success', 'There were no unmanaged HTML files to import.');
-            redirect_to_view($appUrl, 'manager');
+            redirect_to_view($appUrl, 'migrate');
         }
 
         $backups->create('import-all');
@@ -390,7 +395,7 @@ $routes['import-all'] = [
         $redirects = $generator->writeMigrationRedirects($externalImporter->queryRedirects());
 
         Flash::push('success', ($redirects['archives'] + $redirects['queries'] > 0 ? 'Redirected ' . $redirects['archives'] . ' old category/tag archive(s) and ' . $redirects['queries'] . ' query-string URL(s) to their new pages. ' : '') . 'Imported ' . count($candidates) . ' existing HTML file(s) into the current theme (' . $postCount . ' detected as blog posts, with their dates and tags).');
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'migrate');
     },
 ];
 
@@ -405,7 +410,7 @@ $routes['import-publish-staged'] = [
         $published = $externalImporter->publishStaged(null, true);
         $externalImporter->relocalizeImportedOutput($published['published']);
         Flash::push('success', 'Published ' . count($published['published']) . ' staged file(s) to the site as they were crawled.');
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'migrate');
     },
 ];
 
@@ -458,7 +463,7 @@ $routes['import-dedupe'] = [
                 <p class="wysite-kicker">Imported files</p>
                 <h2><?= $duplicateCount + count($scan['pages']) === 0 ? 'No duplicates found' : h((string) $duplicateCount) . ' duplicate file(s), ' . count($scan['pages']) . ' duplicate page(s)' ?></h2>
               </div>
-              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=manager">Back to Manager</a>
+              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=migrate&amp;step=6">Back to Migrate</a>
             </div>
             <p class="wysite-muted">Files under <code>assets/imported/</code> with identical contents are merged into one, and every page and stylesheet that used a copy is pointed at the kept file. Pages that only exist because of tracking, reply or share links become redirects. Removed files go to a trash folder, so you can undo the clean-up.</p>
             <?php if ($duplicateCount + count($scan['pages']) > 0): ?>
@@ -496,12 +501,13 @@ $routes['import-dedupe'] = [
     },
 ];
 
+// UI-1: the Manager is gone. Old links land on Tools (its System status moved to Settings).
 $routes['manager'] = [
     'methods' => ['GET'],
     'auth' => 'admin',
     'adminDenied' => 'redirect', // editors are sent back to the dashboard, as before
     'handler' => static function (array $ctx): void {
-        render_dashboard_view('manager', $ctx);
+        redirect($ctx['appUrl'] . '/index.php?action=' . (!empty($_GET['http']) ? 'settings&tab=system&http=1' : 'tools'));
     },
 ];
 

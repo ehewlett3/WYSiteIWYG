@@ -24,12 +24,12 @@ final class Dashboard
      */
     public const CONTEXT_KEYS = [
         'app', 'auth', 'repository', 'generator', 'externalImporter', 'themes', 'ai',
-        'appUrl', 'rootPath', 'siteBaseUrl', 'siteTitle', 'installToken', 'revisions',
+        'appUrl', 'rootPath', 'editPath', 'siteBaseUrl', 'siteTitle', 'installToken', 'revisions',
         'settings', 'systemCheck', 'siteReport', 'backups', 'action', 'hashSummary', 'user',
     ];
 
     /** Route files in edit/actions/, one per dashboard area. */
-    public const AREAS = ['auth', 'pages', 'blocks', 'themes', 'import', 'importmap', 'media', 'tools', 'users', 'settings', 'ai', 'plugins', 'jobs'];
+    public const AREAS = ['auth', 'pages', 'blocks', 'themes', 'import', 'importmap', 'migrate', 'media', 'tools', 'users', 'settings', 'ai', 'plugins', 'jobs'];
 
     /** @var array<int, array{id:string, label:string, params:array<string,string>, admin:bool}> */
     private static array $extraNavItems = [];
@@ -97,6 +97,7 @@ final class Dashboard
             'ai' => $app['ai'],
             'appUrl' => $app['appUrl'],
             'rootPath' => $app['rootPath'],
+            'editPath' => $app['editPath'],
             'siteBaseUrl' => $app['siteBaseUrl'],
             'siteTitle' => $app['siteTitle'],
             'installToken' => $app['installToken'],
@@ -113,11 +114,17 @@ final class Dashboard
 
     /**
      * Where a freshly installed admin lands. One place, so the Migrate flow can
-     * replace the Manager's import area without touching the installer.
+     * point at the Migrate flow without touching the installer.
      */
     public static function firstRunUrl(string $appUrl, string $siteType = ''): string
     {
-        return $appUrl . '/index.php?action=manager#manager-import';
+        // INST-2 -> UI-1: step 1 of the Migrate flow, with the detected site type preselected there.
+        $query = '?action=migrate&step=1';
+        if (in_array($siteType, [SiteType::WORDPRESS, SiteType::STATIC_HTML], true)) {
+            $query .= '&type=' . rawurlencode($siteType);
+        }
+
+        return $appUrl . '/index.php' . $query;
     }
 
     /** The router with every core route from edit/actions/ registered. */
@@ -168,12 +175,10 @@ final class Dashboard
     {
         $items = [
             ['id' => 'dashboard', 'label' => 'Dashboard', 'params' => [], 'admin' => false],
-            ['id' => 'themes', 'label' => 'Theme', 'params' => ['action' => 'themes'], 'admin' => false],
+            ['id' => 'migrate', 'label' => 'Migrate', 'params' => ['action' => 'migrate'], 'admin' => true],
+            ['id' => 'themes', 'label' => 'Themes', 'params' => ['action' => 'themes'], 'admin' => false],
             ['id' => 'media', 'label' => 'Media', 'params' => ['action' => 'media'], 'admin' => false],
-            ['id' => 'manager', 'label' => 'Manager', 'params' => ['action' => 'manager'], 'admin' => true],
-            ['id' => 'ai', 'label' => 'AI', 'params' => ['action' => 'ai'], 'admin' => true],
-            ['id' => 'users', 'label' => 'Users', 'params' => ['action' => 'users'], 'admin' => true],
-            ['id' => 'activity', 'label' => 'Activity', 'params' => ['action' => 'activity'], 'admin' => true],
+            ['id' => 'tools', 'label' => 'Tools', 'params' => ['action' => 'tools'], 'admin' => true],
             ['id' => 'settings', 'label' => 'Settings', 'params' => ['action' => 'settings'], 'admin' => true],
         ];
         // Plugin tabs go before Docs, which stays last.
@@ -668,16 +673,17 @@ function maybe_attach_ai_suggestions($ai, $externalImporter, string $sourceId, s
  * The old bottom "multi-page dashboard router": render edit/views/<view>.php in
  * the layout, with the same local variables the views had in index.php.
  */
-function render_dashboard_view(string $view, array $ctx): void
+function render_dashboard_view(string $view, array $ctx, array $vars = []): void
 {
     extract(array_intersect_key($ctx, array_flip(Dashboard::CONTEXT_KEYS)), EXTR_SKIP);
+    extract($vars, EXTR_SKIP);
 
     $availableThemes = $generator->availableThemes();
     $currentTheme = $generator->currentTheme();
 
     ob_start();
     include dirname(__DIR__) . '/views/' . $view . '.php';
-    $viewTitles = ['dashboard' => 'Dashboard', 'themes' => 'Theme', 'manager' => 'Manager', 'ai' => 'AI', 'users' => 'Users', 'account' => 'Account', 'settings' => 'Settings'];
+    $viewTitles = ['dashboard' => 'Dashboard', 'themes' => 'Themes', 'tools' => 'Tools', 'migrate' => 'Migrate', 'account' => 'Account', 'settings' => 'Settings'];
     layout($viewTitles[$view], (string) ob_get_clean(), $appUrl, $siteTitle, $user, $view);
 }
 

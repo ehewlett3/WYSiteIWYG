@@ -45,7 +45,7 @@ $routes['restore-backup'] = [
         $backups->create('before-restore');
         $count = $backups->restore((string) ($_POST['name'] ?? ''));
         Flash::push('success', 'Restored ' . $count . ' file(s) from the backup. A backup of the state just before the restore was saved too.');
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'tools');
     },
 ];
 
@@ -121,7 +121,7 @@ $routes['deploy-demo'] = [
 
         $deployed = $generator->deployDemoSite(require dirname(__DIR__) . '/docs/content.php');
         Flash::push($deployed['warnings'] === [] ? 'success' : 'error', demo_deploy_message($deployed));
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'tools');
     },
 ];
 
@@ -145,7 +145,7 @@ $routes['convert-folder-urls'] = [
             $message .= "\n- Skipped (a folder page already exists): " . implode(', ', $converted['skipped']);
         }
         Flash::push('success', $message);
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'tools');
     },
 ];
 
@@ -210,7 +210,7 @@ $routes['rescan'] = [
                 <p class="wysite-kicker">Security re-scan</p>
                 <h2><?= $total === 0 ? 'Nothing unsafe found' : $total . ' item(s) contain unsafe markup' ?></h2>
               </div>
-              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=manager">Back to Manager</a>
+              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=tools">Back to Tools</a>
             </div>
             <p class="wysite-muted">Runs the current sanitizer over every page block (except raw-HTML blocks), imported HTML files, active templates, and the footer. Only items where scripts, event handlers, unsafe links, or markup browsers read differently would be removed are listed. Sanitizer: <?= h(\WYSiteIWYG\Sanitizer::backend() === 'lexbor' ? 'HTML5 (PHP 8.4+)' : 'compatibility mode (upgrade to PHP 8.4 for exact formatting preservation)') ?>.</p>
             <?php if ($total > 0): ?>
@@ -322,7 +322,7 @@ $routes['report'] = [
                 <p class="wysite-kicker">Site report</p>
                 <h2><?= count($migration) ?> page(s) need a look</h2>
               </div>
-              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=manager">Back to Manager</a>
+              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=tools">Back to Tools</a>
             </div>
             <p class="wysite-muted">Broken internal links and missing assets on every page, plus what a WordPress migration typically breaks (forms, search, comments, embeds, links and scripts still on the old site<?= $externalImporter->importedSourceHosts() !== [] ? ': ' . h(implode(', ', $externalImporter->importedSourceHosts())) : '' ?>).</p>
             <?php if (is_file(dirname(__DIR__) . '/storage/redirects.txt')): ?>
@@ -417,9 +417,9 @@ $routes['purge-preview'] = [
                 <p class="wysite-kicker">Delete all pages</p>
                 <h2><?= count($purgeFiles) ?> file(s) will be deleted</h2>
               </div>
-              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=manager">Cancel</a>
+              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=tools">Cancel</a>
             </div>
-            <p class="wysite-muted">Only pages managed by WYSiteIWYG, its redirect stubs, and HTML created by the site importer are removed. Other HTML under the site root, assets, and the editor are left alone. A backup is taken first (Manager → Backups).</p>
+            <p class="wysite-muted">Only pages managed by WYSiteIWYG, its redirect stubs, and HTML created by the site importer are removed. Other HTML under the site root, assets, and the editor are left alone. A backup is taken first (Settings → Backups).</p>
             <?php if ($purgeFiles === []): ?>
               <p>There are no pages to delete.</p>
             <?php else: ?>
@@ -456,10 +456,10 @@ $routes['purge-site'] = [
         Flash::push(
             'success',
             $removed > 0
-                ? 'Removed ' . $removed . ' page(s). Assets were left in place; restore from Manager → Backups if needed.'
+                ? 'Removed ' . $removed . ' page(s). Assets were left in place; restore from Settings → Backups if needed.'
                 : 'There were no pages to remove.'
         );
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'tools');
     },
 ];
 
@@ -478,7 +478,7 @@ $routes['delete-demo'] = [
                 ? 'Removed ' . $removed . ' demo page(s).'
                 : 'There was no demo content to remove.'
         );
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'tools');
     },
 ];
 
@@ -499,7 +499,7 @@ $routes['search-replace'] = [
 
         $query = [
             'find' => (string) ($_POST['find'] ?? ($_GET['find'] ?? '')),
-            'replace' => (string) ($_POST['replace'] ?? ''),
+            'replace' => (string) ($_POST['replace'] ?? ($_GET['replace'] ?? '')),
             'regex' => !empty($_POST['regex']),
             'case' => !empty($_POST['case']),
             'text' => is_post() ? !empty($_POST['text']) : true,
@@ -530,7 +530,7 @@ $routes['search-replace'] = [
                 <p class="wysite-kicker">Search &amp; replace</p>
                 <h2>Change text or links on every page</h2>
               </div>
-              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=manager">Back to Manager</a>
+              <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=tools">Back to Tools</a>
             </div>
             <p class="wysite-muted">Searches the editable blocks of every page and draft (raw-HTML blocks are skipped). Only visible text, alt/title text, and link and image addresses change; markup stays as it is. Preview first, then replace.</p>
             <?php if ($oldHosts !== []): ?>
@@ -578,60 +578,20 @@ $routes['search-replace'] = [
     },
 ];
 
+$routes['tools'] = [
+    'methods' => ['GET'],
+    'auth' => 'admin',
+    'adminDenied' => 'redirect', // editors are sent back to the dashboard, as before
+    'handler' => static function (array $ctx): void {
+        render_dashboard_view('tools', $ctx);
+    },
+];
+
 $routes['activity'] = [
     'methods' => ['GET'],
     'auth' => 'admin',
     'handler' => static function (array $ctx): void {
-        [
-            'app' => $app,
-            'appUrl' => $appUrl,
-            'siteTitle' => $siteTitle,
-            'user' => $user,
-        ] = $ctx;
-
-        $filters = ['user' => trim((string) ($_GET['user'] ?? '')), 'action' => trim((string) ($_GET['what'] ?? '')), 'path' => trim((string) ($_GET['page'] ?? ''))];
-        $entries = $app['audit']->recent(300, $filters['user'], $filters['action'], $filters['path']);
-        ob_start();
-        ?>
-        <main class="wysite-dashboard">
-          <section class="wysite-panel">
-            <div class="wysite-panel__heading">
-              <div>
-                <p class="wysite-kicker">Activity</p>
-                <h2>Who changed what</h2>
-              </div>
-            </div>
-            <form method="get" class="wysite-form wysite-grid">
-              <input type="hidden" name="action" value="activity">
-              <label><span>User</span><input type="text" name="user" value="<?= h($filters['user']) ?>"></label>
-              <label><span>Action</span><input type="text" name="what" value="<?= h($filters['action']) ?>" placeholder="save-block"></label>
-              <label><span>Page contains</span><input type="text" name="page" value="<?= h($filters['path']) ?>"></label>
-              <div><button class="wysite-button wysite-button--ghost" type="submit">Filter</button></div>
-            </form>
-            <?php if ($entries === []): ?>
-              <p class="wysite-muted">Nothing recorded yet.</p>
-            <?php else: ?>
-              <div class="wysite-table-wrap">
-                <table class="wysite-table">
-                  <thead><tr><th>When (UTC)</th><th>User</th><th>Action</th><th>Details</th></tr></thead>
-                  <tbody>
-                    <?php foreach ($entries as $entry): ?>
-                      <tr>
-                        <td><?= h(str_replace(['T', '+00:00'], [' ', ''], (string) $entry['t'])) ?></td>
-                        <td><?= h((string) $entry['user']) ?></td>
-                        <td><code><?= h((string) $entry['action']) ?></code></td>
-                        <td><?php foreach ((array) $entry['detail'] as $key => $value): ?><span class="wysite-muted"><?= h((string) $key) ?>:</span> <?= h((string) $value) ?> <?php endforeach; ?></td>
-                      </tr>
-                    <?php endforeach; ?>
-                  </tbody>
-                </table>
-              </div>
-            <?php endif; ?>
-          </section>
-        </main>
-        <?php
-        layout('Activity', (string) ob_get_clean(), $appUrl, $siteTitle, $user, 'activity');
-        return;
+        render_dashboard_view('settings', $ctx, ['tab' => 'activity']);
     },
 ];
 

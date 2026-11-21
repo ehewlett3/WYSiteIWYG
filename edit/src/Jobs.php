@@ -15,7 +15,7 @@ use Throwable;
  * A job is a list of named steps. A step is either one-shot ('run') or a list of
  * items worked through with a cursor ('items' + 'each'). Every call to run()
  * does about $budget seconds of work and saves its place; the next call (from
- * dashboard.js, the Manager's Resume button or `php edit/cli.php job run <id>`)
+ * dashboard.js, the Resume button on Tools or `php edit/cli.php job run <id>`)
  * carries on. Each step must be safe to repeat: a request killed mid-item runs
  * that item again on resume. A step whose items are not naturally repeatable
  * gives a 'fingerprint' (e.g. a hash of the file it rewrites): the runner saves
@@ -37,7 +37,7 @@ use Throwable;
  *                'each' => fn(mixed $item, JobContext $job) => ...],
  *           ],
  *           'wrap'   => fn(callable $work): mixed => $work(),    // optional, around each slice
- *           'redirect' => fn(array $params): string => 'manager', // optional view to return to
+ *           'redirect' => fn(array $params): string => 'tools', // optional view to return to
  *       ]);
  *   });
  *   $id = Jobs::forApp($app)->start('my-type', $_POST);
@@ -142,7 +142,7 @@ final class Jobs
         $definition = $this->types[$type] ?? throw new RuntimeException('Unknown job type "' . $type . '".');
         foreach ($this->all() as $other) {
             if (!in_array($other['status'], self::FINISHED, true) && $this->isLocked((string) $other['id'])) {
-                throw new RuntimeException('Another job (' . $other['label'] . ') is running. Wait for it to finish, or cancel it in Manager → Jobs.');
+                throw new RuntimeException('Another job (' . $other['label'] . ') is running. Wait for it to finish, or cancel it in Tools → Jobs.');
             }
         }
         $params = isset($definition['params']) ? ($definition['params'])($input) : $input;
@@ -314,7 +314,7 @@ final class Jobs
         $state = $this->load($id);
         $redirect = $this->types[$state['type']]['redirect'] ?? null;
 
-        return is_callable($redirect) ? (string) $redirect((array) $state['params']) : 'manager';
+        return is_callable($redirect) ? (string) $redirect((array) $state['params']) : 'tools';
     }
 
     /**
@@ -536,7 +536,7 @@ final class Jobs
     private function markCancelled(array $state): array
     {
         $state['status'] = 'cancelled';
-        $state['messages'][] = 'Cancelled at "' . ($state['step_labels'][(int) $state['step']] ?? '') . '". The backup taken at the start is in Manager → Backups.';
+        $state['messages'][] = 'Cancelled at "' . ($state['step_labels'][(int) $state['step']] ?? '') . '". The backup taken at the start is in Settings → Backups.';
         $this->save($state);
         @unlink($this->path((string) $state['id'], 'cancel'));
         @unlink($this->path((string) $state['id'], 'items.json'));

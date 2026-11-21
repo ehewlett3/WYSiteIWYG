@@ -36,7 +36,7 @@ use function WYSiteIWYG\h;
           <div class="wysite-hero-actions">
             <p class="wysite-muted">Current theme: <?= h($currentTheme['name']) ?></p>
             <?php if ($user['is_admin']): ?>
-            <a class="wysite-button" href="<?= h($appUrl) ?>/index.php?action=manager">New theme</a>
+            <a class="wysite-button" href="#advanced">New theme</a>
             <?php endif; ?>
           </div>
         </div>
@@ -131,6 +131,7 @@ use function WYSiteIWYG\h;
       <?php endif; ?>
 
       <?php if ($user['is_admin']): ?>
+      <?php include __DIR__ . '/partials/theme-builder.php'; /* UI-1: template builder under Advanced */ ?>
       <section class="wysite-panel">
         <div class="wysite-panel__heading">
           <div>

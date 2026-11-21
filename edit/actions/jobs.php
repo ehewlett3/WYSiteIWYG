@@ -34,7 +34,7 @@ $routes['job-start'] = [
             json_response($payload($jobs, $jobs->status($id), $ctx['appUrl']));
         }
         Flash::push('success', 'Started the job. Press Resume to work through it.');
-        redirect_to_view($ctx['appUrl'], 'manager');
+        redirect_to_view($ctx['appUrl'], 'tools');
     },
 ];
 
@@ -55,7 +55,7 @@ $routes['job-run'] = [
         Flash::push($progress['status'] === 'failed' ? 'error' : 'success', $finished
             ? implode("\n", $progress['messages']) ?: ucfirst($progress['status']) . '.'
             : $progress['label'] . ': ' . $progress['percent'] . '% (' . $progress['step_label'] . '). Press Resume to continue.');
-        redirect_to_view($ctx['appUrl'], $finished && $progress['status'] === 'done' ? $jobs->redirectView($id) : 'manager');
+        redirect_to_view($ctx['appUrl'], $finished && $progress['status'] === 'done' ? $jobs->redirectView($id) : 'tools');
     },
 ];
 
@@ -78,8 +78,8 @@ $routes['job-cancel'] = [
         if ($wantsJson()) {
             json_response($payload($jobs, $progress, $ctx['appUrl']));
         }
-        Flash::push('success', !empty($progress['cancel_requested']) ? 'The job stops after its current item.' : 'Cancelled the job. The backup taken at its start is in Manager → Backups.');
-        redirect_to_view($ctx['appUrl'], 'manager');
+        Flash::push('success', !empty($progress['cancel_requested']) ? 'The job stops after its current item.' : 'Cancelled the job. The backup taken at its start is in Settings → Backups.');
+        redirect_to_view($ctx['appUrl'], 'tools');
     },
 ];
 

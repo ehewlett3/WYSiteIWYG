@@ -87,6 +87,9 @@ use function WYSiteIWYG\h;
                   <?php endif; ?>
                 <?php endif; ?>
               </div>
+              <?php if ($user['is_admin'] && ($theme['generated'] ?? '') === 'ai'): ?>
+                <?php include __DIR__ . '/partials/ai-theme-revise.php'; ?>
+              <?php endif; ?>
             </article>
           <?php endforeach; ?>
         </div>

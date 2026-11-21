@@ -1,16 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// Look option: design with AI.
-// HOOK (THM-5): replace this file with the brief form and the "revise" loop.
-use function WYSiteIWYG\h;
-
-$aiThemeReady = $ai->isConfigured('theme');
+// Look option: design with AI (THM-5). The same form is on the Themes page under Advanced; a
+// finished design appears on the Themes page, where it can be revised and applied.
 ?>
-<?php if ($aiThemeReady): ?>
-  <p class="wysite-muted">Describe the look you want, or name sites to imitate, and the assistant designs a complete theme for you to preview. The form is on the Themes page under Advanced.</p>
-  <p><a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=themes#design-with-ai">Open the AI designer</a></p>
-<?php else: ?>
-  <p class="wysite-muted">A model can design a theme from a description. It needs an API key first.</p>
-  <p><a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=settings&amp;tab=ai">Set up AI in Settings</a></p>
-<?php endif; ?>
+<?php include dirname(__DIR__, 2) . '/partials/ai-theme-form.php'; ?>

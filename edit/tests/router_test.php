@@ -31,7 +31,7 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'theme-export', 'site-export', 'theme-import', 'redirects-download', 'report', 'purge-preview', 'purge-site',
     'delete-demo', 'search-replace', 'media-trash', 'media', 'revision-diff', 'activity',
     'job-start', 'job-run', 'job-status', 'job-cancel', // THM-3
-    'theme-copy', 'theme-copy-fix', // THM-4
+    'theme-copy', 'theme-copy-fix', 'ai-theme-revert', // THM-4, THM-5
     // the bottom view router
     'dashboard', 'themes', 'manager', 'ai', 'users', 'account', 'settings',
     // UI-1: the Migrate flow and the Tools page replace the Manager (which now redirects)
@@ -53,7 +53,7 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'template-from-page', 'theme-export', 'theme-import', 'update-password', 'wp-detect', 'wxr-import',
     'plugin-enable', 'plugin-disable', 'plugin-settings-save',
     'job-start', 'job-run', 'job-status', 'job-cancel',
-    'theme-copy', 'theme-copy-fix',
+    'theme-copy', 'theme-copy-fix', 'ai-theme-revert',
     'migrate-save',
 ];
 

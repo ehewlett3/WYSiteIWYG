@@ -112,67 +112,31 @@ $routes['ai-generate-theme'] = [
     'auth' => 'admin',
     'rejectMessage' => 'The theme design request was rejected.',
     'handler' => static function (array $ctx): void {
-        [
-            'externalImporter' => $externalImporter,
-            'themes' => $themes,
-            'ai' => $ai,
-            'appUrl' => $appUrl,
-            'settings' => $settings,
-        ] = $ctx;
+        ['appUrl' => $appUrl] = $ctx;
 
-        if (!$ai->isConfigured('theme')) {
-            Flash::push('error', 'Set up AI assistance (an API key and a theme design model) in Settings → AI first.');
-            redirect_to_view($appUrl, 'themes');
-        }
-
-        $name = trim((string) ($_POST['name'] ?? ''));
-        $themes->assertNewThemeName($name);
-        $brief = trim((string) ($_POST['brief'] ?? ''));
-        $sampleUrls = array_slice(array_values(array_filter(array_map('trim', preg_split('/\s+/', (string) ($_POST['sample_urls'] ?? '')) ?: []))), 0, 4);
-        $images = ai_theme_screenshots($_FILES['screenshots'] ?? null);
-        if ($brief === '' && $sampleUrls === [] && $images === []) {
-            throw new RuntimeException('Describe the look you want, or give a sample site or screenshot to follow.');
-        }
-
-        // Designing a theme with a capable model can take a few minutes.
+        // THM-5: the same "ai-theme" job dashboard.js drives with a progress bar; this
+        // plain POST (no JavaScript) runs it to the end in one request.
         @set_time_limit(900);
         @ignore_user_abort(true);
+        $jobs = \WYSiteIWYG\Jobs::forApp($ctx['app']);
+        $done = $jobs->runToEnd($jobs->start('ai-theme', $_POST));
+        Flash::push($done['status'] === 'done' ? 'success' : 'error', implode("\n", $done['messages']) ?: ($done['error'] ?? 'The theme could not be designed.'));
+        redirect_to_view($appUrl, 'themes');
+    },
+];
 
-        $samples = [];
-        $skippedSamples = [];
-        foreach ($sampleUrls as $sampleUrl) {
-            try {
-                $samples[] = $externalImporter->fetchDesignSample($sampleUrl);
-            } catch (Throwable $error) {
-                $skippedSamples[] = $sampleUrl . ' (' . $error->getMessage() . ')';
-            }
-        }
-        if ($sampleUrls !== [] && $samples === [] && $brief === '' && $images === []) {
-            throw new RuntimeException('None of the sample sites could be fetched: ' . implode('; ', $skippedSamples));
-        }
+// THM-5: put an earlier version of an AI-designed theme back.
+$routes['ai-theme-revert'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'rejectMessage' => 'The revert request was rejected.',
+    'handler' => static function (array $ctx): void {
+        ['themes' => $themes, 'appUrl' => $appUrl] = $ctx;
 
-        $design = $ai->generateTheme(
-            [
-                'name' => $name,
-                'brief' => $brief,
-                'with_home' => !empty($_POST['with_home']),
-                'site_name' => (string) $settings->get('site_name'),
-                'site_tagline' => (string) $settings->get('tagline'),
-            ],
-            $samples,
-            $images,
-            static fn(string $kind, string $html): array => $themes->templateErrors($kind, \WYSiteIWYG\ThemeManager::sanitizeGeneratedTemplate($html))
-        );
-        $newThemeId = $themes->createGeneratedTheme($name, $design['meta'], $design['css'], $design['templates']);
-        $themes->setBuilderTheme($newThemeId);
-
-        Flash::push('success', 'Designed the theme "' . $themes->getTheme($newThemeId)['name'] . '". Preview it on the Theme page, and apply it when you are happy with it. It is also the build target, so you can replace its templates with ones from your own pages.');
-        if ($skippedSamples !== []) {
-            Flash::push('error', 'Some sample sites could not be fetched and were not used: ' . implode('; ', $skippedSamples));
-        }
-        if (str_contains((string) ($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json')) {
-            json_response(['ok' => true, 'redirect' => $appUrl . '/index.php?action=themes']);
-        }
+        $id = trim((string) ($_POST['theme'] ?? ''));
+        $version = (int) ($_POST['version'] ?? 0);
+        $themes->revertToVersion($id, $version);
+        Flash::push('success', 'Restored version ' . $version . ' of ' . $themes->getTheme($id)['name'] . '. The design it replaced is kept as the newest version. Apply the theme again to publish the change.');
         redirect_to_view($appUrl, 'themes');
     },
 ];

@@ -38,7 +38,7 @@ final class ThemePackage
             throw new RuntimeException('Unable to create the theme archive.');
         }
         foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)) as $file) {
-            if ($file->isFile() && !$file->isLink() && !str_starts_with($file->getFilename(), '.')) {
+            if ($file->isFile() && !$file->isLink() && !str_starts_with($file->getFilename(), '.') && !str_contains($file->getPathname(), '/.versions/')) {
                 $zip->addFile($file->getPathname(), $themeId . '/' . ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($dir)), '/'));
             }
         }

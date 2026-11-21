@@ -33,6 +33,8 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'job-start', 'job-run', 'job-status', 'job-cancel', // THM-3
     // the bottom view router
     'dashboard', 'themes', 'manager', 'ai', 'users', 'account', 'settings',
+    // UI-1: the Migrate flow and the Tools page replace the Manager (which now redirects)
+    'migrate', 'migrate-save', 'tools',
     // PLG-1/PLG-2: Settings → Plugins and the editor's embed list
     'plugins', 'plugin-enable', 'plugin-disable', 'plugin-settings-save', 'embeds-list',
 ];
@@ -50,10 +52,11 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'template-from-page', 'theme-export', 'theme-import', 'update-password', 'wp-detect', 'wxr-import',
     'plugin-enable', 'plugin-disable', 'plugin-settings-save',
     'job-start', 'job-run', 'job-status', 'job-cancel',
+    'migrate-save',
 ];
 
 // Admin-only views: editors were redirected to the dashboard instead of an error.
-const ROUTER_TEST_ADMIN_VIEWS = ['manager', 'ai', 'users', 'settings', 'plugins'];
+const ROUTER_TEST_ADMIN_VIEWS = ['manager', 'ai', 'users', 'settings', 'plugins', 'migrate', 'tools'];
 
 // POST routes allowed to skip the router's CSRF check, with the reason.
 const ROUTER_TEST_CSRF_ALLOWLIST = [
@@ -218,7 +221,7 @@ test('PLG-0: plugins can add routes and nav items, but not take an existing acti
     assert_throws(static fn() => $router->add('who', ['auth' => 'root', 'handler' => 'strlen']), 'auth level');
 
     $before = array_column(Dashboard::navItems('/edit'), 'id');
-    assert_same(['dashboard', 'themes', 'media', 'manager', 'ai', 'users', 'activity', 'settings', 'docs'], $before);
+    assert_same(['dashboard', 'migrate', 'themes', 'media', 'tools', 'settings', 'docs'], $before);
     $hrefs = array_column(Dashboard::navItems('/edit'), 'href', 'id');
     assert_same('/edit/index.php', $hrefs['dashboard']);
     assert_same('/edit/index.php?action=themes', $hrefs['themes']);

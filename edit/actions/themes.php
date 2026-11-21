@@ -115,7 +115,7 @@ $routes['create-theme'] = [
         $newThemeId = $themes->createTheme((string) ($_POST['name'] ?? ''));
         $themes->setBuilderTheme($newThemeId);
         Flash::push('success', 'Created theme "' . $themes->getTheme($newThemeId)['name'] . '" and selected it as the build target. Add templates by choosing "Use as template" on imported pages.');
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'themes');
     },
 ];
 
@@ -134,7 +134,7 @@ $routes['set-builder-theme'] = [
                 ? 'Cleared the template build target.'
                 : 'Now building templates into the "' . $themes->getTheme($themeId)['name'] . '" theme.'
         );
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'themes');
     },
 ];
 
@@ -152,8 +152,8 @@ $routes['template-from-page'] = [
         ] = $ctx;
 
         if ($themes->builderThemeId() === '') {
-            Flash::push('error', 'Create or select a build-target theme in the Template Manager before adding templates.');
-            redirect_to_view($appUrl, 'manager');
+            Flash::push('error', 'Create or select a build-target theme on the Themes page (Advanced) before adding templates.');
+            redirect_to_view($appUrl, 'themes');
         }
 
         $source = $externalImporter->cacheLocalTemplateSource(
@@ -183,7 +183,7 @@ $routes['clear-template'] = [
         $builderTheme = $themes->builderThemeId();
         if ($builderTheme === '') {
             Flash::push('error', 'No build-target theme selected.');
-            redirect_to_view($appUrl, 'manager');
+            redirect_to_view($appUrl, 'themes');
         }
 
         $kind = (string) ($_POST['kind'] ?? '');
@@ -195,7 +195,7 @@ $routes['clear-template'] = [
         } else {
             Flash::push('error', 'No ' . $kind . ' template to clear in the selected theme.');
         }
-        redirect_to_view($appUrl, 'manager');
+        redirect_to_view($appUrl, 'themes');
     },
 ];
 
@@ -213,7 +213,7 @@ $routes['external-template-fetch'] = [
 
         if ($themes->builderThemeId() === '') {
             Flash::push('error', 'Create or select a build-target theme in the Template manager before fetching a template source.');
-            redirect_to_view($appUrl, 'manager');
+            redirect_to_view($appUrl, 'themes');
         }
 
         $source = $externalImporter->cacheTemplateSource(

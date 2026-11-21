@@ -1,131 +1,32 @@
 <?php
 declare(strict_types=1);
 
-// Dashboard view partial, included by edit/index.php with its variables in scope.
+// Settings (UI-1): one page with a tab per area. Included by render_dashboard_view()
+// with the dashboard variables in scope; $tab picks the tab (views/settings/<tab>.php).
 if (!isset($appUrl, $user)) {
     http_response_code(404);
     exit;
 }
 
-use WYSiteIWYG\Csrf;
-use WYSiteIWYG\Flash;
 use function WYSiteIWYG\h;
 
-        $current = $settings->all();
-    ?>
-    <main class="wysite-dashboard">
-      <div class="wysite-hero-actions">
-        <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=plugins">Plugins</a>
-      </div>
-      <form method="post" action="<?= h($appUrl) ?>/index.php?action=save-settings" class="wysite-form" enctype="multipart/form-data">
-        <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
-
-        <section class="wysite-panel">
-          <div class="wysite-panel__heading">
-            <div>
-              <p class="wysite-kicker">Site identity</p>
-              <h3>Name, tagline, and footer</h3>
-            </div>
-            <p class="wysite-muted">Shown in every theme's header, page titles, and footer. Saving rebuilds all pages. (A theme applied before this version may hard-code its own name; re-apply it from the Theme page to pick these up.)</p>
-          </div>
-          <div class="wysite-grid">
-            <label><span>Site name</span><input type="text" name="site_name" required maxlength="120" value="<?= h((string) $current['site_name']) ?>"></label>
-            <label><span>Tagline</span><input type="text" name="tagline" maxlength="120" value="<?= h((string) $current['tagline']) ?>"></label>
-            <label><span>Language code</span><input type="text" name="language" required pattern="[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*" value="<?= h((string) $current['language']) ?>"></label>
-            <label><span>Public site URL <em>(for feeds, sitemap, canonical links)</em></span><input type="url" name="canonical_base_url" placeholder="https://example.org/" value="<?= h((string) $current['canonical_base_url']) ?>"></label>
-          </div>
-          <label><span>Footer HTML <em>(scripts and event handlers are removed)</em></span><textarea name="footer_html" rows="3" class="wysite-code-field"><?= h((string) $current['footer_html']) ?></textarea></label>
-          <div class="wysite-grid">
-            <div>
-              <label><span>Logo image</span><input type="file" name="logo_file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif"></label>
-              <?php if ($current['logo'] !== ''): ?>
-                <p class="wysite-muted">Current: <code><?= h((string) $current['logo']) ?></code></p>
-                <label class="wysite-checkbox"><input type="checkbox" name="remove_logo" value="1"><span>Remove the logo</span></label>
-              <?php endif; ?>
-            </div>
-            <div>
-              <label><span>Favicon</span><input type="file" name="favicon_file" accept="image/x-icon,image/png,image/svg+xml"></label>
-              <?php if ($current['favicon'] !== ''): ?>
-                <p class="wysite-muted">Current: <code><?= h((string) $current['favicon']) ?></code></p>
-                <label class="wysite-checkbox"><input type="checkbox" name="remove_favicon" value="1"><span>Remove the favicon</span></label>
-              <?php endif; ?>
-            </div>
-          </div>
-        </section>
-
-        <section class="wysite-panel">
-          <div class="wysite-panel__heading">
-            <div>
-              <p class="wysite-kicker">Publishing</p>
-              <h3>URLs, posts, and the live banner</h3>
-            </div>
-          </div>
-          <div class="wysite-grid">
-            <label>
-              <span>New page files</span>
-              <select name="url_style" class="wysite-theme-select">
-                <option value="folder"<?= $current['url_style'] === 'folder' ? ' selected' : '' ?>>Folders — about/index.html (works on any server)</option>
-                <option value="flat"<?= $current['url_style'] === 'flat' ? ' selected' : '' ?>>Flat files — about.html (needs the root .htaccess rewrites)</option>
-              </select>
-            </label>
-            <label>
-              <span>Blog post addresses</span>
-              <select name="post_permalink" class="wysite-theme-select">
-                <?php foreach (\WYSiteIWYG\SiteSettings::PERMALINK_PATTERNS as $pattern): ?>
-                  <option value="<?= h($pattern) ?>"<?= $current['post_permalink'] === $pattern ? ' selected' : '' ?>>/<?= h(str_replace(['{slug}', '{yyyy}', '{mm}'], ['my-post', gmdate('Y'), gmdate('m')], $pattern)) ?>/</option>
-                <?php endforeach; ?>
-              </select>
-            </label>
-            <label><span>Posts per blog page</span><input type="number" name="posts_per_page" min="1" max="100" value="<?= h((string) $current['posts_per_page']) ?>"></label>
-          </div>
-          <label class="wysite-checkbox">
-            <input type="checkbox" name="live_banner" value="1"<?= $current['live_banner'] ? ' checked' : '' ?>>
-            <span>Show the "Signed in — Edit" banner on public pages to signed-in editors (it never loads for ordinary visitors)</span>
-          </label>
-        </section>
-
-        <section class="wysite-panel">
-          <div class="wysite-panel__heading">
-            <div>
-              <p class="wysite-kicker">Advanced</p>
-              <h3>Scanning, embeds, and migration</h3>
-            </div>
-          </div>
-          <label><span>Folders to ignore <em>(one per line, relative to the site root — e.g. a neighbouring app)</em></span><textarea name="exclude_paths" rows="3" class="wysite-code-field" placeholder="shop&#10;forum"><?= h((string) $current['exclude_paths']) ?></textarea></label>
-          <label><span>Known embed hosts <em>(space-separated; iframes from other hosts are kept but flagged in the migration report)</em></span><textarea name="embed_hosts" rows="2" class="wysite-code-field" placeholder="<?= h(implode(' ', \WYSiteIWYG\Sanitizer::defaultEmbedHosts())) ?>"><?= h((string) $current['embed_hosts']) ?></textarea></label>
-          <div class="wysite-grid">
-            <label><span>Import storage budget (MB per run)</span><input type="number" name="import_byte_budget_mb" min="50" value="<?= h((string) $current['import_byte_budget_mb']) ?>"></label>
-            <label><span>External search URL <em>(replaces WordPress search forms; e.g. https://duckduckgo.com/)</em></span><input type="url" name="search_url" value="<?= h((string) $current['search_url']) ?>"></label>
-            <label><span>Form endpoint <em>(where migrated contact forms should post)</em></span><input type="url" name="form_endpoint" value="<?= h((string) $current['form_endpoint']) ?>"></label>
-          </div>
-          <label><span>Ignore these query parameters when importing <em>(comma-separated; cache busters such as <code>ver</code> and tracking such as <code>utm_*</code> are always ignored)</em></span><input type="text" name="import_ignore_params" class="wysite-code-field" value="<?= h((string) $current['import_ignore_params']) ?>" placeholder="sessionid, lang"></label>
-          <label class="wysite-checkbox">
-            <input type="checkbox" name="stage_imports" value="1"<?= $current['stage_imports'] ? ' checked' : '' ?>>
-            <span>Keep crawled pages in a private staging area until you publish them (Manager → Import map)</span>
-          </label>
-          <label class="wysite-checkbox">
-            <input type="checkbox" name="public_csp" value="1"<?= $current['public_csp'] ? ' checked' : '' ?>>
-            <span>Protect public pages with a Content-Security-Policy (blocks injected scripts and inline event handlers; scripts in templates and raw-HTML blocks keep working)</span>
-          </label>
-          <label class="wysite-checkbox">
-            <input type="checkbox" name="import_prefer_originals" value="1"<?= $current['import_prefer_originals'] ? ' checked' : '' ?>>
-            <span>Download original images instead of resized copies from image CDNs (i0.wp.com and similar), so each image is stored once</span>
-          </label>
-          <label><span>Image sizes to keep when importing</span>
-            <select name="import_image_variants">
-              <option value="largest"<?= $current['import_image_variants'] === 'largest' ? ' selected' : '' ?>>Largest only: one file per image (recommended)</option>
-              <option value="all"<?= $current['import_image_variants'] === 'all' ? ' selected' : '' ?>>Every size the source site lists (srcset)</option>
-            </select>
-          </label>
-          <label class="wysite-checkbox">
-            <input type="checkbox" name="keep_imported_scripts" value="1"<?= $current['keep_imported_scripts'] ? ' checked' : '' ?>>
-            <span>Keep the original site's scripts when crawling an external site (off: scripts are removed, since they run with the editor's privileges)</span>
-          </label>
-        </section>
-
-        <div class="wysite-hero-actions">
-          <button class="wysite-button" type="submit">Save settings and rebuild pages</button>
-        </div>
-      </form>
-    </main>
-    <?php
+$settingsTabs = [
+    'site' => 'Site',
+    'users' => 'Users',
+    'ai' => 'AI',
+    'plugins' => 'Plugins',
+    'system' => 'System status',
+    'backups' => 'Backups',
+    'activity' => 'Activity',
+];
+$tab = isset($tab) && isset($settingsTabs[$tab]) ? $tab : 'site';
+?>
+<main class="wysite-dashboard">
+  <nav class="wysite-page-nav wysite-tabs" aria-label="Settings sections">
+    <?php foreach ($settingsTabs as $tabId => $tabLabel): ?>
+      <a href="<?= h($appUrl) ?>/index.php?action=settings&amp;tab=<?= h($tabId) ?>" class="wysite-tabs__link<?= $tabId === $tab ? ' is-active' : '' ?>"<?= $tabId === $tab ? ' aria-current="page"' : '' ?>><?= h($tabLabel) ?></a>
+    <?php endforeach; ?>
+  </nav>
+  <h2 class="wysite-visually-hidden"><?= h($settingsTabs[$tab]) ?></h2>
+  <?php include __DIR__ . '/settings/' . $tab . '.php'; ?>
+</main>

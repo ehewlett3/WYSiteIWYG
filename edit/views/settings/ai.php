@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// Dashboard view partial, included by edit/index.php with its variables in scope.
+// Settings tab (UI-1): included by views/settings.php with the dashboard variables in scope.
 if (!isset($appUrl, $user)) {
     http_response_code(404);
     exit;
@@ -13,7 +13,6 @@ use function WYSiteIWYG\h;
 
         $aiSettings = $ai->publicSettings();
     ?>
-    <main class="wysite-dashboard">
       <section class="wysite-panel">
         <div class="wysite-panel__heading">
           <div>
@@ -22,13 +21,13 @@ use function WYSiteIWYG\h;
           </div>
           <p class="wysite-muted">
             <?php if ($aiSettings['enabled'] && $aiSettings['has_key']): ?>
-              Active — “Use as template” pre-selects regions for you to review, and the Manager can design themes.
+              Active — “Use as template” pre-selects regions for you to review, and the Themes page can design themes.
             <?php else: ?>
               Off — template regions are selected manually. Add a key to turn on region detection and theme design.
             <?php endif; ?>
           </p>
         </div>
-        <p class="wysite-muted">When enabled, choosing “Use as template” sends a compact structural outline of the page (tags, ids, classes, short snippets — not the full page) to your chosen model, which proposes which element fills each template role. The picks are pre-loaded into the region designer for you to confirm or change; nothing is saved without your review. “Design a theme with AI” in the Manager sends your brief, plus an outline and CSS digest of any sample sites and screenshots you provide. Your API key is stored in <code>edit/storage/ai.local.php</code> (git-ignored) and is never sent to the browser.</p>
+        <p class="wysite-muted">When enabled, choosing “Use as template” sends a compact structural outline of the page (tags, ids, classes, short snippets — not the full page) to your chosen model, which proposes which element fills each template role. The picks are pre-loaded into the region designer for you to confirm or change; nothing is saved without your review. “Design a theme with AI” on the Themes page sends your brief, plus an outline and CSS digest of any sample sites and screenshots you provide. Your API key is stored in <code>edit/storage/ai.local.php</code> (git-ignored) and is never sent to the browser.</p>
         <form method="post" action="<?= h($appUrl) ?>/index.php?action=save-ai-settings" class="wysite-form">
           <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
           <div class="wysite-grid">
@@ -85,5 +84,4 @@ use function WYSiteIWYG\h;
           <button class="wysite-button" type="submit">Save AI settings</button>
         </form>
       </section>
-    </main>
-    <?php
+    

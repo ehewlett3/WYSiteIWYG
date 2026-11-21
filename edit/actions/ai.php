@@ -121,8 +121,8 @@ $routes['ai-generate-theme'] = [
         ] = $ctx;
 
         if (!$ai->isConfigured('theme')) {
-            Flash::push('error', 'Set up AI assistance (an API key and a theme design model) on the AI page first.');
-            redirect_to_view($appUrl, 'manager');
+            Flash::push('error', 'Set up AI assistance (an API key and a theme design model) in Settings → AI first.');
+            redirect_to_view($appUrl, 'themes');
         }
 
         $name = trim((string) ($_POST['name'] ?? ''));
@@ -182,7 +182,7 @@ $routes['ai'] = [
     'auth' => 'admin',
     'adminDenied' => 'redirect', // editors are sent back to the dashboard, as before
     'handler' => static function (array $ctx): void {
-        render_dashboard_view('ai', $ctx);
+        render_dashboard_view('settings', $ctx, ['tab' => 'ai']);
     },
 ];
 

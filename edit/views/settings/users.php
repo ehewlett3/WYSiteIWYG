@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// Dashboard view partial, included by edit/index.php with its variables in scope.
+// Settings tab (UI-1): included by views/settings.php with the dashboard variables in scope.
 if (!isset($appUrl, $user)) {
     http_response_code(404);
     exit;
@@ -14,7 +14,6 @@ use function WYSiteIWYG\h;
         $users = $auth->allUsers();
         $reauthField = static fn(): string => '<label><span>Your password</span><input type="password" name="current_password" required autocomplete="current-password"></label>';
     ?>
-    <main class="wysite-dashboard">
       <section class="wysite-panel">
         <div class="wysite-panel__heading">
           <div>
@@ -105,5 +104,4 @@ use function WYSiteIWYG\h;
           <button class="wysite-button" type="submit">Create user</button>
         </form>
       </section>
-    </main>
-    <?php
+    

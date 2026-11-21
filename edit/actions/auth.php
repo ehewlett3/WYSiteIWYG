@@ -127,7 +127,7 @@ $routes['install'] = [
 
             if (!empty($data['install_demo'])) {
                 $deployed = $generator->deployDemoSite(require dirname(__DIR__) . '/docs/content.php');
-                Flash::push('success', demo_deploy_message($deployed) . ' Delete it anytime from the Manager.');
+                Flash::push('success', demo_deploy_message($deployed) . ' Delete it anytime from Tools.');
             }
 
             $editPath = $ctx['app']['editPath'];

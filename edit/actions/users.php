@@ -105,7 +105,7 @@ $routes['users'] = [
     'auth' => 'admin',
     'adminDenied' => 'redirect', // editors are sent back to the dashboard, as before
     'handler' => static function (array $ctx): void {
-        render_dashboard_view('users', $ctx);
+        render_dashboard_view('settings', $ctx, ['tab' => 'users']);
     },
 ];
 

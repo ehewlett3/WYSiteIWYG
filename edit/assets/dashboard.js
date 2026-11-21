@@ -123,7 +123,7 @@
             retries = 0;
           }
           if (!jobId || retries >= maxBatchRetries) {
-            throw new Error((error.message || "Import request failed.") + (jobId ? " You can resume it from the Manager." : ""));
+            throw new Error((error.message || "Import request failed.") + (jobId ? " You can resume it from the Migrate page." : ""));
           }
           retries++;
           appendLog("Connection lost (" + (error.message || "network error") + "); resuming in " + retries * 3 + "s (attempt " + retries + " of " + maxBatchRetries + ")...");
@@ -147,7 +147,7 @@
           await new Promise((resolve) => setTimeout(resolve, retries * 3000));
         } else {
           finished = true;
-          appendLog("The import stopped early. Reload the Manager to resume it.");
+          appendLog("The import stopped early. Reload the Migrate page to resume it.");
           setStatus("Import stopped before it could finish.");
         }
       }
@@ -226,6 +226,8 @@
     } else if (event.type === "complete" || event.type === "done") {
       const result = event.result || {};
       setProgress(100);
+      // UI-1: reveal the "see what was imported" link of the Migrate flow.
+      document.querySelectorAll("[data-wysite-import-continue]").forEach((el) => (el.hidden = false));
       setStatus(
         "Finished. Pages: " + count(result.saved) +
         ", resources: " + count(result.resources_saved) +
@@ -669,7 +671,7 @@
 
 // --- Bulk jobs (THM-3): apply theme, Import map, rebuild, search & replace and
 // security re-scan start a job, then run it slice by slice (job-run) in the
-// import progress panel; Resume buttons in the Manager pick an unfinished one up ---
+// import progress panel; Resume buttons on Tools and Migrate pick an unfinished one up ---
 (() => {
   if (!window.fetch || !window.FormData) return;
   const finished = ["done", "failed", "cancelled"];
@@ -762,12 +764,12 @@
       }
       panel.status(
         result.job.status === "failed"
-          ? "Stopped: " + (result.job.error || "the job failed") + ". Resume it from the Manager."
+          ? "Stopped: " + (result.job.error || "the job failed") + ". Resume it from Tools."
           : result.job.label + ": " + result.job.status + "."
       );
       panel.finish(result.redirect);
     } catch (error) {
-      panel.status("Stopped: " + (error.message || "the request failed") + (jobId ? " Resume it from the Manager." : ""));
+      panel.status("Stopped: " + (error.message || "the request failed") + (jobId ? " Resume it from Tools." : ""));
     } finally {
       buttons.forEach((button) => (button.disabled = false));
     }
@@ -792,5 +794,13 @@
     if (submitter?.name) data.append(submitter.name, submitter.value);
     data.set("job_type", type);
     drive(form, data, "");
+  });
+
+  // UI-1: a resume form marked data-wysite-job-autostart (Settings after a save, the
+  // Migrate flow after a job was started) begins running its job as soon as the page loads.
+  document.querySelectorAll("form[data-wysite-job-autostart]").forEach((form) => {
+    if (!panelFor(form)) return;
+    const id = form.querySelector('input[name="job"]')?.value || "";
+    if (id) drive(form, null, id);
   });
 })();

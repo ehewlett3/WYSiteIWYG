@@ -29,10 +29,12 @@ $wysiteJobs = \WYSiteIWYG\Jobs::forApp($app)->unfinished();
       </form>
     </div>
   <?php endforeach; ?>
+  <?php if ($wysiteJobsRebuild ?? true): /* the Migrate flow passes false: it has no use for this button */ ?>
   <form method="post" action="<?= h($appUrl) ?>/index.php?action=job-start" class="wysite-inline-form" data-wysite-job="rebuild-all" data-wysite-confirm="Re-render every page with its current template? A backup is taken first.">
     <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
     <input type="hidden" name="job_type" value="rebuild-all">
     <button type="submit" class="wysite-button wysite-button--ghost">Rebuild every page</button>
     <?php include __DIR__ . '/job-progress.php'; ?>
   </form>
+  <?php endif; ?>
 </div>

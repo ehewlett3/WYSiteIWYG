@@ -37,7 +37,7 @@ final class CoreJobs
                 ...self::applySteps($s),
                 self::consistencyStep($s, false),
                 self::summaryStep(static function (JobContext $job) use ($s): void {
-                    $job->message('Applied the ' . $s['themes']->getTheme((string) $job->get('theme'))['name'] . ' theme across the site. A backup of the previous look is in Manager → Backups.');
+                    $job->message('Applied the ' . $s['themes']->getTheme((string) $job->get('theme'))['name'] . ' theme across the site. A backup of the previous look is in Settings → Backups.');
                 }),
             ],
             'wrap' => $wrap,
@@ -57,7 +57,7 @@ final class CoreJobs
             ],
             'steps' => static fn(array $params): array => self::convertSteps($s, $params),
             'wrap' => $wrap,
-            'redirect' => static fn(array $params): string => !empty($params['convert_pages']) ? 'dashboard' : 'themes',
+            'redirect' => static fn(array $params): string => 'migrate',
         ]);
 
         $jobs->define('rebuild-all', [
@@ -72,7 +72,7 @@ final class CoreJobs
                 }),
             ],
             'wrap' => $wrap,
-            'redirect' => static fn(): string => 'manager',
+            'redirect' => static fn(): string => 'tools',
         ]);
 
         $jobs->define('search-replace', [
@@ -446,7 +446,7 @@ final class CoreJobs
             }],
             self::summaryStep(static function (JobContext $job): void {
                 $job->report(['replaced' => (int) $job->get('replaced', 0), 'blocks' => (int) $job->get('blocks', 0)]);
-                $job->message('Replaced ' . (int) $job->get('replaced', 0) . ' occurrence(s) in ' . (int) $job->get('blocks', 0) . ' block(s). A backup is in Manager → Backups.');
+                $job->message('Replaced ' . (int) $job->get('replaced', 0) . ' occurrence(s) in ' . (int) $job->get('blocks', 0) . ' block(s). A backup is in Settings → Backups.');
             }),
         ];
     }
@@ -471,7 +471,7 @@ final class CoreJobs
             self::summaryStep(static function (JobContext $job): void {
                 $report = (array) ($job->get('rescan') ?? SecurityRescan::emptyReport());
                 $job->report(['cleaned' => SecurityRescan::count($report)]);
-                $job->message('Security re-scan cleaned ' . SecurityRescan::count($report) . ' item(s). Earlier versions are in Manager → Backups.');
+                $job->message('Security re-scan cleaned ' . SecurityRescan::count($report) . ' item(s). Earlier versions are in Settings → Backups.');
             }),
         ];
     }

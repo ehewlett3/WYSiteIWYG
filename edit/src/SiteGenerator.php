@@ -1949,6 +1949,18 @@ final class SiteGenerator
                 )
             );
 
+        // Active templates carry the menu as literal markup inside the main-menu block
+        // (syncMenu), not as {{MAIN_MENU}}, so the per-page current-item mark would be
+        // skipped on a rebuild. Put the token back in that block so both paths mark alike.
+        if (!str_contains($template, '{{MAIN_MENU}}')) {
+            $template = preg_replace_callback(
+                '/(<!--\s*WYSITE:BEGIN\s+name="main-menu"[^>]*-->)(\s*)(.*?)(\s*)(<!--\s*WYSITE:END\s+name="main-menu"\s*-->)/is',
+                static fn(array $m): string => $m[1] . $m[2] . '{{MAIN_MENU}}' . $m[4] . $m[5],
+                $template,
+                1
+            ) ?? $template;
+        }
+
         $isPageLike = in_array($kind, ['page', 'home'], true);
         // THM-7: rendered content is held back and substituted in the same single pass as
         // the tokens, so token-looking text inside content is never scanned.

@@ -68,6 +68,8 @@ final class ExternalSiteImporter
     private array $pageAssets = [];
 
     private bool $keepScripts = false;
+    /** Set while a job runs: null outside a job (scripts are mirrored as before). */
+    private ?bool $jobKeepsScripts = null;
 
     /** @var (callable(string $url, array $headers): array{status:int, headers:array<string,string>, body:string})|null */
     private $transport = null;
@@ -666,6 +668,7 @@ final class ExternalSiteImporter
             $maxPages = (int) $state['max_pages'];
             $overwrite = (bool) $state['overwrite'];
             $keepScripts = (bool) ($state['keep_scripts'] ?? $this->keepScripts);
+            $this->jobKeepsScripts = $keepScripts;
             $sourceHosts = (array) $state['source_hosts'];
             $canon = $this->canon = new UrlCanonicalizer($sourceHosts, $this->ignoredParams, $this->preferOriginals);
             $staged = !empty($state['staged']);
@@ -1039,6 +1042,7 @@ final class ExternalSiteImporter
             return ['done' => true, 'job' => $id, 'result' => $result, 'queued' => 0, 'saved' => count($saved)];
         } finally {
             $this->progressCallback = $previousProgressCallback;
+            $this->jobKeepsScripts = null;
             $this->pageRoot = null;
         }
     }
@@ -1732,6 +1736,9 @@ final class ExternalSiteImporter
             ['video', 'poster'],
             ['object', 'data'],
         ] as [$tag, $attribute]) {
+            if ($tag === 'script' && $this->jobKeepsScripts === false) {
+                continue; // IMP-2: the sanitizer removes these tags, so don't download them
+            }
             foreach ($dom->getElementsByTagName($tag) as $element) {
                 if ($element instanceof DOMElement) {
                     $this->rewriteUrlAttribute($element, $attribute, 'asset', $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $pageLinks, $nonEssentialSkipped);
@@ -1759,6 +1766,10 @@ final class ExternalSiteImporter
                 // WordPress server; on the static copy they just point back at it.
                 $wordPressOnlyLinks[] = $element;
                 continue;
+            }
+            if ($this->jobKeepsScripts === false
+                && (str_contains($rel, 'modulepreload') || (str_contains($rel, 'preload') && strtolower($element->getAttribute('as')) === 'script'))) {
+                continue; // IMP-2
             }
             if (preg_match('/\b(canonical|alternate|archives|index)\b/', $rel) === 1) {
                 $mode = 'page';
@@ -1809,7 +1820,9 @@ final class ExternalSiteImporter
         }
 
         $this->rewriteGenericElementUrlAttributes($dom, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped, $pageLinks);
-        $this->rewriteInlineScriptUrlReferences($dom, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped, $pageLinks);
+        if ($this->jobKeepsScripts !== false) {
+            $this->rewriteInlineScriptUrlReferences($dom, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped, $pageLinks);
+        }
         $this->removeBaseElements($dom);
         $outputHtml = $this->stripDomEncodingHack($dom->saveHTML() ?: $html);
         $links = array_keys($pageLinks);

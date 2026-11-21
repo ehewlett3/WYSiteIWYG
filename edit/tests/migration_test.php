@@ -19,7 +19,7 @@ require_once __DIR__ . '/fixtures/fake_wordpress.php';
  *
  * $options: 'wp' (fake_wordpress options), 'max_pages' (default 500), 'crawl_runs' (default 1),
  * 'stop_after' ('crawl'|'analyze'|'theme'|'convert', default 'convert'),
- * 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
+ * 'keep_scripts' (default false), 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
  *
  * @return array<string, mixed> site (make_site()) plus wp, importer, crawl, map, analysis, themeId, result, peak_mb
  */
@@ -37,7 +37,7 @@ function migrate_fake_site(array $options = []): array
 
     // The importer caps one run at 500 pages; further runs pick up the rest.
     for ($run = 0; $run < (int) ($options['crawl_runs'] ?? 1); $run++) {
-        $jobId = $importer->startImportJob($wp['url'], (int) ($options['max_pages'] ?? 500), false, false);
+        $jobId = $importer->startImportJob($wp['url'], (int) ($options['max_pages'] ?? 500), false, (bool) ($options['keep_scripts'] ?? false));
         do {
             $step = $importer->runImportJob($jobId, 0);
         } while (!$step['done']);
@@ -141,4 +141,24 @@ test('FIX-4: ?p=N shortlinks leave no stub files and no unmanaged pages', functi
     assert_same([], glob($run['root'] . '/index-p-*.html') ?: [], 'no index-p-* stubs');
     assert_same([], $run['repository']->listImportCandidates(), 'no unmanaged page remains');
     assert_true(count($run['importer']->queryRedirects()) >= 8, 'the redirect map covers the ?p=N aliases');
+});
+
+/** @return string[] saved .js files under the scratch site's assets */
+function saved_js_files(string $root): array
+{
+    $found = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . '/assets', FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (strtolower($file->getExtension()) === 'js') {
+            $found[] = $file->getPathname();
+        }
+    }
+    return $found;
+}
+
+test('IMP-2: scripts that will be stripped are not downloaded; kept scripts are', function (): void {
+    $off = migrate_fake_site(['wp' => ['posts' => 3, 'pages' => 1, 'shortlinks' => false], 'stop_after' => 'crawl']);
+    assert_same([], saved_js_files($off['root']), 'no .js saved with scripts off');
+    assert_same([], array_values(array_filter($off['wp']['log']->getArrayCopy(), static fn(string $u): bool => str_contains($u, '.js'))), 'no .js requested');
+    $on = migrate_fake_site(['wp' => ['posts' => 3, 'pages' => 1, 'shortlinks' => false], 'stop_after' => 'crawl', 'keep_scripts' => true]);
+    assert_true(count(saved_js_files($on['root'])) >= 4, 'scripts saved with scripts on');
 });

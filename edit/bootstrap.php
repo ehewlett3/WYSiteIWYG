@@ -10,6 +10,7 @@ use WYSiteIWYG\ThemeManager;
 
 require_once __DIR__ . '/src/vendor/autoload.php';
 require_once __DIR__ . '/src/Support.php';
+require_once __DIR__ . '/src/PageVisibility.php';
 require_once __DIR__ . '/src/HtmlDocument.php';
 require_once __DIR__ . '/src/RegionSelector.php';
 require_once __DIR__ . '/src/SiteStructureAnalyzer.php';

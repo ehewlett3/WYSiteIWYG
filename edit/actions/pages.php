@@ -334,6 +334,16 @@ $routes['metadata'] = [
                 <span>Featured image <em>(optional; an assets/… path or https:// URL, used on blog cards and link previews)</em></span>
                 <input type="text" name="image" placeholder="assets/uploads/2026/09/photo.jpg" value="<?= h((string) ($meta['image'] ?? '')) ?>">
               </label>
+              <?php if (!$isTagIndex): ?>
+              <label>
+                <span>Visibility</span>
+                <select name="visibility" class="wysite-theme-select">
+                  <option value=""<?= \WYSiteIWYG\PageVisibility::normalize((string) ($meta['visibility'] ?? '')) === '' ? ' selected' : '' ?>>Public</option>
+                  <option value="unlisted"<?= \WYSiteIWYG\PageVisibility::normalize((string) ($meta['visibility'] ?? '')) === 'unlisted' ? ' selected' : '' ?>>Unlisted</option>
+                </select>
+              </label>
+              <p class="wysite-muted">Anyone with the link can open an unlisted page. It is not a password. Unlisted pages are left out of menus, the sitemap, feeds, the blog and tag pages, and ask search engines not to index them.</p>
+              <?php endif; ?>
               <label class="wysite-checkbox">
                 <input type="checkbox" name="exclude_template" value="1" <?= (($meta['exclude_template'] ?? '') === '1') ? 'checked' : '' ?>>
                 <span>Exclude this page from template rebuilds and theme apply operations</span>
@@ -533,6 +543,7 @@ $routes['save-metadata'] = [
                 'tag' => (string) ($existingMeta['tag'] ?? ''),
                 'generated' => (string) ($existingMeta['generated'] ?? ''),
                 'exclude_template' => !empty($_POST['exclude_template']) ? '1' : '',
+                'visibility' => \WYSiteIWYG\PageVisibility::normalize((string) ($_POST['visibility'] ?? '')),
                 'author' => mb_substr_safe($author, 120),
                 'image' => preg_match('#^https?://#i', $image) === 1 ? $image : ltrim($image, '/'),
             ]

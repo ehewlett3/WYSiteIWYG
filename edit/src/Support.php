@@ -54,6 +54,7 @@ final class Filesystem
      */
     public static function writeSitePage(string $path, string $contents): void
     {
+        $contents = PageVisibility::applyRobots($contents);
         if (self::$revisionsPaused === 0) {
             self::$revisions?->snapshot($path, $contents);
         }

@@ -19,7 +19,7 @@ require_once __DIR__ . '/fixtures/fake_wordpress.php';
  *
  * $options: 'wp' (fake_wordpress options), 'max_pages' (default 500), 'crawl_runs' (default 1),
  * 'stop_after' ('crawl'|'analyze'|'theme'|'convert', default 'convert'),
- * 'keep_scripts' (default false), 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
+ * 'keep_scripts' (default false), 'image_variants' ('largest'|'all'), 'prepare' (callable receiving the fake_wordpress() array), 'clean_markup' (bool).
  *
  * @return array<string, mixed> site (make_site()) plus wp, importer, crawl, map, analysis, themeId, result, peak_mb
  */
@@ -33,6 +33,7 @@ function migrate_fake_site(array $options = []): array
     }
     $importer = new ExternalSiteImporter($site['root'], $site['edit']);
     $importer->setTransport($wp['transport']);
+    $importer->setImageVariants((string) ($options['image_variants'] ?? 'largest'));
     $out = $site + ['wp' => $wp, 'importer' => $importer];
 
     // The importer caps one run at 500 pages; further runs pick up the rest.
@@ -161,4 +162,62 @@ test('IMP-2: scripts that will be stripped are not downloaded; kept scripts are'
     assert_same([], array_values(array_filter($off['wp']['log']->getArrayCopy(), static fn(string $u): bool => str_contains($u, '.js'))), 'no .js requested');
     $on = migrate_fake_site(['wp' => ['posts' => 3, 'pages' => 1, 'shortlinks' => false], 'stop_after' => 'crawl', 'keep_scripts' => true]);
     assert_true(count(saved_js_files($on['root'])) >= 4, 'scripts saved with scripts on');
+});
+
+/** @return string[] files under $dir (recursively) with one of $extensions */
+function files_with_extension(string $dir, array $extensions): array
+{
+    $found = [];
+    if (!is_dir($dir)) {
+        return $found;
+    }
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (in_array(strtolower($file->getExtension()), $extensions, true)) {
+            $found[] = $file->getPathname();
+        }
+    }
+    return $found;
+}
+
+test('IMP-1: one file per image, every img resolves locally, a re-run downloads nothing', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 40, 'pages' => 2, 'shortlinks' => false], 'stop_after' => 'crawl']);
+    $importer = $run['importer'];
+    assert_same(40, count(files_with_extension($run['root'] . '/assets', ['jpg'])), 'one JPEG per photo');
+    $checked = 0;
+    foreach ($importer->stagedPagePaths() as $path) {
+        $html = $importer->importedPageHtml($path);
+        assert_true(!str_contains($html, 'srcset='), 'no srcset left in ' . $path);
+        if (preg_match_all('/<img\b[^>]*\bsrc="([^"]+)"/i', $html, $m)) {
+            foreach ($m[1] as $src) {
+                assert_true(!preg_match('#^https?://#', $src), 'img resolves locally: ' . $src);
+                $checked++;
+            }
+        }
+    }
+    assert_true($checked >= 40, 'checked ' . $checked . ' images');
+
+    // Size variants are aliases of the kept file in the asset index.
+    $canon = new \WYSiteIWYG\UrlCanonicalizer(['example.com'], [], true);
+    assert_true($importer->assetIndex()->lookup($canon->asset('https://example.com/wp-content/uploads/2023/05/photo-1-300x200.jpg')) !== null, 'a size variant resolves through the asset index');
+
+    $before = count($run['wp']['log']);
+    $again = new ExternalSiteImporter($run['root'], $run['edit']);
+    $again->setTransport($run['wp']['transport']);
+    $job = $again->startImportJob($run['wp']['url'], 0, false, false);
+    do {
+        $step = $again->runImportJob($job, 0);
+    } while (!$step['done']);
+    $images = array_filter(array_slice($run['wp']['log']->getArrayCopy(), $before), static fn(string $u): bool => (bool) preg_match('/\.(jpe?g|png)(\?|$)/', $u));
+    assert_same([], array_values($images), 'the re-run downloads no image');
+});
+
+test('IMP-1: the "all" setting keeps every size', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 3, 'pages' => 1, 'shortlinks' => false], 'stop_after' => 'crawl', 'image_variants' => 'all']);
+    assert_same(15, count(files_with_extension($run['root'] . '/assets', ['jpg'])), 'five sizes per photo');
+});
+
+test('IMP-1: a missing original falls back to the widest listed size without reporting a failure', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 5, 'pages' => 1, 'shortlinks' => false, 'srcset' => 2], 'stop_after' => 'crawl']);
+    assert_same(5, count(files_with_extension($run['root'] . '/assets', ['jpg'])), 'one JPEG per photo');
+    assert_same([], $run['crawl']['assets_failed'], 'the probe for the original is not reported');
 });

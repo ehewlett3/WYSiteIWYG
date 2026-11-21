@@ -70,6 +70,9 @@ final class ExternalSiteImporter
     private bool $keepScripts = false;
     /** Set while a job runs: null outside a job (scripts are mirrored as before). */
     private ?bool $jobKeepsScripts = null;
+    /** IMP-1: 'largest' (one file per image) or 'all' (every srcset size). */
+    private string $imageVariants = 'largest';
+    private ?string $jobImageVariants = null;
 
     /** @var (callable(string $url, array $headers): array{status:int, headers:array<string,string>, body:string})|null */
     private $transport = null;
@@ -254,6 +257,17 @@ final class ExternalSiteImporter
     }
 
     /** The site-wide default, used when an import doesn't choose for itself. */
+    /** IMP-1: how many sizes of each image an import keeps ('largest' | 'all'). */
+    public function setImageVariants(string $mode): void
+    {
+        $this->imageVariants = $mode === 'all' ? 'all' : 'largest';
+    }
+
+    public function imageVariants(): string
+    {
+        return $this->jobImageVariants ?? $this->imageVariants;
+    }
+
     public function keepsScripts(): bool
     {
         return $this->keepScripts;
@@ -616,6 +630,7 @@ final class ExternalSiteImporter
             'overwrite' => $overwrite,
             // Fixed at start so every batch of a resumed job treats scripts alike.
             'keep_scripts' => $keepScripts ?? $this->keepScripts,
+            'image_variants' => $this->imageVariants,
             'staged' => $this->stageImports,
             'source_hosts' => $sourceHosts,
             'created_at' => gmdate('c'),
@@ -669,6 +684,7 @@ final class ExternalSiteImporter
             $overwrite = (bool) $state['overwrite'];
             $keepScripts = (bool) ($state['keep_scripts'] ?? $this->keepScripts);
             $this->jobKeepsScripts = $keepScripts;
+            $this->jobImageVariants = ($state['image_variants'] ?? $this->imageVariants) === 'all' ? 'all' : 'largest';
             $sourceHosts = (array) $state['source_hosts'];
             $canon = $this->canon = new UrlCanonicalizer($sourceHosts, $this->ignoredParams, $this->preferOriginals);
             $staged = !empty($state['staged']);
@@ -1043,6 +1059,7 @@ final class ExternalSiteImporter
         } finally {
             $this->progressCallback = $previousProgressCallback;
             $this->jobKeepsScripts = null;
+            $this->jobImageVariants = null;
             $this->pageRoot = null;
         }
     }
@@ -1724,6 +1741,18 @@ final class ExternalSiteImporter
             }
         }
 
+        // IMP-1: one file per image; elements handled here skip the per-URL pass.
+        $collapsed = new \SplObjectStorage();
+        if ($this->imageVariants() === 'largest') {
+            foreach (['img', 'source'] as $tag) {
+                foreach ($dom->getElementsByTagName($tag) as $element) {
+                    if ($element instanceof DOMElement && $this->collapseImageVariants($element, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)) {
+                        $collapsed->attach($element);
+                    }
+                }
+            }
+        }
+
         foreach ([
             ['script', 'src'],
             ['img', 'src'],
@@ -1740,7 +1769,7 @@ final class ExternalSiteImporter
                 continue; // IMP-2: the sanitizer removes these tags, so don't download them
             }
             foreach ($dom->getElementsByTagName($tag) as $element) {
-                if ($element instanceof DOMElement) {
+                if ($element instanceof DOMElement && !$collapsed->contains($element)) {
                     $this->rewriteUrlAttribute($element, $attribute, 'asset', $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $pageLinks, $nonEssentialSkipped);
                 }
             }
@@ -1789,7 +1818,7 @@ final class ExternalSiteImporter
 
         foreach (['img', 'source'] as $tag) {
             foreach ($dom->getElementsByTagName($tag) as $element) {
-                if ($element instanceof DOMElement && $element->hasAttribute('srcset')) {
+                if ($element instanceof DOMElement && $element->hasAttribute('srcset') && !$collapsed->contains($element)) {
                     $element->setAttribute(
                         'srcset',
                         $this->rewriteSrcset($element->getAttribute('srcset'), $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)
@@ -1935,6 +1964,187 @@ final class ExternalSiteImporter
         return $assetPath !== null ? '/' . $assetPath . $this->fragmentSuffix($absoluteUrl) : null;
     }
 
+    /** The un-suffixed original of a WordPress sized image URL (name-300x200.jpg, name-scaled.jpg), or null. */
+    private function wordPressOriginalUrl(string $url): ?string
+    {
+        $parts = parse_url($url);
+        $path = is_array($parts) ? (string) ($parts['path'] ?? '') : '';
+        if (!is_array($parts) || empty($parts['host']) || preg_match('~^(.*)-(?:\d{1,5}x\d{1,5}|scaled)(\.[A-Za-z0-9]{2,5})$~', $path, $m) !== 1) {
+            return null;
+        }
+
+        return ($parts['scheme'] ?? 'https') . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . $m[1] . $m[2] . (isset($parts['query']) ? '?' . $parts['query'] : '');
+    }
+
+    private function imageCandidateWidth(string $url, string $descriptor): int
+    {
+        if (preg_match('/^(\d+)w$/i', $descriptor, $m) === 1) {
+            return (int) $m[1];
+        }
+        if (preg_match('/^(\d+(?:\.\d+)?)x$/i', $descriptor, $m) === 1) {
+            return (int) round((float) $m[1] * 1000);
+        }
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        if (preg_match('~-(\d{1,5})x\d{1,5}\.[A-Za-z0-9]{2,5}$~', $path, $m) === 1) {
+            return (int) $m[1];
+        }
+
+        return preg_match('~-scaled\.[A-Za-z0-9]{2,5}$~', $path) === 1 ? 2560 : 0;
+    }
+
+    /**
+     * IMP-1: keep one file for a group of URLs that are sizes of the same image
+     * (an element's src and srcset). Prefers the un-suffixed original, else the
+     * widest candidate; every sibling URL becomes an alias of the kept file in
+     * the AssetIndex, so later references resolve without a download.
+     *
+     * @param array<int, array{raw:string, descriptor:string, src:bool}> $items
+     * @return string|null local path of the kept file; null when the ordinary per-URL path should handle it
+     */
+    private function resolveImageGroup(array $items, string $baseUrl, array $sourceHosts, array &$assetMap, array &$assetsSaved, array &$assetsFailed): ?string
+    {
+        $canon = $this->canon();
+        $index = $this->assetIndex();
+        $cands = [];
+        foreach ($items as $item) {
+            if ($item['raw'] === '' || str_starts_with(strtolower($item['raw']), 'data:')) {
+                return null;
+            }
+            $abs = $this->absolutizeUrl($item['raw'], $baseUrl, false);
+            if ($abs === null || !in_array(strtolower((string) parse_url($abs, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+                return null;
+            }
+            $abs = $this->withoutFragment($abs);
+            $cands[$abs] = ['abs' => $abs, 'width' => $this->imageCandidateWidth($abs, $item['descriptor']), 'src' => $item['src'], 'probe' => false];
+        }
+        if ($cands === []) {
+            return null;
+        }
+
+        $original = null;
+        foreach ($cands as $c) {
+            $derived = $this->wordPressOriginalUrl($c['abs']);
+            if ($derived === null) {
+                continue;
+            }
+            if (isset($cands[$derived])) {
+                $original = $derived;
+                break;
+            }
+            $original ??= $derived;
+        }
+        if (count($cands) < 2 && $original === null) {
+            return null; // a lone, unsized image: the ordinary path handles it
+        }
+        if ($original !== null && !isset($cands[$original])) {
+            $cands[$original] = ['abs' => $original, 'width' => PHP_INT_MAX, 'src' => false, 'probe' => true];
+        }
+
+        $order = array_values($cands);
+        usort($order, static function (array $a, array $b) use ($original): int {
+            return [(int) ($b['abs'] === $original), $b['width'], (int) $b['src']] <=> [(int) ($a['abs'] === $original), $a['width'], (int) $a['src']];
+        });
+
+        $winner = null;
+        $path = null;
+        if (!$this->refreshAssets) {
+            foreach ($order as $c) {
+                if (($entry = $index->lookup($canon->asset($c['abs']))) !== null) {
+                    $winner = $c['abs'];
+                    $path = (string) $entry['path'];
+                    break;
+                }
+            }
+        }
+        if ($winner === null) {
+            foreach ($order as $c) {
+                $before = $assetsFailed;
+                $got = $this->mirrorAsset($c['abs'], $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+                if ($got !== null) {
+                    $winner = $c['abs'];
+                    $path = $got;
+                    break;
+                }
+                if ($c['probe']) {
+                    $assetsFailed = $before; // the original may simply not exist: not an error
+                }
+            }
+        }
+        if ($winner === null || $path === null) {
+            return null;
+        }
+
+        $winnerKey = $canon->asset($winner);
+        foreach ($cands as $c) {
+            if ($c['probe'] && $c['abs'] !== $winner) {
+                continue;
+            }
+            $key = $canon->asset($c['abs']);
+            if ($key !== $winnerKey) {
+                $index->link($key, $winnerKey);
+                $index->addAlias($winnerKey, $c['abs']);
+            }
+            $assetMap[$key] = $path;
+            if ($this->linksOnly) {
+                $this->pageAssets[$c['abs']] = $path;
+            }
+        }
+
+        return $path;
+    }
+
+    /** @return array<int, array{raw:string, descriptor:string, src:bool}> */
+    private function parseSrcsetItems(string $srcset): array
+    {
+        $items = [];
+        foreach (array_map('trim', explode(',', $srcset)) as $item) {
+            if ($item === '') {
+                continue;
+            }
+            $parts = preg_split('/\s+/', $item, 2) ?: [];
+            $items[] = ['raw' => (string) ($parts[0] ?? ''), 'descriptor' => trim((string) ($parts[1] ?? '')), 'src' => false];
+        }
+
+        return $items;
+    }
+
+    /** Replace an img/source's src+srcset with the one kept file. True when the element was handled. */
+    private function collapseImageVariants(DOMElement $element, string $baseUrl, array $sourceHosts, array &$assetMap, array &$assetsSaved, array &$assetsFailed): bool
+    {
+        $isImg = strtolower($element->tagName) === 'img';
+        $items = $element->hasAttribute('srcset') ? $this->parseSrcsetItems($element->getAttribute('srcset')) : [];
+        if ($isImg && trim($element->getAttribute('src')) !== '') {
+            array_unshift($items, ['raw' => trim($element->getAttribute('src')), 'descriptor' => '', 'src' => true]);
+        }
+        if ($items === []) {
+            return false;
+        }
+        $path = $this->resolveImageGroup($items, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+        if ($path === null) {
+            return false;
+        }
+
+        $local = '/' . $path;
+        if ($isImg) {
+            $element->setAttribute('src', $local);
+            $element->removeAttribute('srcset');
+        } else {
+            $element->setAttribute('srcset', $local);
+        }
+        $element->removeAttribute('sizes');
+
+        return true;
+    }
+
+    /** A data-srcset style attribute reduced to its one kept file, or null to use the ordinary rewrite. */
+    private function largestOfSrcset(string $value, string $baseUrl, array $sourceHosts, array &$assetMap, array &$assetsSaved, array &$assetsFailed): ?string
+    {
+        $path = $this->resolveImageGroup($this->parseSrcsetItems($value), $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+
+        return $path !== null ? '/' . $path : null;
+    }
+
     private function rewriteSrcset(
         string $srcset,
         string $baseUrl,
@@ -2026,7 +2236,10 @@ final class ExternalSiteImporter
                     continue;
                 }
 
-                if ($lowerName === 'srcset' || str_ends_with($lowerName, 'srcset')) {
+                if (($lowerName === 'srcset' || str_ends_with($lowerName, 'srcset')) && $this->imageVariants() === 'largest'
+                    && ($single = $this->largestOfSrcset($value, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)) !== null) {
+                    $next = $single;
+                } elseif ($lowerName === 'srcset' || str_ends_with($lowerName, 'srcset')) {
                     $next = $this->rewriteSrcset($value, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
                 } elseif ($this->attributeMayContainUrl($lowerName, $value)) {
                     $next = $this->rewriteEmbeddedUrlReferences(

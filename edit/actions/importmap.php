@@ -95,61 +95,14 @@ $routes['import-map-apply'] = [
     'auth' => 'admin',
     'rejectMessage' => 'The request was rejected.',
     'handler' => static function (array $ctx): void {
-        [
-            'app' => $app,
-            'repository' => $repository,
-            'generator' => $generator,
-            'externalImporter' => $externalImporter,
-            'themes' => $themes,
-            'appUrl' => $appUrl,
-            'rootPath' => $rootPath,
-            'backups' => $backups,
-        ] = $ctx;
+        ['app' => $app, 'appUrl' => $appUrl] = $ctx;
 
-        @set_time_limit(900);
-        $importMap = new \WYSiteIWYG\ImportMap($rootPath, $app['editPath'], $repository, $generator, $externalImporter);
-        $backups->create('import-map');
-        $messages = [];
-        if (!empty($_POST['create_theme'])) {
-            $name = trim((string) ($_POST['theme_name'] ?? '')) ?: 'Imported site';
-            $newTheme = $app['themeImporter']->importFromPages($name, $importMap->themeSources(), [
-                'rights_confirmed' => !empty($_POST['rights_confirmed']),
-                'source_url' => implode(', ', $externalImporter->importedSourceHosts()),
-            ]);
-            $themes->setBuilderTheme($newTheme);
-            $messages[] = 'Created the theme "' . $themes->getTheme($newTheme)['name'] . '".';
-            if (!empty($_POST['apply_theme'])) {
-                $generator->applyTheme($newTheme);
-                $messages[] = 'Applied it to the site.';
-            }
-        }
-        if (!empty($_POST['use_menu']) && ($menu = $importMap->menuHtml()) !== null) {
-            $generator->syncMenu($generator->normalizeMenuHtml($menu));
-            $messages[] = 'Set the imported menu as the site menu.';
-        }
-        if (!empty($_POST['convert_pages'])) {
-            $converted = $importMap->convertPages(!empty($_POST['clean_markup']));
-            $messages[] = 'Converted ' . $converted['converted'] . ' page(s)'
-                . ($converted['skipped'] !== [] ? ', skipped ' . count($converted['skipped']) : '')
-                . ($converted['failed'] !== [] ? ', ' . count($converted['failed']) . ' failed' : '') . '.';
-            $reasons = array_count_values(array_values($converted['skipped_reasons'] ?? []));
-            foreach (array_slice($reasons, 0, 5, true) as $reason => $count) {
-                $messages[] = '- Skipped ' . $count . ': ' . $reason;
-            }
-            foreach (array_slice($converted['failed'], 0, 5) as $failure) {
-                $messages[] = '- Failed: ' . $failure;
-            }
-            $attention = $converted['needs_attention'] ?? [];
-            if ($attention !== []) {
-                $messages[] = '- Needs attention (no layout matched, content picked automatically): '
-                    . implode(', ', array_slice($attention, 0, 5)) . (count($attention) > 5 ? ' and ' . (count($attention) - 5) . ' more' : '');
-            }
-            foreach (array_slice($converted['tag_conflicts'] ?? [], 0, 3) as $conflict) {
-                $messages[] = '- Tag page not built: ' . $conflict;
-            }
-        }
-        Flash::push('success', implode("\n", $messages) ?: 'Nothing was selected.');
-        redirect_to_view($appUrl, !empty($_POST['convert_pages']) ? 'dashboard' : 'themes');
+        // THM-3: the chain (theme, apply, menu, conversion, tag pages) is the
+        // convert job, run to the end here; dashboard.js runs it in slices.
+        $jobs = \WYSiteIWYG\Jobs::forApp($app);
+        $done = $jobs->runToEnd($id = $jobs->start('convert', $_POST));
+        Flash::push($done['status'] === 'done' ? 'success' : 'error', implode("\n", $done['messages']));
+        redirect_to_view($appUrl, $jobs->redirectView($id));
     },
 ];
 

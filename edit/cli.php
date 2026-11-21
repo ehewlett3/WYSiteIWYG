@@ -13,6 +13,8 @@ declare(strict_types=1);
  *   php edit/cli.php plugins list            installed plugins and their status
  *   php edit/cli.php plugins enable <id>     enable a plugin (disable <id> to turn it off)
  *   php edit/cli.php cron                    run due plugin schedules and scheduled drafts
+ *   php edit/cli.php job list                bulk jobs (apply, convert, …) and their state
+ *   php edit/cli.php job run <id>            run or resume a job to the end
  */
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -126,8 +128,37 @@ try {
             $out('Published ' . count($published) . ' scheduled draft(s); ran ' . count($ran) . ' plugin task(s).' . ($ran !== [] ? ' ' . implode(', ', $ran) : ''));
             break;
 
+        // THM-3: resumable bulk jobs.
+        case 'job':
+            $jobs = WYSiteIWYG\Jobs::forApp($app);
+            $sub = (string) ($positional[0] ?? '');
+            if ($sub === 'list') {
+                foreach ($jobs->all() as $job) {
+                    $out(sprintf('%s  %-11s %3d%%  %s — %s%s', $job['id'], $job['status'], $job['percent'], $job['label'], $job['step_label'], $job['error'] !== '' ? ' (' . $job['error'] . ')' : ''));
+                }
+                break;
+            }
+            if ($sub !== 'run' || ($id = (string) ($positional[1] ?? '')) === '') {
+                throw new RuntimeException('Usage: php edit/cli.php job list | job run <id>');
+            }
+            do {
+                $progress = $jobs->run($id);
+                if (!empty($progress['busy'])) {
+                    throw new RuntimeException('That job is running in another request.');
+                }
+                $out(sprintf('%3d%%  %s%s', $progress['percent'], $progress['step_label'], $progress['total'] > 0 ? ' (' . $progress['done'] . '/' . $progress['total'] . ')' : ''));
+            } while (!in_array($progress['status'], WYSiteIWYG\Jobs::FINISHED, true));
+            foreach ($progress['messages'] as $line) {
+                $out($line);
+            }
+            $out('Job ' . $progress['status'] . '.');
+            if ($progress['status'] !== 'done') {
+                exit(1);
+            }
+            break;
+
         default:
-            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 1400)));
+            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 1800)));
             exit($command === '' || $command === 'help' ? 0 : 1);
     }
 } catch (Throwable $error) {

@@ -177,19 +177,12 @@ $routes['rescan-apply'] = [
     'auth' => 'admin',
     'rejectMessage' => 'The re-scan request was rejected.',
     'handler' => static function (array $ctx): void {
-        [
-            'app' => $app,
-            'generator' => $generator,
-            'externalImporter' => $externalImporter,
-            'appUrl' => $appUrl,
-            'backups' => $backups,
-        ] = $ctx;
+        ['app' => $app, 'appUrl' => $appUrl] = $ctx;
 
-        $backups->create('rescan');
-        $result = $app['rescan']->run($externalImporter->importedFiles(), true);
-        // Rebuilding also gives every page the public Content-Security-Policy.
-        $generator->rebuildAllPages();
-        Flash::push('success', 'Security re-scan cleaned ' . \WYSiteIWYG\SecurityRescan::count($result) . ' item(s). Earlier versions are in each page\'s history and in Manager → Backups.');
+        // THM-3: the security-rescan job (clean, then rebuild every page).
+        $jobs = \WYSiteIWYG\Jobs::forApp($app);
+        $done = $jobs->runToEnd($jobs->start('security-rescan'));
+        Flash::push($done['status'] === 'done' ? 'success' : 'error', implode("\n", $done['messages']));
         redirect($appUrl . '/index.php?action=rescan');
     },
 ];
@@ -240,9 +233,10 @@ $routes['rescan'] = [
                   </tbody>
                 </table>
               </div>
-              <form method="post" action="<?= h($appUrl) ?>/index.php?action=rescan-apply" data-wysite-confirm="Remove the unsafe markup listed here? A backup is taken first, and every page keeps its previous version in its history.">
+              <form method="post" action="<?= h($appUrl) ?>/index.php?action=rescan-apply" data-wysite-job="security-rescan" data-wysite-confirm="Remove the unsafe markup listed here? A backup is taken first, and every page keeps its previous version in its history.">
                 <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
                 <button class="wysite-button" type="submit">Clean <?= (int) $total ?> item(s)</button>
+                <?php include dirname(__DIR__) . '/views/partials/job-progress.php'; ?>
               </form>
             <?php endif; ?>
             <?php if ($result['skipped'] !== []): ?>
@@ -518,9 +512,10 @@ $routes['search-replace'] = [
             }
             $searchReplace = new \WYSiteIWYG\SearchReplace($repository, $generator);
             if (!empty($_POST['apply'])) {
-                $backups->create('search-replace');
-                $done = $searchReplace->run($query, true);
-                Flash::push('success', 'Replaced ' . array_sum(array_column($done, 'count')) . ' occurrence(s) in ' . count($done) . ' block(s). Earlier versions are in each page\'s history.');
+                // THM-3: the search-replace job (backup, then page by page).
+                $jobs = \WYSiteIWYG\Jobs::forApp($ctx['app']);
+                $done = $jobs->runToEnd($jobs->start('search-replace', $query));
+                Flash::push($done['status'] === 'done' ? 'success' : 'error', implode("\n", $done['messages']));
                 redirect($appUrl . '/index.php?action=search-replace');
             }
             $results = $searchReplace->run($query, false);
@@ -554,9 +549,10 @@ $routes['search-replace'] = [
               <div class="wysite-hero-actions">
                 <button class="wysite-button wysite-button--ghost" type="submit">Preview</button>
                 <?php if ($results !== null && $results !== []): ?>
-                  <button class="wysite-button" type="submit" name="apply" value="1">Replace <?= (int) array_sum(array_column($results, 'count')) ?> occurrence(s)</button>
+                  <button class="wysite-button" type="submit" name="apply" value="1" data-wysite-job="search-replace">Replace <?= (int) array_sum(array_column($results, 'count')) ?> occurrence(s)</button>
                 <?php endif; ?>
               </div>
+              <?php include dirname(__DIR__) . '/views/partials/job-progress.php'; ?>
             </form>
             <?php if ($results !== null): ?>
               <?php if ($results === []): ?>

@@ -151,7 +151,7 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
           <h3>Use what was found</h3>
         </div>
       </div>
-      <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-apply" class="wysite-form" data-wysite-confirm="Run the selected steps? A backup is taken first.">
+      <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-apply" class="wysite-form" data-wysite-job="convert" data-wysite-confirm="Run the selected steps? A backup is taken first.">
         <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
         <label class="wysite-checkbox"><input type="checkbox" name="create_theme" value="1" checked data-wysite-derived-toggle><span>Create a theme from this site's layouts (stylesheets, fonts and images are copied into the theme)</span></label>
         <label><span>Theme name</span><input type="text" name="theme_name" placeholder="My imported site"></label>
@@ -162,6 +162,7 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
         <label class="wysite-checkbox"><input type="checkbox" name="clean_markup" value="1" data-wysite-clean-markup><span>Clean up page-builder markup in the content (helps when you apply a different theme)</span></label>
         <p class="wysite-muted" data-wysite-clean-note>The theme made from this site keeps the old class names working, so this is off. It turns on by itself if you do not create the theme from this site.</p>
         <button class="wysite-button" type="submit">Run</button>
+        <?php include __DIR__ . '/partials/job-progress.php'; ?>
       </form>
     </section>
   <?php endif; ?>

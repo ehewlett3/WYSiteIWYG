@@ -46,6 +46,8 @@ require_once __DIR__ . '/src/SecurityRescan.php';
 require_once __DIR__ . '/src/ImportDedupe.php';
 // PLG-1: plugin system classes; defines WYSITE_APP, which every plugin PHP file checks.
 require_once __DIR__ . '/src/Plugins/autoload.php';
+require_once __DIR__ . '/src/Jobs.php';
+require_once __DIR__ . '/src/CoreJobs.php';
 
 WYSiteIWYG\apply_security_headers();
 

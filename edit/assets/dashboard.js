@@ -666,3 +666,131 @@
   url.addEventListener("change", detect);
   url.addEventListener("blur", detect);
 })();
+
+// --- Bulk jobs (THM-3): apply theme, Import map, rebuild, search & replace and
+// security re-scan start a job, then run it slice by slice (job-run) in the
+// import progress panel; Resume buttons in the Manager pick an unfinished one up ---
+(() => {
+  if (!window.fetch || !window.FormData) return;
+  const finished = ["done", "failed", "cancelled"];
+  const endpoint = (form, action) => form.action.split("?")[0] + "?action=" + action;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function post(url, data) {
+    const response = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      body: data,
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || json.ok === false) {
+      throw new Error(json.message || "The request failed (HTTP " + response.status + ").");
+    }
+    return json;
+  }
+
+  function panelFor(form) {
+    const panel = form.querySelector("[data-wysite-job-progress]") || document.querySelector("[data-wysite-job-progress]");
+    if (!panel) return null;
+    const bar = panel.querySelector("[data-wysite-import-progress-bar]");
+    const status = panel.querySelector("[data-wysite-import-progress-status]");
+    const log = panel.querySelector("[data-wysite-import-progress-log]");
+    const done = panel.querySelector("[data-wysite-job-done]");
+    let shown = 0;
+    return {
+      start() {
+        panel.hidden = false;
+        log.textContent = "";
+        if (done) done.hidden = true;
+        bar.style.width = "0%";
+      },
+      status(message) {
+        status.textContent = message;
+      },
+      append(message) {
+        log.textContent += (log.textContent === "" ? "" : "\n") + message;
+        log.scrollTop = log.scrollHeight;
+      },
+      update(job) {
+        bar.style.width = Math.max(0, Math.min(100, Number(job.percent) || 0)) + "%";
+        const count = job.total > 0 ? " (" + job.done + " of " + job.total + ")" : "";
+        this.status(job.label + ": " + (job.step_label || job.status) + count + " — " + job.percent + "%");
+        const messages = job.messages || [];
+        messages.slice(shown).forEach((line) => this.append(line));
+        shown = messages.length;
+      },
+      finish(href) {
+        if (!done) return;
+        const link = done.querySelector("[data-wysite-job-continue]");
+        if (link && href) link.href = href;
+        done.hidden = false;
+      },
+    };
+  }
+
+  async function drive(form, startData, jobId) {
+    const panel = panelFor(form);
+    const token = form.querySelector('input[name="csrf_token"]')?.value || "";
+    const buttons = [...form.querySelectorAll('button[type="submit"]')];
+    buttons.forEach((button) => (button.disabled = true));
+    panel.start();
+    panel.status("Starting…");
+    let retries = 0;
+    try {
+      let result = startData ? await post(endpoint(form, "job-start"), startData) : null;
+      jobId = jobId || result.job.id;
+      while (true) {
+        if (result) {
+          panel.update(result.job);
+          if (finished.includes(result.job.status)) break;
+        }
+        const data = new FormData();
+        data.append("csrf_token", token);
+        data.append("job", jobId);
+        try {
+          result = await post(endpoint(form, "job-run"), data);
+          retries = 0;
+          if (result.job.busy) await sleep(2000);
+        } catch (error) {
+          // A proxy limit or a dropped connection: the server saved its place.
+          if (++retries > 4) throw error;
+          panel.append("Connection problem (" + error.message + "); retrying in " + retries * 3 + "s…");
+          await sleep(retries * 3000);
+          result = null;
+        }
+      }
+      panel.status(
+        result.job.status === "failed"
+          ? "Stopped: " + (result.job.error || "the job failed") + ". Resume it from the Manager."
+          : result.job.label + ": " + result.job.status + "."
+      );
+      panel.finish(result.redirect);
+    } catch (error) {
+      panel.status("Stopped: " + (error.message || "the request failed") + (jobId ? " Resume it from the Manager." : ""));
+    } finally {
+      buttons.forEach((button) => (button.disabled = false));
+    }
+  }
+
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return;
+    const submitter = event.submitter;
+    if (form.matches("[data-wysite-job-resume]")) {
+      if (!panelFor(form)) return;
+      event.preventDefault();
+      drive(form, null, form.querySelector('input[name="job"]')?.value || "");
+      return;
+    }
+    // A job button inside a form (search & replace "Replace"), or a job form
+    // submitted by a button that doesn't name another purpose.
+    const type = submitter?.dataset.wysiteJob || (form.dataset.wysiteJob && !submitter?.name ? form.dataset.wysiteJob : "");
+    if (!type || !panelFor(form)) return;
+    event.preventDefault();
+    const data = new FormData(form);
+    if (submitter?.name) data.append(submitter.name, submitter.value);
+    data.set("job_type", type);
+    drive(form, data, "");
+  });
+})();

@@ -42,52 +42,90 @@ final class SearchReplace
     /** @return array<int, array{path:string, block:string, count:int, samples:string[]}> */
     private function runQuery(array $query, bool $apply): array
     {
-        $pattern = $this->pattern($query);
-        $replace = (string) $query['replace'];
-        $doText = !empty($query['text']);
-        $doLinks = !empty($query['links']);
-        if (!$doText && !$doLinks) {
-            throw new RuntimeException('Choose text, links, or both.');
+        $this->assertQuery($query);
+        $results = [];
+        $menu = null;
+        foreach ($this->paths() as $path) {
+            $results = [...$results, ...$this->runOnPage($query, $path, $apply, $menu)];
+        }
+        if ($apply && $menu !== null) {
+            $this->applyMenu($menu);
         }
 
+        return $results;
+    }
+
+    /*
+     * THM-3: run() in resumable pieces for the search-replace job (CoreJobs):
+     * assertQuery(), paths(), runOnPage() for each, then applyMenu() with the
+     * menu it found.
+     */
+
+    /** Check the query (a valid pattern; text and/or links chosen) before any work. */
+    public function assertQuery(array $query): void
+    {
+        $this->pattern($query);
+        if (empty($query['text']) && empty($query['links'])) {
+            throw new RuntimeException('Choose text, links, or both.');
+        }
+    }
+
+    /** @return string[] every page and draft, in the order run() visits them */
+    public function paths(): array
+    {
         $paths = array_column($this->repository->listPages(), 'path');
         foreach ($this->repository->listDrafts() as $draft) {
             $paths[] = (string) $draft['path'];
         }
 
+        return array_values(array_unique(array_map('strval', $paths)));
+    }
+
+    /**
+     * Search (and with $apply, replace in) one page's editable blocks. The shared
+     * menu is not changed here: the first changed copy comes back in $menu, for
+     * applyMenu().
+     *
+     * @return array<int, array{path:string, block:string, count:int, samples:string[]}>
+     */
+    public function runOnPage(array $query, string $path, bool $apply, ?string &$menu): array
+    {
+        $pattern = $this->pattern($query);
+        $replace = (string) $query['replace'];
+        $doText = !empty($query['text']);
+        $doLinks = !empty($query['links']);
         $results = [];
-        $menu = null;
-        foreach (array_unique($paths) as $path) {
-            $page = $this->repository->getPage($path);
-            $adminOnly = $this->repository->adminOnlyBlocks($page['meta']);
-            foreach ($page['blocks'] as $block) {
-                if (in_array($block['name'], $adminOnly, true)) {
-                    continue;
+        $page = $this->repository->getPage($path);
+        $adminOnly = $this->repository->adminOnlyBlocks($page['meta']);
+        foreach ($page['blocks'] as $block) {
+            if (in_array($block['name'], $adminOnly, true)) {
+                continue;
+            }
+            [$html, $count, $samples] = $this->replaceIn((string) $block['content'], $pattern, $replace, $doText, $doLinks);
+            if ($count === 0) {
+                continue;
+            }
+            if ($block['type'] === 'menu') {
+                // The menu is shared: report and change it once.
+                if ($menu === null) {
+                    $menu = $html;
+                    $results[] = ['path' => 'Site menu', 'block' => $block['name'], 'count' => $count, 'samples' => $samples];
                 }
-                [$html, $count, $samples] = $this->replaceIn((string) $block['content'], $pattern, $replace, $doText, $doLinks);
-                if ($count === 0) {
-                    continue;
-                }
-                if ($block['type'] === 'menu') {
-                    // The menu is shared: report and change it once.
-                    if ($menu === null) {
-                        $menu = $html;
-                        $results[] = ['path' => 'Site menu', 'block' => $block['name'], 'count' => $count, 'samples' => $samples];
-                    }
-                    continue;
-                }
-                $results[] = ['path' => $path, 'block' => (string) $block['name'], 'count' => $count, 'samples' => $samples];
-                if ($apply) {
-                    $this->repository->updateBlock($path, (string) $block['name'], Sanitizer::html($html));
-                }
+                continue;
+            }
+            $results[] = ['path' => $path, 'block' => (string) $block['name'], 'count' => $count, 'samples' => $samples];
+            if ($apply) {
+                $this->repository->updateBlock($path, (string) $block['name'], Sanitizer::html($html));
             }
         }
 
-        if ($apply && $menu !== null) {
-            $this->generator->syncMenu(Sanitizer::html($menu));
-        }
-
         return $results;
+    }
+
+    /** Write the changed shared menu to every page and template. */
+    public function applyMenu(string $menu): void
+    {
+        $this->generator->syncMenu(Sanitizer::html($menu));
     }
 
     private function pattern(array $query): string

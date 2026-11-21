@@ -60,17 +60,13 @@ $routes['apply-theme'] = [
     'auth' => 'admin',
     'rejectMessage' => 'The theme change request was rejected.',
     'handler' => static function (array $ctx): void {
-        [
-            'generator' => $generator,
-            'themes' => $themes,
-            'appUrl' => $appUrl,
-            'backups' => $backups,
-        ] = $ctx;
+        ['appUrl' => $appUrl] = $ctx;
 
-        $themeId = trim((string) ($_POST['theme'] ?? ''));
-        $backups->create('apply-theme');
-        $generator->applyTheme($themeId);
-        Flash::push('success', 'Applied the ' . $themes->getTheme($themeId)['name'] . ' theme across the site. A backup of the previous look is in Manager → Backups.');
+        // THM-3: one job, run to the end here (dashboard.js runs it in slices
+        // through job-run instead); if this request dies it can be resumed.
+        $jobs = \WYSiteIWYG\Jobs::forApp($ctx['app']);
+        $done = $jobs->runToEnd($jobs->start('apply-theme', $_POST));
+        Flash::push($done['status'] === 'done' ? 'success' : 'error', implode("\n", $done['messages']));
         redirect_to_view($appUrl, 'themes');
     },
 ];

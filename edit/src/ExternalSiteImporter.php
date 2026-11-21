@@ -106,20 +106,41 @@ final class ExternalSiteImporter
      */
     public function stagedPages(): array
     {
+        $pages = [];
+        foreach ($this->stagedPagePaths() as $relative) {
+            $pages[$relative] = $this->importedPageHtml($relative);
+        }
+
+        return $pages;
+    }
+
+    /**
+     * Root-relative paths of staged pages, sorted, without reading any file.
+     * Use this (and importedPageHtml() one page at a time) instead of
+     * stagedPages() whenever a list or count is enough.
+     *
+     * @return string[]
+     */
+    public function stagedPagePaths(): array
+    {
         $base = $this->stagingPath();
         if (!is_dir($base)) {
             return [];
         }
-        $pages = [];
+        $paths = [];
         foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($base, \FilesystemIterator::SKIP_DOTS)) as $file) {
             if ($file->isFile() && preg_match('/\.html?$/i', $file->getFilename()) === 1) {
-                $relative = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($base)), '/');
-                $pages[$relative] = (string) file_get_contents($file->getPathname());
+                $paths[] = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($base)), '/');
             }
         }
-        ksort($pages);
+        sort($paths, SORT_STRING);
 
-        return $pages;
+        return $paths;
+    }
+
+    public function stagedPageCount(): int
+    {
+        return count($this->stagedPagePaths());
     }
 
     /** HTML of a crawled page, staged or published. */

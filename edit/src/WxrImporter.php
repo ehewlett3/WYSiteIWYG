@@ -192,11 +192,17 @@ final class WxrImporter
     /** Local file for an item: its permalink path, or its slug for ?p= links. */
     private function localPath(array $item): string
     {
-        $path = trim(rawurldecode((string) parse_url($item['link'], PHP_URL_PATH)), '/');
-        $query = (string) parse_url($item['link'], PHP_URL_QUERY);
+        return self::pathForPermalink($item['link'], $item['slug'], $item['title']);
+    }
+
+    /** The site file for a WordPress permalink (shared with the REST importer); slug or title stand in for ?p= links. */
+    public static function pathForPermalink(string $link, string $slugName, string $title): string
+    {
+        $path = trim(rawurldecode((string) parse_url($link, PHP_URL_PATH)), '/');
+        $query = (string) parse_url($link, PHP_URL_QUERY);
 
         if ($path === '' || $query !== '') {
-            $slug = trim((string) preg_replace('/[^a-z0-9-]+/', '-', strtolower($item['slug'] ?: $item['title'])), '-');
+            $slug = trim((string) preg_replace('/[^a-z0-9-]+/', '-', strtolower($slugName ?: $title)), '-');
             if ($slug === '') {
                 throw new RuntimeException('The item has no usable permalink or slug.');
             }

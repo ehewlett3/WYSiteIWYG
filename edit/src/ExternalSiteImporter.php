@@ -618,7 +618,8 @@ final class ExternalSiteImporter
      * interrupted import can be resumed.
      *
      * $maxPages: 0 (or less) means no limit. $options: 'known_urls' (string with
-     * one URL per line, or a list; queued first), 'seed_sitemaps' (default true).
+     * one URL per line, or a list; queued first), 'seed_sitemaps' (default true),
+     * 'staged' (default: the site setting).
      */
     public function startImportJob(string $startUrl, int $maxPages = 50, bool $overwrite = false, ?bool $keepScripts = null, array $options = []): string
     {
@@ -642,7 +643,7 @@ final class ExternalSiteImporter
             // Fixed at start so every batch of a resumed job treats scripts alike.
             'keep_scripts' => $keepScripts ?? $this->keepScripts,
             'image_variants' => $this->imageVariants,
-            'staged' => $this->stageImports,
+            'staged' => (bool) ($options['staged'] ?? $this->stageImports),
             'source_hosts' => $sourceHosts,
             'created_at' => gmdate('c'),
             'updated_at' => gmdate('c'),
@@ -3067,6 +3068,7 @@ final class ExternalSiteImporter
                 'location' => (string) ($response['headers']['location'] ?? ''),
                 'body' => $response['body'],
                 'content_type' => (string) ($response['headers']['content-type'] ?? ''),
+                'headers' => $response['headers'],
             ];
         }
 
@@ -3120,7 +3122,22 @@ final class ExternalSiteImporter
             'location' => $this->responseHeaderValue($headers, 'location'),
             'body' => $body,
             'content_type' => $this->responseContentType($headers),
+            'headers' => $this->lowercaseHeaderMap($headers),
         ];
+    }
+
+    /** @param array<int|string, mixed> $lines raw response header lines @return array<string, string> */
+    private function lowercaseHeaderMap(array $lines): array
+    {
+        $map = [];
+        foreach ($lines as $line) {
+            if (is_string($line) && str_contains($line, ':')) {
+                [$name, $value] = explode(':', $line, 2);
+                $map[strtolower(trim($name))] = trim($value);
+            }
+        }
+
+        return $map;
     }
 
     private function isRedirectStatus(int $status): bool
@@ -4706,6 +4723,145 @@ final class ExternalSiteImporter
             ($this->progressCallback)($event);
         }
     }
+
+    // ---- IMP-5: what WordPressApiImporter needs from the importer ----------------------------
+
+    /** The URL as the importer would fetch it (adds https://, validates the scheme). */
+    public function normalizeSourceUrl(string $url): string
+    {
+        return $this->normalizeHttpUrl($url);
+    }
+
+    /** Fetch a page's HTML (SSRF-guarded, redirects followed by hand); throws on HTTP errors. */
+    public function fetchHtmlPage(string $url): string
+    {
+        return (string) $this->fetchHtml($url)['html'];
+    }
+
+    /**
+     * GET a JSON document. Redirects are followed by hand with the SSRF check on
+     * every hop; HTTP error statuses do not throw (the caller decides what a 401
+     * or 404 means). Headers are lower-cased (x-wp-totalpages, ...).
+     *
+     * @return array{status:int, headers:array<string,string>, data:mixed, url:string}
+     */
+    public function fetchJson(string $url): array
+    {
+        $current = $this->normalizeHttpUrl($url);
+        for ($hop = 0; $hop <= self::MAX_FETCH_REDIRECTS; $hop++) {
+            $this->assertPublicUrl($current);
+            $this->refreshExecutionBudget();
+            $response = $this->streamRequestOnce($current, self::HTML_FETCH_TIMEOUT_SECONDS, self::MAX_HTML_BYTES, "Accept: application/json\r\n");
+            if ($this->isRedirectStatus($response['status']) && (string) $response['location'] !== '') {
+                $next = $this->absolutizeUrl((string) $response['location'], $current, false);
+                if ($next === null) {
+                    throw new RuntimeException('Unable to follow redirect to ' . $response['location'] . '.');
+                }
+                $current = $this->normalizeHttpUrl($next);
+                continue;
+            }
+
+            $body = trim((string) preg_replace('/^\xEF\xBB\xBF/', '', (string) $response['body']));
+            $data = json_decode($body, true);
+            if ($data === null && ($start = strcspn($body, '[{')) > 0 && $start < strlen($body)) {
+                $data = json_decode(substr($body, $start), true); // PHP notices printed before the JSON
+            }
+
+            return ['status' => (int) $response['status'], 'headers' => (array) ($response['headers'] ?? []), 'data' => $data, 'url' => $current];
+        }
+
+        throw new RuntimeException('Too many redirects while fetching ' . $url . '.');
+    }
+
+    /**
+     * Run $fn with the importer set up for content outside a crawl job: scripts
+     * are never mirrored, the byte budget starts fresh, and the previous state is
+     * restored afterwards. The asset index is saved at the end.
+     *
+     * @param string[] $sourceHosts
+     */
+    private function inContentSession(array $sourceHosts, ?callable $progress, callable $fn): mixed
+    {
+        $previous = [$this->canon, $this->jobKeepsScripts, $this->jobImageVariants, $this->refreshAssets, $this->progressCallback, $this->linksOnly];
+        $this->canon = new UrlCanonicalizer($sourceHosts, $this->ignoredParams, $this->preferOriginals);
+        $this->jobKeepsScripts = false;
+        $this->jobImageVariants = null;
+        $this->refreshAssets = false;
+        $this->linksOnly = false;
+        $this->progressCallback = $progress;
+        $this->bytesUsed = 0;
+        $this->refreshExecutionBudget();
+        try {
+            return $fn();
+        } finally {
+            [$this->canon, $this->jobKeepsScripts, $this->jobImageVariants, $this->refreshAssets, $this->progressCallback, $this->linksOnly] = $previous;
+            $this->assetIndex()->save();
+        }
+    }
+
+    /**
+     * Mirror the media an HTML fragment references (one file per image, IMP-1) and
+     * point the fragment at the local copies. Links to pages of the source site
+     * become root-relative. A fragment with nothing to mirror is returned as is.
+     *
+     * @param string[] $sourceHosts
+     * @return array{html:string, assets_saved:string[], assets_failed:string[]}
+     */
+    public function localizeContent(string $html, string $pageUrl, array $sourceHosts, ?callable $progress = null): array
+    {
+        if (preg_match('/<(?:img|source|video|audio|a|picture|embed|object|iframe)\b|url\(/i', $html) !== 1) {
+            return ['html' => $html, 'assets_saved' => [], 'assets_failed' => []];
+        }
+
+        return $this->inContentSession($sourceHosts, $progress, function () use ($html, $pageUrl, $sourceHosts): array {
+            $assetMap = [];
+            $assetsSaved = [];
+            $assetsFailed = [];
+            $nonEssential = [];
+            $rewritten = $this->rewriteImportedHtmlReferences('<!doctype html><html><head><meta charset="utf-8"></head><body>' . $html . '</body></html>', $pageUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssential);
+            $out = $html;
+            if (preg_match('~<body[^>]*>(.*)</body>~is', $rewritten['html'], $match) === 1) {
+                $out = trim($match[1]);
+            }
+
+            return ['html' => $out, 'assets_saved' => array_keys($assetsSaved), 'assets_failed' => array_values($assetsFailed)];
+        });
+    }
+
+    /**
+     * Mirror one image (and, through IMP-1, its WordPress size siblings) and return
+     * its root-relative local URL, or null when it could not be downloaded.
+     *
+     * @param string[] $sourceHosts
+     */
+    public function mirrorImage(string $url, array $sourceHosts, ?callable $progress = null): ?string
+    {
+        return $this->inContentSession($sourceHosts, $progress, function () use ($url, $sourceHosts): ?string {
+            $url = $this->withoutFragment($this->normalizeHttpUrl($url));
+            $assetMap = [];
+            $assetsSaved = [];
+            $assetsFailed = [];
+            $path = $this->imageVariants === 'largest'
+                ? $this->resolveImageGroup([['raw' => $url, 'descriptor' => '', 'src' => true]], $url, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)
+                : null;
+            $path ??= $this->mirrorAsset($url, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+
+            return $path !== null ? '/' . ltrim($path, '/') : null;
+        });
+    }
+
+    /**
+     * The hosts that count as the same source as $url (www and bare).
+     *
+     * @return string[]
+     */
+    public function sourceHostsFor(string $url): array
+    {
+        $host = strtolower((string) parse_url($this->normalizeHttpUrl($url), PHP_URL_HOST));
+
+        return $this->equivalentHosts($host);
+    }
+
 
     private function refreshExecutionBudget(): void
     {

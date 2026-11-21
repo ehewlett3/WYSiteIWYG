@@ -18,6 +18,8 @@ use function WYSiteIWYG\json_response;
 use function WYSiteIWYG\redirect;
 use function WYSiteIWYG\request_data;
 
+require_once dirname(__DIR__) . '/src/WordPressApiImporter.php';
+
 $routes = [];
 
 $routes['external-site-import'] = [
@@ -56,6 +58,27 @@ $routes['external-site-import'] = [
                 // One short batch per request; the browser posts the job id back
                 // until the crawl is complete (WP-7).
                 $jobId = trim((string) ($_POST['job_id'] ?? ''));
+                // IMP-5: "WordPress (fast, via its API)"; falls back to the crawler when the API is unusable.
+                $wpApi = new \WYSiteIWYG\WordPressApiImporter($generator, $externalImporter, $ctx['editPath']);
+                if ($jobId === '' && ($_POST['import_method'] ?? '') === 'wordpress-api') {
+                    try {
+                        $backups->create('site-import');
+                        $jobId = $wpApi->start((string) ($_POST['url'] ?? ''), [
+                            'overwrite' => !empty($_POST['overwrite']),
+                            'post_types' => (array) ($_POST['post_types'] ?? []),
+                        ]);
+                    } catch (\WYSiteIWYG\WordPressApiUnavailable $unavailable) {
+                        $sendProgress(['type' => 'fallback', 'message' => $unavailable->getMessage() . ' Crawling the site instead.']);
+                    }
+                }
+                if (\WYSiteIWYG\WordPressApiImporter::isApiJob($jobId)) {
+                    $step = $wpApi->run($jobId, 25, $sendProgress);
+                    if ($step['done']) {
+                        $generator->writeMigrationRedirects($externalImporter->queryRedirects());
+                        $sendProgress(['type' => 'done', 'result' => $step['result']]);
+                    }
+                    return;
+                }
                 if ($jobId === '') {
                     $backups->create('site-import');
                     $jobId = $externalImporter->startImportJob(
@@ -118,6 +141,24 @@ $routes['external-site-import'] = [
 
         Flash::push($results['failed'] === [] && ($results['assets_failed'] ?? []) === [] ? 'success' : 'error', $message);
         redirect_to_view($appUrl, 'manager');
+    },
+];
+
+// IMP-5: does this address have a WordPress REST API? (the import form offers the fast path when it does)
+$routes['wp-detect'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'response' => 'json',
+    'csrfFrom' => 'post',
+    'csrfField' => 'csrf_token',
+    'handler' => static function (array $ctx): void {
+        $api = new \WYSiteIWYG\WordPressApiImporter($ctx['generator'], $ctx['externalImporter'], $ctx['editPath']);
+        try {
+            $found = $api->detect((string) ($_POST['url'] ?? ''));
+        } catch (Throwable) {
+            $found = ['wordpress' => false, 'api' => false, 'name' => '', 'types' => [], 'message' => ''];
+        }
+        json_response(['ok' => true, 'wordpress' => $found['wordpress'], 'api' => $found['api'], 'name' => $found['name'], 'types' => $found['types'], 'message' => $found['message']]);
     },
 ];
 

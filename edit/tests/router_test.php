@@ -23,7 +23,7 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'restore-revision', 'backup-download', 'restore-backup', 'save-settings', 'save-theme-variables', 'apply-theme',
     'delete-theme', 'set-dashboard-theme', 'save-ai-settings', 'ai-kinds', 'ai-list-models', 'ai-test', 'create-theme',
     'ai-generate-theme', 'set-builder-theme', 'template-from-page', 'clear-template', 'external-template-fetch',
-    'external-template-preview', 'external-template-save', 'external-site-import', 'discard-import-job', 'wxr-import',
+    'external-template-preview', 'external-template-save', 'external-site-import', 'discard-import-job', 'wxr-import', 'wp-detect',
     'external-assets-import', 'import', 'import-page', 'import-all', 'create-user', 'update-password', 'set-role',
     'delete-user', 'change-own-password', 'docs', 'deploy-demo', 'convert-folder-urls', 'apply-report-fix',
     'import-analyze', 'import-map-role', 'import-map-apply', 'import-map-identity', 'import-map-override', 'import-map-pick', 'import-region-preview', 'import-publish-staged',
@@ -44,7 +44,7 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'media-trash', 'purge-preview', 'purge-site', 'redirects-download', 'report', 'rescan', 'rescan-apply',
     'restore-backup', 'save-ai-settings', 'save-settings', 'save-theme-variables', 'search-replace',
     'section-styles-gc', 'set-block-access', 'set-builder-theme', 'set-dashboard-theme', 'set-role', 'site-export',
-    'template-from-page', 'theme-export', 'theme-import', 'update-password', 'wxr-import',
+    'template-from-page', 'theme-export', 'theme-import', 'update-password', 'wp-detect', 'wxr-import',
 ];
 
 // Admin-only views: editors were redirected to the dashboard instead of an error.

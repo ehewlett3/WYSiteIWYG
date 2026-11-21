@@ -1115,6 +1115,30 @@ function send_csp(string $profile): void
 }
 
 /**
+ * TEST-ONLY seam for the SSRF guard: lets the test suite and the manual speed
+ * script fetch from a throwaway server on 127.0.0.1. Nothing reads it from the
+ * web, settings or the environment. Constraints: it only works when the process
+ * is the CLI and the caller defined WYSITE_TEST_HARNESS (edit/tests/run.php and
+ * the manual scripts do); the only address ever allowed is the literal
+ * 127.0.0.1, and only on the exact ports passed in. Pass [] to clear.
+ *
+ * @param int[]|null $set ports to allow (null just reads the current list)
+ * @return int[]
+ */
+function ssrf_test_loopback_ports(?array $set = null): array
+{
+    static $ports = [];
+    if ($set !== null) {
+        if (PHP_SAPI !== 'cli' || !defined('WYSITE_TEST_HARNESS')) {
+            throw new RuntimeException('The loopback test seam is only available to the CLI test harness.');
+        }
+        $ports = array_values(array_filter(array_map('intval', $set), static fn(int $port): bool => $port > 0 && $port < 65536));
+    }
+
+    return $ports;
+}
+
+/**
  * SSRF guard shared by the site importer and the AI client: refuse a URL whose
  * host resolves to a private, reserved, loopback, or link-local address (this
  * includes cloud metadata endpoints such as 169.254.169.254). Returns the first
@@ -1129,6 +1153,9 @@ function assert_public_url(string $url): string
     }
 
     $literal = trim($host, '[]');
+    if ($literal === '127.0.0.1' && in_array((int) parse_url($url, PHP_URL_PORT), ssrf_test_loopback_ports(), true)) {
+        return $literal; // test-only seam, see ssrf_test_loopback_ports()
+    }
     if (filter_var($literal, FILTER_VALIDATE_IP)) {
         if (!is_public_ip($literal)) {
             throw new RuntimeException('Refusing to fetch a private or reserved address (' . $literal . ').');

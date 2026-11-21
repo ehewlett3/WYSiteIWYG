@@ -24,6 +24,7 @@ final class ExternalSiteImporter
     private const ASSET_PROGRESS_BYTES = 2_097_152;
     private const ASSET_PROGRESS_SECONDS = 2.0;
     private const MAX_FETCH_REDIRECTS = 5;
+    private const BATCH_CONNECTIONS = 6;
     /** Default total bytes one import may write (configurable via setByteBudget). */
     private const DEFAULT_IMPORT_BYTE_BUDGET = 2_147_483_648;
     /** Stop mirroring when the disk would drop below this much free space. */
@@ -66,6 +67,15 @@ final class ExternalSiteImporter
     // Every asset the page resolves locally is collected so references the
     // earlier import couldn't rewrite can be pointed at the local copies.
     private bool $linksOnly = false;
+    /** IMP-8: a dry rewrite pass that only gathers the asset URLs that need a download. */
+    private bool $collecting = false;
+    /** @var array<string, true> fetch URLs gathered by the collect pass */
+    private array $collected = [];
+    /** @var array<string, array{asset?:array<string,mixed>, error?:string}> downloads finished ahead of the rewrite */
+    private array $prefetched = [];
+    private bool $parallelDownloads = true;
+    /** @var array<string, array<string, mixed>> pages fetched ahead of the crawl, by URL */
+    private array $pageCache = [];
     /** @var array<string, string> source URL => local path */
     private array $pageAssets = [];
 
@@ -848,6 +858,33 @@ final class ExternalSiteImporter
                         continue;
                     }
 
+                    if ($this->parallelDownloads) {
+                        // IMP-8: fetch this page and the next few queued ones together,
+                        // along with the assets they need.
+                        try {
+                            $cacheKey = $this->normalizeHttpUrl($url);
+                        } catch (RuntimeException) {
+                            $cacheKey = $url;
+                        }
+                        if (!isset($this->pageCache[$cacheKey])) {
+                            $room = $maxPages > 0 ? max(0, $maxPages - $pagesVisited) : self::BATCH_CONNECTIONS;
+                            $batch = [$url];
+                            $batchKeys = [$urlKey => true];
+                            foreach ($queue as $next) {
+                                if (count($batch) >= min(self::BATCH_CONNECTIONS, max(1, $room))) {
+                                    break;
+                                }
+                                $nextKey = is_string($next) ? $canon->page($next) : '';
+                                if ($nextKey === '' || isset($seen[$nextKey]) || isset($batchKeys[$nextKey]) || $this->isNonEssentialWordPressUrl($next)) {
+                                    continue;
+                                }
+                                $batch[] = $next;
+                                $batchKeys[$nextKey] = true;
+                            }
+                            $this->prefetchPages($batch, $sourceHosts, $assetMap);
+                        }
+                    }
+
                     $fetched = $this->fetchImportableDocument($url);
                     $relativePath = $this->localDocumentPathForUrl((string) $fetched['url'], (string) $fetched['content_type']);
                     $aliasPath = '';
@@ -1099,6 +1136,7 @@ final class ExternalSiteImporter
 
             return ['done' => true, 'job' => $id, 'result' => $result, 'queued' => 0, 'saved' => count($saved)];
         } finally {
+            $this->discardPrefetchedPages();
             $this->progressCallback = $previousProgressCallback;
             $this->jobKeepsScripts = null;
             $this->jobImageVariants = null;
@@ -1911,12 +1949,21 @@ final class ExternalSiteImporter
         $this->refreshExecutionBudget();
 
         $url = $this->normalizeHttpUrl($url);
-        $response = $this->fetchUrlBody(
-            $url,
-            self::HTML_FETCH_TIMEOUT_SECONDS,
-            self::MAX_HTML_BYTES,
-            "Accept: text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/xml,application/json,text/plain;q=0.9,*/*;q=0.1\r\n"
-        );
+        if (isset($this->pageCache[$url])) {
+            $cached = $this->pageCache[$url];
+            unset($this->pageCache[$url]);
+            if (isset($cached['error'])) {
+                throw new RuntimeException((string) $cached['error']);
+            }
+            $response = $cached['response'];
+        } else {
+            $response = $this->fetchUrlBody(
+                $url,
+                self::HTML_FETCH_TIMEOUT_SECONDS,
+                self::MAX_HTML_BYTES,
+                "Accept: text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/xml,application/json,text/plain;q=0.9,*/*;q=0.1\r\n"
+            );
+        }
 
         $body = (string) $response['body'];
         if ($body === '') {
@@ -1954,7 +2001,72 @@ final class ExternalSiteImporter
         return $url;
     }
 
+    /**
+     * IMP-8: collect the page's asset URLs (a dry rewrite), download the unknown
+     * ones as one batch, then rewrite for real; the rewrite finds each download
+     * waiting instead of fetching it.
+     */
     private function rewriteImportedHtmlReferences(
+        string $html,
+        string $pageUrl,
+        array $sourceHosts,
+        array &$assetMap,
+        array &$assetsSaved,
+        array &$assetsFailed,
+        array &$nonEssentialSkipped
+    ): array {
+        $own = [];
+        if (!$this->collecting && $this->parallelDownloads) {
+            $this->collecting = true;
+            $this->collected = [];
+            try {
+                $map = $assetMap;
+                $saved = $assetsSaved;
+                $failed = $assetsFailed;
+                $skipped = $nonEssentialSkipped;
+                $this->rewriteHtmlReferencesPass($html, $pageUrl, $sourceHosts, $map, $saved, $failed, $skipped);
+            } catch (\Throwable) {
+                // the real pass reports whatever is wrong
+            } finally {
+                $this->collecting = false;
+            }
+            $urls = array_keys($this->collected);
+            $this->collected = [];
+            if (count($urls) >= 2) {
+                $own = $this->downloadAssetBatch($urls);
+                $this->prefetched = $own + $this->prefetched;
+            }
+        }
+        try {
+            return $this->rewriteHtmlReferencesPass($html, $pageUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped);
+        } finally {
+            foreach (array_keys($own) as $key) {
+                if (isset($this->prefetched[$key])) {
+                    if (isset($this->prefetched[$key]['asset']['path'])) {
+                        @unlink((string) $this->prefetched[$key]['asset']['path']);
+                    }
+                    unset($this->prefetched[$key]);
+                }
+            }
+        }
+    }
+
+    public function setParallelDownloads(bool $enabled): void
+    {
+        $this->parallelDownloads = $enabled;
+    }
+
+    private function discardPrefetched(): void
+    {
+        foreach ($this->prefetched as $entry) {
+            if (isset($entry['asset']['path'])) {
+                @unlink((string) $entry['asset']['path']);
+            }
+        }
+        $this->prefetched = [];
+    }
+
+    private function rewriteHtmlReferencesPass(
         string $html,
         string $pageUrl,
         array $sourceHosts,
@@ -2295,6 +2407,9 @@ final class ExternalSiteImporter
             foreach ($order as $c) {
                 $before = $assetsFailed;
                 $got = $this->mirrorAsset($c['abs'], $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+                if ($got === null && $this->collecting) {
+                    return 'pending'; // collect pass: only the preferred candidate is wanted
+                }
                 if ($got !== null) {
                     $winner = $c['abs'];
                     $path = $got;
@@ -2830,6 +2945,13 @@ final class ExternalSiteImporter
             return $assetMap[$key];
         }
 
+        if ($this->collecting) {
+            if ($known === null) {
+                $this->collected[$canon->fetchUrl($rawUrl)] = true;
+            }
+            return null;
+        }
+
         $assetMap[$key] = '';
 
         try {
@@ -3198,6 +3320,21 @@ final class ExternalSiteImporter
         $this->refreshExecutionBudget();
 
         $url = $this->normalizeHttpUrl($url);
+        if ($conditional === [] && isset($this->prefetched[$url])) {
+            $entry = $this->prefetched[$url];
+            unset($this->prefetched[$url]);
+            if (isset($entry['error'])) {
+                throw new RuntimeException($entry['error']);
+            }
+
+            return $entry['asset'];
+        }
+
+        return $this->downloadAssetToTempDirect($url, $conditional);
+    }
+
+    private function downloadAssetToTempDirect(string $url, array $conditional = []): array
+    {
         if ($this->transport !== null) {
             return $this->downloadAssetToTempWithTransport($url, $conditional);
         }
@@ -3262,6 +3399,310 @@ final class ExternalSiteImporter
 
         @unlink($tmpPath);
         throw new RuntimeException('Too many redirects while fetching asset ' . $url . '.');
+    }
+
+    /**
+     * IMP-8: download several asset URLs at once. Each result is
+     * ['asset' => the downloadAssetToTemp() array] or ['error' => message], keyed by
+     * the normalised URL. With cURL available (and no test transport) the downloads
+     * run on a curl_multi pool of six connections, each pinned to the address the
+     * SSRF check passed, with redirects followed by hand and re-checked per hop and
+     * the same size caps and timeouts as a single download. With a transport (tests)
+     * or without cURL they run one after another through the ordinary path.
+     *
+     * @param string[] $urls
+     * @return array<string, array{asset?:array<string,mixed>, error?:string}>
+     */
+    public function downloadAssetBatch(array $urls, ?callable $transport = null): array
+    {
+        $previous = $this->transport;
+        if ($transport !== null) {
+            $this->transport = $transport;
+        }
+        try {
+            $todo = [];
+            foreach ($urls as $url) {
+                try {
+                    $todo[$this->normalizeHttpUrl((string) $url)] = 'asset';
+                } catch (RuntimeException) {
+                    continue;
+                }
+            }
+            $todo = array_slice($todo, 0, 60, true);
+            try {
+                $this->assertStorageAvailable();
+            } catch (RuntimeException) {
+                return [];
+            }
+            if ($this->transport === null && function_exists('curl_multi_init')) {
+                return $this->curlMultiFetch($todo);
+            }
+            $out = [];
+            foreach (array_keys($todo) as $url) {
+                try {
+                    $out[$url] = ['asset' => $this->downloadAssetToTempDirect($url)];
+                } catch (RuntimeException $error) {
+                    $out[$url] = ['error' => $error->getMessage()];
+                }
+            }
+
+            return $out;
+        } finally {
+            $this->transport = $previous;
+        }
+    }
+
+    /**
+     * Fetch the next few queued HTML pages into the page cache, then run a dry
+     * collect pass over each to gather the assets they need and download those as
+     * one batch.
+     *
+     * @param string[] $urls
+     * @param string[] $sourceHosts
+     */
+    private function prefetchPages(array $urls, array $sourceHosts, array $assetMap): void
+    {
+        $accept = "Accept: text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/xml,application/json,text/plain;q=0.9,*/*;q=0.1\r\n";
+        $todo = [];
+        foreach ($urls as $url) {
+            try {
+                $todo[$this->normalizeHttpUrl($url)] = 'page';
+            } catch (RuntimeException) {
+                continue;
+            }
+        }
+        if (count($todo) < 2) {
+            return;
+        }
+        if ($this->transport === null && function_exists('curl_multi_init')) {
+            $results = $this->curlMultiFetch($todo);
+        } else {
+            $results = [];
+            foreach (array_keys($todo) as $url) {
+                try {
+                    $results[$url] = ['response' => $this->fetchUrlBody($url, self::HTML_FETCH_TIMEOUT_SECONDS, self::MAX_HTML_BYTES, $accept)];
+                } catch (RuntimeException $error) {
+                    $results[$url] = ['error' => $error->getMessage()];
+                }
+            }
+        }
+        foreach ($results as $url => $entry) {
+            $this->pageCache[$url] = $entry;
+        }
+
+        $this->collected = [];
+        $this->collecting = true;
+        try {
+            foreach ($results as $url => $entry) {
+                if (!isset($entry['response'])) {
+                    continue;
+                }
+                if (!$this->isHtmlDocumentUrl($url, (string) $entry['response']['content_type'])) {
+                    continue;
+                }
+                try {
+                    $map = $assetMap;
+                    $saved = [];
+                    $failed = [];
+                    $skipped = [];
+                    $this->rewriteHtmlReferencesPass((string) $entry['response']['body'], $url, $sourceHosts, $map, $saved, $failed, $skipped);
+                } catch (\Throwable) {
+                    continue; // the real pass reports whatever is wrong
+                }
+            }
+        } finally {
+            $this->collecting = false;
+        }
+        $assetUrls = array_keys($this->collected);
+        $this->collected = [];
+        if ($assetUrls !== []) {
+            foreach ($this->downloadAssetBatch($assetUrls) as $url => $entry) {
+                $this->prefetched[$url] = $entry;
+            }
+        }
+    }
+
+    private function discardPrefetchedPages(): void
+    {
+        $this->pageCache = [];
+        $this->discardPrefetched();
+    }
+
+    /**
+     * The curl_multi engine behind downloadAssetBatch() and prefetchPages().
+     *
+     * @param array<string, string> $requests url => 'asset'|'page'
+     * @return array<string, array<string, mixed>>
+     */
+    private function curlMultiFetch(array $requests): array
+    {
+        $tmpDir = $this->importsPath() . '/tmp';
+        Filesystem::ensureDirectory($tmpDir);
+        $mh = curl_multi_init();
+        $results = [];
+        $pending = array_keys($requests);
+        $active = [];
+
+        $fail = function (\stdClass $job, string $message) use (&$results): void {
+            if (is_resource($job->fh)) {
+                fclose($job->fh);
+            }
+            @unlink($job->tmp);
+            $results[$job->origin] = ['error' => $message];
+        };
+        $launch = function (\stdClass $job) use ($mh, &$active, $fail): void {
+            try {
+                $pin = pin_url($job->current);
+            } catch (RuntimeException $error) {
+                $fail($job, $error->getMessage());
+                return;
+            }
+            $job->fh = @fopen($job->tmp, 'wb');
+            $ch = is_resource($job->fh) ? curl_init($job->current) : false;
+            if ($ch === false) {
+                $fail($job, 'Unable to start the download.');
+                return;
+            }
+            $job->bytes = 0;
+            $job->contentType = '';
+            $job->etag = '';
+            $job->lastModified = '';
+            $job->abort = null;
+            $job->ch = $ch;
+            $isPage = $job->kind === 'page';
+            $baseMax = $isPage ? self::MAX_HTML_BYTES : ($this->assetLooksLikeCss($job->origin, '') ? self::MAX_REWRITABLE_ASSET_BYTES : self::MAX_STREAMED_ASSET_BYTES);
+            $job->max = $baseMax;
+            curl_setopt_array($ch, [
+                // Connect to the IP the SSRF check validated (no DNS rebinding window).
+                CURLOPT_RESOLVE => [$pin['resolve']],
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+                CURLOPT_TIMEOUT => $isPage ? self::HTML_FETCH_TIMEOUT_SECONDS : 1800,
+                CURLOPT_LOW_SPEED_LIMIT => 1024,
+                CURLOPT_LOW_SPEED_TIME => 120,
+                CURLOPT_CONNECTTIMEOUT => $isPage ? self::HTML_FETCH_TIMEOUT_SECONDS : 30,
+                CURLOPT_USERAGENT => 'WYSiteIWYG Migration Importer',
+                CURLOPT_HTTPHEADER => [$isPage ? 'Accept: text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/xml,application/json,text/plain;q=0.9,*/*;q=0.1' : 'Accept: */*'],
+                CURLOPT_WRITEFUNCTION => function ($curl, string $data) use ($job): int {
+                    $job->bytes += strlen($data);
+                    if ($job->bytes > $job->max) {
+                        $job->abort = 'Resource is larger than the import limit of ' . $this->bytesLabel($job->max) . '.';
+                        return -1;
+                    }
+
+                    return (int) fwrite($job->fh, $data);
+                },
+                CURLOPT_HEADERFUNCTION => function ($curl, string $header) use ($job, $baseMax, $isPage): int {
+                    $line = trim($header);
+                    if (preg_match('/^HTTP\//i', $line) === 1) {
+                        $job->contentType = '';
+                        $job->max = $baseMax;
+                    } elseif (stripos($line, 'etag:') === 0) {
+                        $job->etag = trim(substr($line, 5));
+                    } elseif (stripos($line, 'last-modified:') === 0) {
+                        $job->lastModified = trim(substr($line, 14));
+                    } elseif (stripos($line, 'content-type:') === 0) {
+                        $job->contentType = trim(substr($line, 13));
+                        if (!$isPage && $this->assetLooksLikeCss($job->origin, $job->contentType)) {
+                            $job->max = self::MAX_REWRITABLE_ASSET_BYTES;
+                        }
+                    } elseif (stripos($line, 'content-length:') === 0) {
+                        $length = trim(substr($line, 15));
+                        if (ctype_digit($length) && (int) $length > $job->max) {
+                            $job->abort = 'Resource is larger than the import limit of ' . $this->bytesLabel($job->max) . '.';
+                            return -1;
+                        }
+                    }
+
+                    return strlen($header);
+                },
+            ]);
+            curl_multi_add_handle($mh, $ch);
+            $active[spl_object_id($ch)] = $job;
+        };
+
+        try {
+            while ($pending !== [] || $active !== []) {
+                while ($pending !== [] && count($active) < self::BATCH_CONNECTIONS) {
+                    $origin = (string) array_shift($pending);
+                    $job = new \stdClass();
+                    $job->origin = $origin;
+                    $job->current = $origin;
+                    $job->kind = $requests[$origin];
+                    $job->hop = 0;
+                    $job->fh = null;
+                    $job->tmp = (string) tempnam($tmpDir, $job->kind === 'page' ? 'page-' : 'asset-');
+                    $launch($job);
+                }
+                if ($active === []) {
+                    continue;
+                }
+
+                curl_multi_exec($mh, $running);
+                while (($done = curl_multi_info_read($mh)) !== false) {
+                    $ch = $done['handle'];
+                    $job = $active[spl_object_id($ch)] ?? null;
+                    if ($job === null) {
+                        continue;
+                    }
+                    unset($active[spl_object_id($ch)]);
+                    curl_multi_remove_handle($mh, $ch);
+                    $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+                    $redirectUrl = (string) curl_getinfo($ch, CURLINFO_REDIRECT_URL);
+                    $finalType = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+                    $curlError = curl_error($ch);
+                    curl_close($ch);
+                    fclose($job->fh);
+                    $job->fh = null;
+                    $isPage = $job->kind === 'page';
+
+                    if ($job->abort !== null) {
+                        $fail($job, $job->abort);
+                    } elseif ((int) $done['result'] !== CURLE_OK) {
+                        $fail($job, 'cURL error: ' . ($curlError !== '' ? $curlError : 'Unable to fetch ' . ($isPage ? 'page' : 'asset') . '.'));
+                    } elseif ($this->isRedirectStatus($status) && $status !== 304 && $redirectUrl !== '') {
+                        $next = $this->absolutizeUrl($redirectUrl, $job->current, false);
+                        if ($next === null || ++$job->hop > self::MAX_FETCH_REDIRECTS) {
+                            $fail($job, $next === null ? 'Unable to follow redirect to ' . $redirectUrl . '.' : 'Too many redirects while fetching ' . $job->origin . '.');
+                        } else {
+                            $job->current = $this->normalizeHttpUrl($next);
+                            $launch($job); // re-checked by pin_url() before it connects
+                        }
+                    } elseif ($status >= 400 || $status === 304 || $status === 0) {
+                        $fail($job, ($isPage ? 'Request' : 'Asset request') . ' returned HTTP ' . $status . '.');
+                    } elseif ($isPage) {
+                        $body = (string) file_get_contents($job->tmp);
+                        @unlink($job->tmp);
+                        $results[$job->origin] = ['response' => ['body' => $body, 'content_type' => $finalType !== '' ? $finalType : $job->contentType]];
+                    } else {
+                        $results[$job->origin] = ['asset' => [
+                            'path' => $job->tmp,
+                            'content_type' => $finalType !== '' ? $finalType : $job->contentType,
+                            'bytes' => (int) filesize($job->tmp),
+                            'final_url' => $job->current,
+                            'etag' => $job->etag,
+                            'last_modified' => $job->lastModified,
+                            'not_modified' => false,
+                        ]];
+                    }
+                }
+                if ($active !== [] && curl_multi_select($mh, 0.2) === -1) {
+                    usleep(2000);
+                }
+            }
+        } finally {
+            foreach ($active as $job) {
+                curl_multi_remove_handle($mh, $job->ch);
+                curl_close($job->ch);
+                if (is_resource($job->fh)) {
+                    fclose($job->fh);
+                }
+                @unlink($job->tmp);
+            }
+            curl_multi_close($mh);
+        }
+
+        return $results;
     }
 
     private function downloadAssetToTempWithCurl(string $url, array $conditional = []): array

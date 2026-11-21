@@ -22,6 +22,8 @@ set_error_handler(static function (int $severity, string $message, string $file,
     throw new ErrorException($message, 0, $severity, $file, $line);
 });
 
+define('WYSITE_TEST_HARNESS', true);
+
 $editPath = dirname(__DIR__);
 require_once $editPath . '/src/vendor/autoload.php';
 foreach (['Support', 'UrlLocalizer', 'BlockRepository', 'ExternalSiteImporter', 'SiteGenerator', 'ThemeManager', 'AiAssistant'] as $class) {

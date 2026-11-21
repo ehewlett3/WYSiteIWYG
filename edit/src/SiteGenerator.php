@@ -903,6 +903,11 @@ final class SiteGenerator
      */
     public function rebuildAllPages(): int
     {
+        return Filesystem::withoutRevisions(fn(): int => $this->rebuildAllPagesInternal());
+    }
+
+    private function rebuildAllPagesInternal(): int
+    {
         $count = 0;
         foreach ($this->repository->listPages() as $pageInfo) {
             if (!empty($pageInfo['exclude_template']) || ($pageInfo['generated'] ?? '') === 'tag-index') {
@@ -1513,6 +1518,13 @@ final class SiteGenerator
     }
 
     public function applyTheme(string $themeId): void
+    {
+        Filesystem::withoutRevisions(function () use ($themeId): void {
+            $this->applyThemeInternal($themeId);
+        });
+    }
+
+    private function applyThemeInternal(string $themeId): void
     {
         $this->themes->assertThemeIsValid($themeId);
         $this->publishThemeScaffold($themeId, $this->currentMenuHtml());

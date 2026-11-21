@@ -31,6 +31,17 @@ final class SearchReplace
      */
     public function run(array $query, bool $apply): array
     {
+        if (!$apply) {
+            return $this->runQuery($query, false);
+        }
+
+        // IMP-4: applying takes a backup first; skip per-page revisions.
+        return Filesystem::withoutRevisions(fn(): array => $this->runQuery($query, true));
+    }
+
+    /** @return array<int, array{path:string, block:string, count:int, samples:string[]}> */
+    private function runQuery(array $query, bool $apply): array
+    {
         $pattern = $this->pattern($query);
         $replace = (string) $query['replace'];
         $doText = !empty($query['text']);

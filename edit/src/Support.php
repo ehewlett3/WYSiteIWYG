@@ -26,6 +26,27 @@ final class Filesystem
         self::$revisions = $revisions;
     }
 
+    /** Depth of nested withoutRevisions() calls. */
+    private static int $revisionsPaused = 0;
+
+    /**
+     * Run a bulk operation that already took a backup without snapshotting each
+     * page it writes. Nesting-safe; state is restored even if $fn throws.
+     *
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    public static function withoutRevisions(callable $fn): mixed
+    {
+        self::$revisionsPaused++;
+        try {
+            return $fn();
+        } finally {
+            self::$revisionsPaused--;
+        }
+    }
+
     /**
      * Write a site page or active template, first copying the previous version
      * into revision history. Use this (not atomicWrite) for any content a user
@@ -33,7 +54,9 @@ final class Filesystem
      */
     public static function writeSitePage(string $path, string $contents): void
     {
-        self::$revisions?->snapshot($path, $contents);
+        if (self::$revisionsPaused === 0) {
+            self::$revisions?->snapshot($path, $contents);
+        }
         self::atomicWrite($path, $contents);
     }
 
@@ -44,7 +67,9 @@ final class Filesystem
             return false;
         }
 
-        self::$revisions?->snapshot($path);
+        if (self::$revisionsPaused === 0) {
+            self::$revisions?->snapshot($path);
+        }
         self::$generation++;
         return @unlink($path);
     }

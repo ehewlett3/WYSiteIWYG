@@ -168,6 +168,13 @@ final class ExternalSiteImporter
      */
     public function publishStaged(?array $paths = null, bool $overwrite = true): array
     {
+        // IMP-4: callers take a full backup first; per-page revisions of raw crawled pages are noise.
+        return Filesystem::withoutRevisions(fn(): array => $this->publishStagedPages($paths, $overwrite));
+    }
+
+    /** @param string[]|null $paths */
+    private function publishStagedPages(?array $paths, bool $overwrite): array
+    {
         $base = $this->stagingPath();
         $result = ['published' => [], 'skipped' => []];
         if (!is_dir($base)) {

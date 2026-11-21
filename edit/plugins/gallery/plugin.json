@@ -1,0 +1,8 @@
+{
+  "id": "gallery",
+  "name": "Gallery",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Masonry image galleries with an accessible full-screen viewer. Insert them into any page as a managed embed.",
+  "requires": { "php": ["json"], "plugins": [] }
+}

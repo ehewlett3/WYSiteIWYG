@@ -94,6 +94,7 @@ final class Embeds
         $hasBase = preg_match('#<base\b[^>]*\bhref\s*=#i', $html) === 1;
         $assets = [];
         $issues = [];
+        $failed = [];
         foreach (array_reverse(self::find($html)) as $embed) {
             $type = $embed['attrs']['data-wysite-embed'];
             $id = $embed['attrs']['data-embed-id'] ?? '';
@@ -108,6 +109,7 @@ final class Embeds
             } catch (Throwable $error) {
                 error_log('WYSiteIWYG: embed ' . $type . ' failed on ' . $pagePath . ': ' . $error->getMessage());
                 $issues[] = ['type' => $type, 'id' => $id, 'problem' => 'render failed: ' . $error->getMessage()];
+                $failed[$definition['plugin']] = true; // its kept markup still needs the plugin's head assets
                 continue;
             }
             $html = substr($html, 0, $embed['inner'][0]) . $output->html . substr($html, $embed['inner'][1]);
@@ -129,7 +131,7 @@ final class Embeds
             $ordered += $needed;
         }
 
-        return $this->syncHeadAssets($html, $ordered);
+        return $this->syncHeadAssets($html, $ordered, array_keys($failed));
     }
 
     /**
@@ -331,11 +333,15 @@ final class Embeds
      * before </head>. Tags of plugins that are not enabled are left alone (their
      * embeds keep their old HTML, so they keep their old assets too).
      *
+     * Plugins in $keep had an embed whose render failed: their existing tags stay as they are.
+     *
      * @param array<string, array{0:string, 1:string, 2:string}> $assets
+     * @param string[] $keep
      */
-    private function syncHeadAssets(string $html, array $assets): string
+    private function syncHeadAssets(string $html, array $assets, array $keep = []): string
     {
-        $managed = $this->manager->embedPluginIds();
+        $managed = array_values(array_diff($this->manager->embedPluginIds(), $keep));
+        $assets = array_filter($assets, static fn(array $asset): bool => !in_array($asset[1], $keep, true));
         if ($managed !== [] && stripos($html, 'data-wysite-asset') !== false) {
             $ids = implode('|', array_map(static fn(string $id): string => preg_quote($id, '#'), $managed));
             $html = (string) preg_replace('#<link rel="stylesheet" href="[^"<>]*" data-wysite-asset="(?:' . $ids . ')">\n?#', '', $html);

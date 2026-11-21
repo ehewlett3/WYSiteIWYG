@@ -279,6 +279,12 @@ final class GalleryService
         return $item;
     }
 
+    /** A free gallery id derived from a title ("Holiday Photos" -> holiday-photos, -2, -3 ...). */
+    public function suggestId(string $title): string
+    {
+        return $this->newId($title);
+    }
+
     private function newId(string $title): string
     {
         $slug = trim((string) preg_replace('/[^a-z0-9]+/', '-', strtolower((string) iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $title))), '-');

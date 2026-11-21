@@ -12,6 +12,7 @@ require_once __DIR__ . '/src/Variants.php';
 require_once __DIR__ . '/src/GalleryStore.php';
 require_once __DIR__ . '/src/GalleryRenderer.php';
 require_once __DIR__ . '/src/GalleryService.php';
+require_once __DIR__ . '/src/GalleryAdopter.php';
 require_once __DIR__ . '/src/GalleryAdmin.php';
 
 /*
@@ -37,6 +38,12 @@ return static function (Registrar $r): void {
         public function for(PluginContext $ctx): GalleryService
         {
             return GalleryService::for($ctx);
+        }
+
+        /** GAL-3: preview / apply / undo adopting an existing page's gallery. */
+        public function adopter(PluginContext $ctx): \WYSiteIWYG\PluginGallery\GalleryAdopter
+        {
+            return \WYSiteIWYG\PluginGallery\GalleryAdopter::for($ctx);
         }
     });
 };

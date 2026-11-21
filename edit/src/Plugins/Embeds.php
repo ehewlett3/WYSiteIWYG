@@ -22,6 +22,9 @@ use function WYSiteIWYG\h;
  */
 final class Embeds
 {
+    /** data-embed-id values a renderer may receive (or none at all). */
+    public const ID_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/';
+
     private static ?self $active = null;
 
     /** @var array<string, array<int, array{type:string, id:string, problem:string}>> page path => problems from the last render */
@@ -101,6 +104,13 @@ final class Embeds
             $definition = $this->manager->embedDefinition($type);
             if ($definition === null) {
                 $issues[] = ['type' => $type, 'id' => $id, 'problem' => 'plugin not enabled'];
+                continue;
+            }
+            // The id comes from page content: only plain slugs reach a renderer (which
+            // may use it in a file path); anything else keeps the markup and is reported.
+            if ($id !== '' && preg_match(self::ID_PATTERN, $id) !== 1) {
+                $issues[] = ['type' => $type, 'id' => '', 'problem' => 'render failed: invalid id'];
+                $failed[$definition['plugin']] = true;
                 continue;
             }
             try {

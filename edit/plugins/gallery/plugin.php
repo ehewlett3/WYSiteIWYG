@@ -1,6 +1,7 @@
 <?php
 defined('WYSITE_APP') || exit;
 
+use WYSiteIWYG\PluginGallery\GalleryAdmin;
 use WYSiteIWYG\PluginGallery\GalleryRenderer;
 use WYSiteIWYG\PluginGallery\GalleryService;
 use WYSiteIWYG\Plugins\PluginContext;
@@ -11,6 +12,7 @@ require_once __DIR__ . '/src/Variants.php';
 require_once __DIR__ . '/src/GalleryStore.php';
 require_once __DIR__ . '/src/GalleryRenderer.php';
 require_once __DIR__ . '/src/GalleryService.php';
+require_once __DIR__ . '/src/GalleryAdmin.php';
 
 /*
  * Gallery: masonry galleries with an accessible viewer, inserted into pages as
@@ -18,6 +20,8 @@ require_once __DIR__ . '/src/GalleryService.php';
  * Data: edit/storage/plugins/gallery/galleries/<id>.json (version 1).
  */
 return static function (Registrar $r): void {
+    GalleryAdmin::register($r);
+
     $r->embed('gallery', new GalleryRenderer(), [
         'label' => 'Gallery',
         'insertable' => true,

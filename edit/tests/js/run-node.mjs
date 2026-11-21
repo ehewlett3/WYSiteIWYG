@@ -53,4 +53,8 @@ rmSync(work, { recursive: true, force: true });
 const { run: runGalleryViewer } = await import("./gallery-viewer.mjs");
 const gallery = await runGalleryViewer();
 console.log(gallery.log);
-process.exit(exitCode === 0 && gallery.ok ? 0 : 1);
+// GAL-2: and so does the gallery editor.
+const { run: runGalleryAdmin } = await import("./gallery-admin.mjs");
+const galleryAdmin = await runGalleryAdmin();
+console.log(galleryAdmin.log);
+process.exit(exitCode === 0 && gallery.ok && galleryAdmin.ok ? 0 : 1);

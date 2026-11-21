@@ -1,6 +1,6 @@
 // GAL-1: unit test of the gallery viewer (edit/plugins/gallery/public/gallery.js) under jsdom.
 // Run through run-node.mjs, or alone:  cd edit/tests/js && node gallery-viewer.mjs
-import { JSDOM } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ function page({ withDialog = true } = {}) {
     url: "http://localhost/",
     runScripts: "outside-only",
     pretendToBeVisual: true,
+    virtualConsole: new VirtualConsole(), // jsdom cannot navigate; the no-dialog case clicks a real link
   });
   const { window } = dom;
   if (withDialog) {

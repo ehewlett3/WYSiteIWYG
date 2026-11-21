@@ -45,6 +45,7 @@ require_once __DIR__ . '/src/MediaLibrary.php';
 require_once __DIR__ . '/src/AiAssistant.php';
 require_once __DIR__ . '/src/SecurityRescan.php';
 require_once __DIR__ . '/src/ImportDedupe.php';
+require_once __DIR__ . '/src/ImportCleanup.php';
 // PLG-1: plugin system classes; defines WYSITE_APP, which every plugin PHP file checks.
 require_once __DIR__ . '/src/Plugins/autoload.php';
 require_once __DIR__ . '/src/Jobs.php';
@@ -180,6 +181,7 @@ $app = [
     'components' => new WYSiteIWYG\ComponentLibrary($editPath, $themes, $componentStyles),
     'themeImporter' => new WYSiteIWYG\ThemeImporter($rootPath, $externalImporter, $themes),
     'dedupe' => new WYSiteIWYG\ImportDedupe($rootPath, $editPath, $externalImporter->assetIndex(), static fn(): array => $externalImporter->importedFiles()),
+    'importCleanup' => new WYSiteIWYG\ImportCleanup($rootPath, $editPath),
     'siteOrigin' => $siteOrigin,
     'editorOrigin' => $editorOrigin,
     'siteTitle' => (string) $settings->get('site_name'),

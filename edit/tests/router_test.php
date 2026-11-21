@@ -27,7 +27,7 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'external-assets-import', 'import', 'import-page', 'import-all', 'create-user', 'update-password', 'set-role',
     'delete-user', 'change-own-password', 'docs', 'deploy-demo', 'convert-folder-urls', 'apply-report-fix',
     'import-analyze', 'import-map-role', 'import-map-apply', 'import-map-identity', 'import-map-override', 'import-map-pick', 'import-region-preview', 'import-publish-staged',
-    'import-map', 'import-dedupe-apply', 'import-dedupe-undo', 'import-dedupe', 'rescan-apply', 'rescan',
+    'import-map', 'import-dedupe-apply', 'import-dedupe-undo', 'import-dedupe', 'import-cleanup', 'import-cleanup-undo', 'rescan-apply', 'rescan',
     'theme-export', 'site-export', 'theme-import', 'redirects-download', 'report', 'purge-preview', 'purge-site',
     'delete-demo', 'search-replace', 'media-trash', 'media', 'revision-diff', 'activity',
     'job-start', 'job-run', 'job-status', 'job-cancel', // THM-3
@@ -44,7 +44,7 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'backup-download', 'clear-template', 'convert-folder-urls', 'create-theme', 'create-user', 'delete-demo',
     'delete-theme', 'delete-user', 'deploy-demo', 'discard-import-job', 'dismiss-checklist', 'external-assets-import',
     'external-site-import', 'external-template-fetch', 'external-template-preview', 'external-template-save', 'import',
-    'import-all', 'import-analyze', 'import-dedupe', 'import-dedupe-apply', 'import-dedupe-undo', 'import-map',
+    'import-all', 'import-analyze', 'import-dedupe', 'import-cleanup', 'import-cleanup-undo', 'import-dedupe-apply', 'import-dedupe-undo', 'import-map',
     'import-map-apply', 'import-map-identity', 'import-map-override', 'import-map-pick', 'import-map-role', 'import-page', 'import-publish-staged', 'import-region-preview',
     'media-trash', 'purge-preview', 'purge-site', 'redirects-download', 'report', 'rescan', 'rescan-apply',
     'restore-backup', 'save-ai-settings', 'save-settings', 'save-theme-variables', 'search-replace',

@@ -60,6 +60,14 @@ final class CoreJobs
             'redirect' => static fn(array $params): string => 'migrate',
         ]);
 
+        $jobs->define('import-cleanup', [
+            'label' => 'Clean up imported files',
+            'params' => static fn(array $input): array => [],
+            'steps' => static fn(array $params): array => [self::importCleanupStep($s), self::missingAssetsStep($s)],
+            'wrap' => $wrap,
+            'redirect' => static fn(): string => 'import-cleanup',
+        ]);
+
         $jobs->define('rebuild-all', [
             'label' => 'Rebuild every page',
             'params' => static fn(array $input): array => ['backup' => !array_key_exists('backup', $input) || !empty($input['backup'])],
@@ -128,6 +136,8 @@ final class CoreJobs
             'importMap' => static fn(): ImportMap => new ImportMap($root, $edit, $repository, $generator, $importer()),
             'themeImporter' => static fn(): ThemeImporter => $app['themeImporter'] ?? new ThemeImporter($root, $importer(), $themes),
             'searchReplace' => static fn(): SearchReplace => new SearchReplace($repository, $generator),
+            'importCleanup' => static fn(): ImportCleanup => $app['importCleanup'] ?? new ImportCleanup($root, $edit),
+            'siteReport' => static fn(): SiteReport => $app['report'] ?? new SiteReport($root, $repository),
             'rescan' => static fn(): SecurityRescan => $app['rescan'] ?? new SecurityRescan($root, $edit, $repository, $settings),
         ];
     }
@@ -367,6 +377,10 @@ final class CoreJobs
             // Converted pages are written through the active templates.
             $steps[] = self::consistencyStep($s, !empty($params['convert_pages']));
         }
+        if (!empty($params['convert_pages'])) {
+            $steps[] = self::importCleanupStep($s);
+            $steps[] = self::missingAssetsStep($s);
+        }
         $steps[] = self::summaryStep(static function (JobContext $job) use ($params): void {
             $converted = $job->get('result');
             if (!empty($params['convert_pages']) && is_array($converted)) {
@@ -386,6 +400,45 @@ final class CoreJobs
         });
 
         return $steps;
+    }
+
+    /**
+     * IMP-3: move the crawl's files nothing references to the trash. One-shot
+     * and repeat-safe: a second run finds nothing left to move and keeps the
+     * first run's id and counts.
+     */
+    private static function importCleanupStep(array $s): array
+    {
+        return ['name' => 'import-cleanup', 'label' => 'Removing imported files nothing uses', 'run' => static function (JobContext $job) use ($s): void {
+            if ($job->get('cleanup') !== null) {
+                return;
+            }
+            $cleanup = $s['importCleanup']();
+            $scan = $cleanup->scan();
+            if ($scan['count'] === 0) {
+                $job->set('cleanup', ['run' => '', 'files_moved' => 0, 'bytes' => 0]);
+                return;
+            }
+            $done = $cleanup->apply($scan);
+            $job->set('cleanup', $done);
+            if ($done['files_moved'] > 0) {
+                $job->message('Reclaimed ' . $done['files_moved'] . ' files, ' . ImportCleanup::formatBytes((int) $done['bytes']) . ' (imported copies nothing uses; Tools -> Import clean-up can undo this).');
+                $job->report(['cleanup' => ['files' => (int) $done['files_moved'], 'bytes' => (int) $done['bytes'], 'run' => (string) $done['run']]]);
+            }
+        }];
+    }
+
+    /** IMP-3: list references to local files that do not exist (the asset manifest check). */
+    private static function missingAssetsStep(array $s): array
+    {
+        return ['name' => 'missing-assets', 'label' => 'Checking for missing files', 'run' => static function (JobContext $job) use ($s): void {
+            $missing = $s['siteReport']()->missingAssets();
+            if ($missing === []) {
+                return;
+            }
+            $job->report(['missing_assets' => count($missing), 'missing_asset_list' => array_slice($missing, 0, 200)]);
+            $job->message(count($missing) . ' reference(s) point at files that are missing, e.g. ' . $missing[0]['target'] . ' on ' . $missing[0]['page'] . '.');
+        }];
     }
 
     /** The lines the Import map's apply used to flash. @return string[] */

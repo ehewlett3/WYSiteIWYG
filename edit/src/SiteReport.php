@@ -56,6 +56,106 @@ final class SiteReport
     }
 
     /**
+     * IMP-3 asset manifest check: references to local files that do not exist.
+     * Looks past img[src]: srcset, <source>, poster, <a href> to an image or
+     * document, inline style backgrounds, and url()/@import in the page's own
+     * <style> blocks and in local stylesheets (reported against the stylesheet).
+     *
+     * @return array<int, array{page:string, ref:string, target:string, kind:string}>
+     */
+    public function missingAssets(?array $pagePaths = null): array
+    {
+        $missing = [];
+        $seen = [];
+        $sheets = [];
+        foreach ($pagePaths ?? $this->pagePaths() as $path) {
+            $html = (string) @file_get_contents($this->rootPath . '/' . $path);
+            if ($html === '') {
+                continue;
+            }
+            $found = [];
+            foreach ($this->internalRefs($html) as $ref) {
+                if ($this->isFileRef($ref)) {
+                    $found[] = [$ref, 'file'];
+                }
+            }
+            if (preg_match_all('/(?<=\s)poster\s*=\s*["\']([^"\']+)["\']/i', $html, $m)) {
+                foreach ($m[1] as $ref) {
+                    $found[] = [html_entity_decode($ref, ENT_QUOTES, 'UTF-8'), 'poster'];
+                }
+            }
+            foreach ($this->cssUrls(html_entity_decode($html, ENT_QUOTES, 'UTF-8')) as $ref) {
+                $found[] = [$ref, 'css'];
+            }
+            foreach ($found as [$ref, $kind]) {
+                $target = $this->localAssetTarget($path, $html, $ref);
+                if ($target !== null && !$this->exists($target) && !isset($seen[$path . "\0" . $target])) {
+                    $seen[$path . "\0" . $target] = true;
+                    $missing[] = ['page' => $path, 'ref' => $ref, 'target' => $target, 'kind' => $kind];
+                }
+            }
+            if (preg_match_all('/<link\b[^>]*rel\s*=\s*["\']stylesheet["\'][^>]*>/i', $html, $links)) {
+                foreach ($links[0] as $tag) {
+                    if (preg_match('/href\s*=\s*["\']([^"\']+)["\']/i', $tag, $href) === 1) {
+                        $target = $this->localAssetTarget($path, $html, html_entity_decode($href[1], ENT_QUOTES, 'UTF-8'));
+                        if ($target !== null && is_file($this->rootPath . '/' . $target)) {
+                            $sheets[$target] = $sheets[$target] ?? $path;
+                        }
+                    }
+                }
+            }
+        }
+        foreach (array_keys($sheets) as $sheet) {
+            $css = (string) @file_get_contents($this->rootPath . '/' . $sheet);
+            foreach ($this->cssUrls($css) as $ref) {
+                $ref = (string) preg_replace('/[?#].*$/', '', $ref);
+                $target = $ref === '' ? null : $this->normalize((str_starts_with($ref, '/') ? '' : dirname($sheet) . '/') . ltrim($ref, '/'));
+                $target = $target === null ? null : rawurldecode($target);
+                if ($target !== null && $target !== '' && !str_starts_with($target, 'edit/') && !$this->exists($target) && !isset($seen[$sheet . "\0" . $target])) {
+                    $seen[$sheet . "\0" . $target] = true;
+                    $missing[] = ['page' => $sheet, 'ref' => $ref, 'target' => $target, 'kind' => 'css'];
+                }
+            }
+        }
+
+        return $missing;
+    }
+
+    /** @return string[] local-looking url(...) and @import targets */
+    private function cssUrls(string $css): array
+    {
+        $urls = [];
+        if (preg_match_all('/url\(\s*(["\']?)([^"\')]+)\1\s*\)/i', $css, $m)) {
+            $urls = $m[2];
+        }
+        if (preg_match_all('/@import\s+(["\'])([^"\']+)\1/i', $css, $m)) {
+            $urls = array_merge($urls, $m[2]);
+        }
+
+        return array_values(array_unique(array_filter(array_map('trim', $urls), static fn(string $url): bool => $url !== ''
+            && $url[0] !== '#' && !str_contains($url, '{{') && !str_contains($url, '$')
+            && preg_match('#^([a-z][a-z0-9+.-]*:|//)#i', $url) !== 1)));
+    }
+
+    /** Only references to files (not pages) belong in the asset manifest. */
+    private function isFileRef(string $ref): bool
+    {
+        $extension = strtolower(pathinfo((string) preg_replace('/[?#].*$/', '', $ref), PATHINFO_EXTENSION));
+        return $extension !== '' && !in_array($extension, ['html', 'htm', 'php'], true);
+    }
+
+    private function localAssetTarget(string $page, string $html, string $ref): ?string
+    {
+        $ref = trim($ref);
+        if ($ref === '' || $ref[0] === '#' || preg_match('#^([a-z][a-z0-9+.-]*:|//)#i', $ref) === 1) {
+            return null;
+        }
+        $target = $this->resolve($page, $html, $ref);
+
+        return $target === null || $target === '' ? null : $target;
+    }
+
+    /**
      * UX-9: common accessibility problems per page: images without alt text,
      * links and buttons without a name, skipped heading levels, a missing page
      * language, and form fields without a label.

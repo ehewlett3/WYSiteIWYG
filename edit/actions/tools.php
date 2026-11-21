@@ -595,4 +595,49 @@ $routes['activity'] = [
     },
 ];
 
+// IMP-3: standalone clean-up of imported files nothing uses. The page wraps the
+// partial the Migrate/Tools views include (edit/views/partials/import-cleanup.php);
+// the work itself is the "import-cleanup" job started through job-start.
+$routes['import-cleanup'] = [
+    'methods' => ['GET'],
+    'auth' => 'admin',
+    'handler' => static function (array $ctx): void {
+        ['app' => $app, 'appUrl' => $appUrl, 'siteTitle' => $siteTitle, 'user' => $user] = $ctx;
+
+        ob_start();
+        ?>
+        <main class="wysite-dashboard">
+          <section class="wysite-panel">
+            <div class="wysite-panel__heading">
+              <div>
+                <p class="wysite-kicker">Imported files</p>
+                <h2>Tidy up imported files</h2>
+              </div>
+            </div>
+            <?php include dirname(__DIR__) . '/views/partials/import-cleanup.php'; ?>
+          </section>
+        </main>
+        <?php
+        layout('Imported files', (string) ob_get_clean(), $appUrl, $siteTitle, $user);
+        return;
+    },
+];
+
+$routes['import-cleanup-undo'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'rejectMessage' => 'The clean-up request was rejected.',
+    'handler' => static function (array $ctx): void {
+        ['app' => $app, 'appUrl' => $appUrl] = $ctx;
+
+        try {
+            $restored = $app['importCleanup']->undo((string) ($_POST['run'] ?? ''));
+            Flash::push('success', 'Undid the clean-up: restored ' . $restored . ' file(s).');
+        } catch (\RuntimeException $error) {
+            Flash::push('error', $error->getMessage());
+        }
+        redirect($appUrl . '/index.php?action=import-cleanup');
+    },
+];
+
 return $routes;

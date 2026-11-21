@@ -63,12 +63,13 @@ See **[DEPLOYMENT.md](DEPLOYMENT.md)** for a step-by-step guide to dropping `/ed
 
 - New pages are written as folders (`about/index.html`), which work on any static server with no rewrite rules. Sites with flat files (`about.html`) can switch with **Manager → Convert to folder URLs**. Public addresses don't change, and the old files redirect.
 - Pages are location-agnostic (relative `<base href>` and base-relative links), so the same files work at the domain root or in any subdirectory.
-- On Apache, the root `.htaccess` adds clean URLs for flat files and hides `.git/`, `doc/` and handoff notes. The `edit/storage/`, `edit/tests/` and `edit/views/` folders carry their own `Require all denied` files.
+- On Apache, the root `.htaccess` adds clean URLs for flat files and hides `.git/`, `doc/` and handoff notes. The `edit/storage/`, `edit/tests/`, `edit/views/`, `edit/src/` and `edit/actions/` folders carry their own `Require all denied` files, and `edit/plugins/` only serves each plugin's `assets/` folder.
 - **nginx, Caddy, `php -S` and other servers ignore `.htaccess`.** Deny these paths yourself, e.g. for nginx:
 
   ```nginx
   location ~ ^/(\.git|doc)(/|$)                      { return 404; }
-  location ~ ^/edit/(storage|tests|views)(/|$)        { return 404; }
+  location ~ ^/edit/(storage|tests|views|src|actions)(/|$) { return 404; }
+  location ~ ^/edit/plugins/[^/]+/(?!assets/)          { return 404; }
   location ~ ^/assets/.*\.(php\d?|phtml|phar|phps)$  { return 403; }
   location ~* \.(svg|xml)$ { add_header Content-Security-Policy "script-src 'none'; object-src 'none'"; }
   location ~ ^/edit/.*\.php$ { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; fastcgi_pass php; }

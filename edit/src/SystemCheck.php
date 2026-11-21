@@ -19,6 +19,46 @@ final class SystemCheck
         $this->editPath = rtrim($editPath, '/');
     }
 
+    /**
+     * IMP-9, for the go-live step: would the web server answer the home page with
+     * index.php (a WordPress still in this folder) instead of index.html? Read
+     * from DirectoryIndex lines in the root .htaccess (the server's own config is
+     * not visible to PHP). true: index.php is listed before index.html (or
+     * index.html is not listed while index.php exists); false: index.html comes
+     * first; null: not determinable (no DirectoryIndex line, or nothing to
+     * compare), in which case Apache's usual default applies and the caller may
+     * simply mention it when a root index.php exists.
+     */
+    public function directoryIndexPrefersPhp(): ?bool
+    {
+        $htaccess = $this->rootPath . '/.htaccess';
+        if (!is_file($htaccess)) {
+            return null;
+        }
+        $order = [];
+        foreach (preg_split('/\R/', (string) file_get_contents($htaccess)) ?: [] as $line) {
+            if (preg_match('/^\s*DirectoryIndex\s+(.+?)\s*$/i', $line, $match) === 1) {
+                // Later lines override earlier ones.
+                $order = preg_split('/\s+/', strtolower($match[1])) ?: [];
+            }
+        }
+        $php = null;
+        $html = null;
+        foreach (array_values($order) as $position => $name) {
+            if ($php === null && preg_match('/\.php\d?$/', $name) === 1) {
+                $php = $position;
+            }
+            if ($html === null && preg_match('/\.html?$/', $name) === 1) {
+                $html = $position;
+            }
+        }
+        if ($php === null) {
+            return $html === null ? null : false;
+        }
+
+        return $html === null || $php < $html;
+    }
+
     /** @return array<int, array{status:string, label:string, detail:string}> */
     public function run(): array
     {

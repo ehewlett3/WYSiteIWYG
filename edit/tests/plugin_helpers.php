@@ -25,6 +25,8 @@ function plugin_site(array $plugins = ['hello'], array $enable = [], string $sit
     $site['settings'] = $site['generator']->settings();
     $site['media'] = new \WYSiteIWYG\MediaLibrary($site['root'], $site['edit']);
     $site['importer'] = new \WYSiteIWYG\ExternalSiteImporter($site['root'], $site['edit']);
+    // Plugin failures are logged by design; keep them out of the test output.
+    $site['errorLog'] = ini_set('error_log', $site['edit'] . '/storage/php-errors.log');
     $site['plugins'] = plugin_manager($site);
     foreach ($enable as $id) {
         $site['plugins']->enable($id);
@@ -57,4 +59,7 @@ function plugin_site_done(?array $site): void
 {
     PluginManager::active()?->deactivate();
     \WYSiteIWYG\Filesystem::setPageHooks(null, null);
+    if ($site !== null && isset($site['errorLog']) && $site['errorLog'] !== false) {
+        ini_set('error_log', (string) $site['errorLog']);
+    }
 }

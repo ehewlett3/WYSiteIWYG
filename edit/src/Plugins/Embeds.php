@@ -111,18 +111,25 @@ final class Embeds
                 continue;
             }
             $html = substr($html, 0, $embed['inner'][0]) . $output->html . substr($html, $embed['inner'][1]);
+            $needed = [];
             foreach ($output->css as $file) {
-                $assets[$definition['plugin'] . '/' . $file] = ['css', $definition['plugin'], $ctx->assetUrl($file)];
+                $needed[$definition['plugin'] . '/' . $file] = ['css', $definition['plugin'], $ctx->assetUrl($file)];
             }
             foreach ($output->js as $file) {
-                $assets[$definition['plugin'] . '/' . $file] = ['js', $definition['plugin'], $ctx->assetUrl($file)];
+                $needed[$definition['plugin'] . '/' . $file] = ['js', $definition['plugin'], $ctx->assetUrl($file)];
             }
+            $assets[] = $needed;
         }
         if ($issues !== []) {
             $this->issues[$pagePath] = array_reverse($issues);
         }
+        // Document order: first use of each asset wins.
+        $ordered = [];
+        foreach (array_reverse($assets) as $needed) {
+            $ordered += $needed;
+        }
 
-        return $this->syncHeadAssets($html, array_reverse($assets));
+        return $this->syncHeadAssets($html, $ordered);
     }
 
     /**

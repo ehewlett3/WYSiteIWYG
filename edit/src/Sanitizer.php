@@ -161,10 +161,8 @@ final class Sanitizer
         if (array_diff(array_keys($attributes), ['src', 'defer', 'data-wysite-asset']) !== [] || !isset($attributes['defer']) || !in_array($id, self::$pluginAssetIds, true)) {
             return false;
         }
-        $src = (string) ($attributes['src'] ?? '');
-
-        return preg_match('#^(?:\.\./)*assets/plugins/' . preg_quote($id, '#') . '/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\.js$#', $src) === 1
-            && !str_contains($src, '/../') && !str_contains($src, '/./');
+        // Leading ../ only; no segment below the plugin folder may start with a dot.
+        return preg_match('#^(?:\.\./)*assets/plugins/' . preg_quote($id, '#') . '/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\.js$#', (string) ($attributes['src'] ?? '')) === 1;
     }
 
     /** This site's own hostnames (request host, canonical URL host). */

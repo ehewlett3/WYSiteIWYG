@@ -159,14 +159,25 @@ final class ThemePackage
             }
         ));
         foreach ($iterator as $file) {
-            if ($file->isFile()) {
-                $zip->addFile($file->getPathname(), ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($this->rootPath)), '/'));
+            if (!$file->isFile()) {
+                continue;
             }
+            $relative = ltrim(substr(str_replace('\\', '/', $file->getPathname()), strlen($this->rootPath)), '/');
+            if ($file->getFilename() === 'index.php' && Plugins\PublicMounts::ownerOf((string) file_get_contents($file->getPathname(), false, null, 0, 300)) !== null) {
+                continue; // a plugin's public-route stub needs the editor; not part of a static export
+            }
+            // PLG-2: plugin embeds get a fresh server render in the archive.
+            if (preg_match('/\.html?$/i', $relative) === 1 && stripos($contents = (string) file_get_contents($file->getPathname()), 'data-wysite-embed') !== false) {
+                $zip->addFromString($relative, Filesystem::filterSitePage($file->getPathname(), $contents));
+                continue;
+            }
+            $zip->addFile($file->getPathname(), $relative);
         }
         if ($zip->numFiles === 0) {
             $zip->addFromString('README.txt', "This site has no published pages yet.\n");
         }
         $zip->close();
+        Plugins\PluginManager::fire('site.exported', ['archive' => $zipPath]);
 
         return $zipPath;
     }

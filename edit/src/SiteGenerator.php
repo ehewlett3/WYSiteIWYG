@@ -1871,7 +1871,10 @@ final class SiteGenerator
             $scope = '';
         }
         $scope = $scope !== '' ? $scope : 'main, article, .entry-content, .content-stack, .post-body';
-        Filesystem::atomicWrite($this->rootPath . '/assets/wysite-content.css', str_replace('%SCOPE%', $scope, (string) file_get_contents($template)));
+        $compat = str_replace('%SCOPE%', $scope, (string) file_get_contents($template));
+        if (@file_get_contents($this->rootPath . '/assets/wysite-content.css') !== $compat) {
+            Filesystem::atomicWrite($this->rootPath . '/assets/wysite-content.css', $compat);
+        }
     }
 
     private function publishThemeAssets(string $themeId, string $css): string
@@ -1889,6 +1892,11 @@ final class SiteGenerator
             }
             $relative = substr(str_replace('\\', '/', $file->getPathname()), strlen($source) + 1);
             $destination = $this->rootPath . '/' . $target . '/' . AssetPolicy::safeRelativePath($relative);
+            // IMP-3: a copy that already matches (size, then hash) is left alone.
+            if (is_file($destination) && !is_link($destination) && filesize($destination) === $file->getSize()
+                && hash_file('sha256', $destination) === hash_file('sha256', $file->getPathname())) {
+                continue;
+            }
             Filesystem::ensureDirectory(dirname($destination));
             Filesystem::atomicWrite($destination, (string) file_get_contents($file->getPathname()));
         }

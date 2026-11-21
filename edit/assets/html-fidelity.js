@@ -9,7 +9,8 @@
 //   stay <b>/<i> rather than becoming <strong>/<em>.
 // - Elements the schema doesn't model (iframe, video, audio, picture, form,
 //   details, svg, custom elements, ...) become read-only `raw_block` /
-//   `raw_inline` atoms that serialize back verbatim.
+//   `raw_inline` atoms that serialize back verbatim. Plugin embeds
+//   (<div data-wysite-embed>, PLG-2) are verbatim `embed` block atoms.
 // - Inline content sitting directly in a block container (<div>text</div>,
 //   <li>text</li>, <figure><img></figure>) is wrapped in an *implicit* paragraph
 //   while editing and unwrapped again on save, so no <p> is invented.
@@ -26,6 +27,24 @@ const IMPLICIT = "data-wysite-implicit";
 const ORIGINAL_P = "data-wysite-p";
 const RAW_MARK = "data-wysite-raw";
 const SECTIONS = "data-wysite-sections";
+const EMBED_ATTR = "data-wysite-embed";
+
+/** Selector for plugin embeds (PLG-2): server-rendered islands the editor never edits. */
+export const EMBED_SELECTOR = `[${EMBED_ATTR}]`;
+
+/**
+ * The outermost plugin embed containing `node` (or `node` itself), or null.
+ * Section tools and selector saves use it so nothing ever reaches inside one.
+ */
+export function outermostEmbed(node) {
+  let current = node instanceof Element ? node : node?.parentElement;
+  let found = null;
+  while (current) {
+    if (current.hasAttribute?.(EMBED_ATTR)) found = current;
+    current = current.parentElement;
+  }
+  return found;
+}
 
 /** Always kept verbatim as read-only atoms. */
 const RAW_TAGS = new Set([
@@ -61,6 +80,24 @@ const KNOWN_TAGS = new Set([
 
 // ---------------------------------------------------------------------------
 // Attribute bag helpers
+
+/**
+ * A block-level plugin embed (<div data-wysite-embed>). Phrasing-tag embeds
+ * (a <span data-wysite-embed>) stay ordinary inline raw atoms.
+ */
+function isEmbedElement(node) {
+  return node.nodeType === Node.ELEMENT_NODE && node.hasAttribute(EMBED_ATTR) && !PHRASING_TAGS.has(node.tagName.toLowerCase());
+}
+
+/** Inside a textblock (<h2><div data-wysite-embed>), where a block atom can't sit. */
+function inTextblock(dom) {
+  for (let parent = dom.parentElement; parent; parent = parent.parentElement) {
+    const tag = parent.tagName.toLowerCase();
+    if (["p", "h1", "h2", "h3", "h4", "h5", "h6", "figcaption", "dt"].includes(tag)) return true;
+    if (!PHRASING_TAGS.has(tag)) return false;
+  }
+  return false;
+}
 
 /**
  * All attributes of `dom`, in source order and with their exact values. Modeled
@@ -267,6 +304,25 @@ export function buildSchema() {
     toDOM: (node) => rawPlaceholder(node.attrs.html),
   });
   nodes = nodes.addBefore("image", "raw_block", rawSpec(false));
+
+  // PLG-2: a plugin embed is a verbatim block atom too, but its own node type
+  // so the editor can show it with its "<label> · Edit · Remove" bar. Its
+  // markup is kept byte-for-byte; the server re-renders the inside on save.
+  nodes = nodes.addBefore("image", "embed", {
+    attrs: { html: { default: "" } },
+    atom: true,
+    selectable: true,
+    draggable: false,
+    isolating: true,
+    group: "block",
+    parseDOM: [{
+      tag: `[${RAW_MARK}][${EMBED_ATTR}]`,
+      priority: 110,
+      // In a heading/caption it falls through to the inline raw atom instead.
+      getAttrs: (dom) => (inTextblock(dom) ? false : { html: rawRegistry.get(dom.getAttribute(RAW_MARK)) ?? "" }),
+    }],
+    toDOM: (node) => rawPlaceholder(node.attrs.html),
+  });
   nodes = nodes.append({ raw_inline: rawSpec(true) });
 
   nodes = addListNodes(nodes, "paragraph block*", "block");
@@ -286,7 +342,8 @@ export function buildSchema() {
     })),
   }));
   nodes = nodes.update("list_item", keepAttrs({
-    content: "paragraph block*",
+    // An embed may open a list item (<li><div data-wysite-embed>) without being lifted out.
+    content: "(paragraph | embed) block*",
     defining: true,
     parseDOM: [{ tag: "li" }],
     toDOM: (node) => el("li", domAttrs(node)),
@@ -378,7 +435,7 @@ function rawPlaceholder(html) {
 // Pre-processing (before parse) and post-processing (after serialize)
 
 function isRawInlineCandidate(node) {
-  return node.nodeType === Node.ELEMENT_NODE && node.hasAttribute(RAW_MARK) && !["form", "details", "dialog", "fieldset", "template", "noscript", "style", "script", "link", "meta"].includes(node.tagName.toLowerCase());
+  return node.nodeType === Node.ELEMENT_NODE && node.hasAttribute(RAW_MARK) && !isEmbedElement(node) && !["form", "details", "dialog", "fieldset", "template", "noscript", "style", "script", "link", "meta"].includes(node.tagName.toLowerCase());
 }
 
 /**
@@ -401,7 +458,7 @@ function markRaw(root) {
   const walk = (parent) => {
     for (const child of Array.from(parent.children)) {
       const tag = child.tagName.toLowerCase();
-      if (RAW_TAGS.has(tag) || !KNOWN_TAGS.has(tag)) {
+      if (RAW_TAGS.has(tag) || !KNOWN_TAGS.has(tag) || isEmbedElement(child)) {
         const id = `r${rawRegistry.size + 1}-${Math.random().toString(36).slice(2, 8)}`;
         rawRegistry.set(id, child.outerHTML);
         child.setAttribute(RAW_MARK, id);

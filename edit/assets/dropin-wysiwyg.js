@@ -153,7 +153,7 @@ export const DropInWysiwyg = {
     if (!el) throw new Error("DropInWysiwyg.mount: target not found");
     if (el.__pmDropInMounted) return el.__pmDropInMounted;
 
-    const { EditorState, Plugin, PluginKey } = pm.state;
+    const { EditorState, Plugin, PluginKey, NodeSelection } = pm.state;
     const { EditorView, Decoration, DecorationSet } = pm.view;
 
     const { schema: basicSchema } = pm.basic;
@@ -228,6 +228,196 @@ export const DropInWysiwyg = {
         selectNode: () => dom.classList.add("is-selected"),
         deselectNode: () => dom.classList.remove("is-selected"),
       };
+    }
+
+    // ---------- Plugin embeds (PLG-2) ----------
+    // opts.embeds() resolves to the ?action=embeds-list items:
+    // [{ type, label, insertable, editPage, items: [{ id, label }] }].
+    let embedCatalog = [];
+    const embedViews = new Set();
+    const embedsLoaded = Promise.resolve()
+      .then(() => (opts.embeds ? opts.embeds() : []))
+      .then((list) => {
+        embedCatalog = Array.isArray(list) ? list : [];
+      }, () => {
+        embedCatalog = [];
+      })
+      .then(() => embedViews.forEach((refresh) => refresh()));
+
+    const embedDefinition = (type) => embedCatalog.find((entry) => entry.type === type) || null;
+
+    /** Type, id and emptiness of an embed's verbatim markup. */
+    function embedInfo(html) {
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      const element = template.content.firstElementChild;
+      return {
+        type: element?.getAttribute("data-wysite-embed") || "",
+        id: element?.getAttribute("data-embed-id") || "",
+        empty: !element || element.innerHTML.trim() === "",
+      };
+    }
+
+    /** The placeholder an inserted embed is saved as; the server renders its inside. */
+    function embedMarkup(type, id) {
+      const div = document.createElement("div");
+      div.className = "wysite-embed";
+      div.setAttribute("data-wysite-embed", type);
+      div.setAttribute("data-embed-id", id);
+      return div.outerHTML;
+    }
+
+    // The island shows its own rendered markup; clicking it selects it whole.
+    function embedNodeView(initialNode, view, getPos) {
+      let node = initialNode;
+      const dom = document.createElement("div");
+      dom.className = "pm-raw pm-embed";
+      dom.contentEditable = "false";
+      const content = document.createElement("div");
+      content.className = "pm-raw__content pm-embed__content";
+      const placeholder = document.createElement("div");
+      placeholder.className = "pm-embed__placeholder";
+      const bar = document.createElement("div");
+      bar.className = "pm-embed__bar";
+      const label = document.createElement("span");
+      label.className = "pm-embed__label";
+      const edit = document.createElement("a");
+      edit.className = "pm-embed__action";
+      edit.textContent = "Edit";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "pm-embed__action";
+      remove.textContent = "Remove";
+      const editSep = document.createTextNode(" · ");
+      bar.append(label, editSep, edit, document.createTextNode(" · "), remove);
+      dom.append(bar, content, placeholder);
+
+      remove.addEventListener("click", (event) => {
+        event.preventDefault();
+        const pos = getPos();
+        if (typeof pos !== "number") return;
+        const current = view.state.doc.nodeAt(pos);
+        if (!current || current.type !== schema.nodes.embed) return;
+        view.dispatch(view.state.tr.delete(pos, pos + current.nodeSize).scrollIntoView());
+        view.focus();
+      });
+
+      function render() {
+        const info = embedInfo(node.attrs.html);
+        const definition = embedDefinition(info.type);
+        const name = definition?.label || info.type || "Embed";
+        const item = definition?.items?.find((entry) => entry.id === info.id);
+        label.textContent = name;
+        dom.title = `${name} (${info.id || "no id"}): shown as the plugin renders it. Use Edit to change it.`;
+        if (definition?.editPage) {
+          const url = new URL(definition.editPage, document.baseURI);
+          if (info.id) url.searchParams.set("id", info.id);
+          edit.href = url.toString();
+          edit.hidden = false;
+          editSep.textContent = " · ";
+        } else {
+          edit.removeAttribute("href");
+          edit.hidden = true;
+          editSep.textContent = "";
+        }
+        content.innerHTML = node.attrs.html;
+        placeholder.hidden = !info.empty;
+        placeholder.textContent = `${name}${item ? `: ${item.label}` : info.id ? `: ${info.id}` : ""}. It appears here once you save.`;
+      }
+      render();
+      embedViews.add(render);
+
+      return {
+        dom,
+        update(next) {
+          if (next.type !== node.type) return false;
+          if (next.attrs.html !== node.attrs.html) {
+            node = next;
+            render();
+          }
+          node = next;
+          return true;
+        },
+        ignoreMutation: () => true,
+        // The bar's links and buttons work normally; the rest selects the node.
+        stopEvent: (event) => bar.contains(event.target),
+        selectNode: () => dom.classList.add("is-selected"),
+        deselectNode: () => dom.classList.remove("is-selected"),
+        destroy: () => embedViews.delete(render),
+      };
+    }
+
+    function insertEmbed(view, type, id) {
+      const node = schema.nodes.embed.create({ html: embedMarkup(type, id) });
+      view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+      view.focus();
+    }
+
+    // Chooser for which item (which gallery, ...) of an embed type to insert.
+    function promptEmbed(view, definition) {
+      ui.root.querySelector(".pm-embed-dialog")?.remove();
+      const dialog = document.createElement("div");
+      dialog.className = "pm-link-dialog pm-embed-dialog";
+      const heading = document.createElement("div");
+      const items = Array.isArray(definition.items) ? definition.items : [];
+      const row = document.createElement("div");
+      row.className = "pm-link-dialog__row";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "pm-btn";
+      cancel.textContent = "Cancel";
+      const close = () => {
+        dialog.remove();
+        view.focus();
+      };
+      cancel.addEventListener("click", close);
+
+      let select = null;
+      if (items.length) {
+        heading.textContent = `Insert ${definition.label}: choose which one`;
+        select = document.createElement("select");
+        select.setAttribute("aria-label", `Which ${definition.label}`);
+        items.forEach((item) => {
+          const option = document.createElement("option");
+          option.value = item.id;
+          option.textContent = item.label || item.id;
+          select.appendChild(option);
+        });
+        const ok = document.createElement("button");
+        ok.type = "button";
+        ok.className = "pm-btn pm-btn--save";
+        ok.textContent = "Insert";
+        const apply = () => {
+          const id = select.value;
+          dialog.remove();
+          if (id) insertEmbed(view, definition.type, id);
+        };
+        ok.addEventListener("click", apply);
+        select.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            apply();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }
+        });
+        row.append(ok, cancel);
+        dialog.append(heading, select, row);
+      } else {
+        heading.textContent = `There is no ${definition.label} to insert yet.`;
+        if (definition.editPage) {
+          const create = document.createElement("a");
+          create.href = definition.editPage;
+          create.textContent = `Create one in ${definition.label}`;
+          row.append(create);
+        }
+        row.append(cancel);
+        dialog.append(heading, row);
+      }
+      ui.toolbar.insertAdjacentElement("afterend", dialog);
+      (select || cancel).focus();
     }
 
     // ---------- Image placeholder plugin ----------
@@ -960,6 +1150,35 @@ export const DropInWysiwyg = {
       add("moveUp", "Move block up (Alt+Shift+↑)", () => moveBlock(-1));
       add("moveDown", "Move block down (Alt+Shift+↓)", () => moveBlock(1));
 
+      // PLG-2: "Insert ▸ <plugin>" for every insertable embed, once the list is in.
+      embedsLoaded.then(() => {
+        const insertable = embedCatalog.filter((entry) => entry.insertable && entry.type);
+        if (!insertable.length) return;
+        addSep();
+        const insertSelect = document.createElement("select");
+        insertSelect.className = "pm-btn pm-insert";
+        insertSelect.title = "Insert";
+        insertSelect.setAttribute("aria-label", "Insert a plugin embed");
+        const first = document.createElement("option");
+        first.value = "";
+        first.textContent = "Insert…";
+        insertSelect.appendChild(first);
+        insertable.forEach((entry) => {
+          const option = document.createElement("option");
+          option.value = entry.type;
+          option.textContent = `Insert ▸ ${entry.label || entry.type}`;
+          insertSelect.appendChild(option);
+        });
+        insertSelect.addEventListener("change", () => {
+          const definition = embedDefinition(insertSelect.value);
+          insertSelect.value = "";
+          if (definition) promptEmbed(view, definition);
+        });
+        insertSelect.disabled = sourceMode;
+        ui.toolbar.appendChild(insertSelect);
+        registerControl(insertSelect);
+      });
+
       function updateToolbar() {
         controls.forEach(({ control, allowWhenSource }) => {
           control.disabled = sourceMode && !allowWhenSource;
@@ -994,6 +1213,7 @@ export const DropInWysiwyg = {
       nodeViews: {
         raw_block: (node) => rawNodeView(node),
         raw_inline: (node) => rawNodeView(node),
+        embed: (node, nodeView, getPos) => embedNodeView(node, nodeView, getPos),
       },
       dispatchTransaction(tr) {
         const newState = view.state.apply(tr);
@@ -1007,8 +1227,28 @@ export const DropInWysiwyg = {
       root: ui.root,
       view,
       updateToolbar: null,
+      // Resolves once opts.embeds() has answered and the Insert menu is built.
+      embedsReady: embedsLoaded,
 
       isDirty,
+
+      /** Select the embed island whose rendered markup contains `element`. */
+      selectEmbedElement(element) {
+        let found = null;
+        view.state.doc.descendants((node, pos) => {
+          if (found !== null) return false;
+          if (node.type === schema.nodes.embed) {
+            const dom = view.nodeDOM(pos);
+            if (dom && (dom === element || dom.contains(element))) found = pos;
+            return false;
+          }
+          return true;
+        });
+        if (found === null) return false;
+        view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, found)).scrollIntoView());
+        view.focus();
+        return true;
+      },
 
       async save() {
         let html;
@@ -1089,7 +1329,7 @@ export const DropInWysiwyg = {
     }
     function shortcutKeys(event) {
       if (event.target instanceof Element && event.target.closest(".pm-link-dialog")) {
-        return; // the link dialog handles its own Enter/Escape
+        return; // the link and embed dialogs handle their own Enter/Escape
       }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
         event.preventDefault();

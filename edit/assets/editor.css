@@ -1054,3 +1054,26 @@ a.wysite-nav__logout {
   font-size: 0.85em;
   font-weight: 600;
 }
+
+/* PLG-2: a plugin embed in the editor is shown as it renders, with a small bar.
+   Not scoped to .pm-dropin, so it also applies while editing in place. */
+.pm-embed { position: relative; outline: 1px dashed rgba(59, 130, 246, 0.55); outline-offset: 2px; cursor: default; }
+.pm-embed.is-selected { outline: 2px solid #3b82f6; }
+.pm-embed .pm-embed__content { pointer-events: none; }
+.pm-embed__bar {
+  position: absolute; top: -12px; left: 6px; z-index: 2; display: inline-flex; align-items: center; gap: 2px;
+  padding: 1px 8px; border-radius: 6px; background: #1e3a8a; color: #fff; -webkit-text-fill-color: #fff;
+  font: 600 11px/1.6 system-ui, sans-serif; letter-spacing: 0; text-transform: none; white-space: nowrap;
+}
+.pm-embed__bar .pm-embed__action {
+  all: unset; cursor: pointer; color: #fff; -webkit-text-fill-color: #fff; text-decoration: underline;
+  font: inherit; padding: 0 2px;
+}
+.pm-embed__bar .pm-embed__action[hidden] { display: none; }
+.pm-embed__bar .pm-embed__action:focus-visible { outline: 2px solid #93c5fd; border-radius: 3px; }
+.pm-embed__placeholder {
+  padding: 18px 14px; border: 1px dashed rgba(30, 58, 138, 0.5); border-radius: 8px;
+  background: rgba(219, 234, 254, 0.5); color: #1e3a8a; font: 14px/1.4 system-ui, sans-serif;
+}
+.pm-embed__placeholder[hidden] { display: none; }
+.pm-embed-dialog select { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid rgba(0, 0, 0, 0.2); border-radius: 8px; font: inherit; color: #111827; background: #fff; }

@@ -3804,6 +3804,10 @@ final class ExternalSiteImporter
                 $replacement = '/' . ltrim((string) $localPath, '/');
                 $next = str_replace($this->referenceVariants((string) $url), $replacement, $next);
             }
+            // IMP-6: sized copies (name-1024x683.jpg, name-scaled.jpg) resolve to the mirrored original.
+            foreach ($this->sizedVariantReferences($next) as $variantUrl => $localPath) {
+                $next = str_replace($variantUrl, '/' . ltrim($localPath, '/'), $next);
+            }
 
             if ($next !== $contents) {
                 Filesystem::writeSitePage($fullPath, $next);
@@ -3812,6 +3816,45 @@ final class ExternalSiteImporter
         }
 
         return $updated;
+    }
+
+    /**
+     * IMP-6: WordPress size siblings (name-WxH.ext, name-scaled.ext) found in
+     * $contents whose un-suffixed original is already mirrored, as
+     * reference text => local path. The siblings are recorded as aliases of the
+     * kept file, so no download is needed.
+     *
+     * @return array<string, string>
+     */
+    private function sizedVariantReferences(string $contents): array
+    {
+        if (preg_match_all('~(?:https?:)?//[^\s"\'<>()\\\\,]+?-(?:\d{1,5}x\d{1,5}|scaled)\.[A-Za-z0-9]{2,5}(?=$|[\s"\'<>(),\\\\?#])~i', $contents, $matches) < 1) {
+            return [];
+        }
+
+        $canon = $this->canon();
+        $index = $this->assetIndex();
+        $found = [];
+        foreach (array_unique($matches[0]) as $reference) {
+            $absolute = str_starts_with($reference, '//') ? 'https:' . $reference : $reference;
+            $original = $this->wordPressOriginalUrl($absolute);
+            if ($original === null) {
+                continue;
+            }
+            $entry = $index->lookup($canon->asset($original));
+            if ($entry === null) {
+                continue;
+            }
+            $found[$reference] = (string) $entry['path'];
+            $index->addAlias($canon->asset($original), $absolute);
+        }
+        if ($found !== []) {
+            $index->save();
+        }
+        // Longest first so a reference that contains another is replaced whole.
+        uksort($found, static fn(string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        return $found;
     }
 
     private function referenceVariants(string $url): array

@@ -30,6 +30,7 @@ final class SiteSettings
         'keep_imported_scripts' => false,
         'import_ignore_params' => '',
         'import_prefer_originals' => true,
+        'import_image_variants' => 'largest',
         'public_csp' => true,
         'stage_imports' => true,
         'search_url' => '',
@@ -182,6 +183,9 @@ final class SiteSettings
             case 'keep_imported_scripts':
             case 'checklist_dismissed':
                 return (bool) $value;
+
+            case 'import_image_variants':
+                return $value === 'all' ? 'all' : 'largest';
 
             case 'url_style':
                 return in_array($value, ['folder', 'flat'], true) ? $value : 'folder';

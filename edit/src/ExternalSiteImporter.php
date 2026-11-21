@@ -14,6 +14,8 @@ final class ExternalSiteImporter
     private const IMPORT_EXECUTION_SECONDS = 900;
     private const MAX_INTERRUPTED_ATTEMPTS = 2;
     private const HTML_FETCH_TIMEOUT_SECONDS = 10;
+    private const MAX_SITEMAP_FILES = 60;
+    private const MAX_SITEMAP_URLS = 50000;
     private const ASSET_FETCH_TIMEOUT_SECONDS = 8;
     private const LARGE_ASSET_FETCH_TIMEOUT_SECONDS = 180;
     private const MAX_HTML_BYTES = 8_388_608;
@@ -68,6 +70,11 @@ final class ExternalSiteImporter
     private array $pageAssets = [];
 
     private bool $keepScripts = false;
+    /** Set while a job runs: null outside a job (scripts are mirrored as before). */
+    private ?bool $jobKeepsScripts = null;
+    /** IMP-1: 'largest' (one file per image) or 'all' (every srcset size). */
+    private string $imageVariants = 'largest';
+    private ?string $jobImageVariants = null;
 
     /** @var (callable(string $url, array $headers): array{status:int, headers:array<string,string>, body:string})|null */
     private $transport = null;
@@ -252,6 +259,17 @@ final class ExternalSiteImporter
     }
 
     /** The site-wide default, used when an import doesn't choose for itself. */
+    /** IMP-1: how many sizes of each image an import keeps ('largest' | 'all'). */
+    public function setImageVariants(string $mode): void
+    {
+        $this->imageVariants = $mode === 'all' ? 'all' : 'largest';
+    }
+
+    public function imageVariants(): string
+    {
+        return $this->jobImageVariants ?? $this->imageVariants;
+    }
+
     public function keepsScripts(): bool
     {
         return $this->keepScripts;
@@ -598,8 +616,11 @@ final class ExternalSiteImporter
      * edit/storage/import-jobs/<id>.json so the browser can drive the import in
      * short batches (no single request has to outlive proxy/FPM timeouts) and an
      * interrupted import can be resumed.
+     *
+     * $maxPages: 0 (or less) means no limit. $options: 'known_urls' (string with
+     * one URL per line, or a list; queued first), 'seed_sitemaps' (default true).
      */
-    public function startImportJob(string $startUrl, int $maxPages = 50, bool $overwrite = false, ?bool $keepScripts = null): string
+    public function startImportJob(string $startUrl, int $maxPages = 50, bool $overwrite = false, ?bool $keepScripts = null, array $options = []): string
     {
         $startUrl = $this->normalizeHttpUrl($startUrl);
         $startHost = strtolower((string) parse_url($startUrl, PHP_URL_HOST));
@@ -610,10 +631,17 @@ final class ExternalSiteImporter
         $this->saveJob($id, [
             'id' => $id,
             'start_url' => $startUrl,
-            'max_pages' => max(1, min(500, $maxPages)),
+            // 0 = no limit (the byte budget and free-disk guard still apply).
+            'max_pages' => max(0, $maxPages),
+            'known_urls' => $this->knownUrlLines($options['known_urls'] ?? ''),
+            'seed_sitemaps' => (bool) ($options['seed_sitemaps'] ?? true),
+            'seeded' => false,
+            'inventory' => [],
+            'sitemaps' => [],
             'overwrite' => $overwrite,
             // Fixed at start so every batch of a resumed job treats scripts alike.
             'keep_scripts' => $keepScripts ?? $this->keepScripts,
+            'image_variants' => $this->imageVariants,
             'staged' => $this->stageImports,
             'source_hosts' => $sourceHosts,
             'created_at' => gmdate('c'),
@@ -666,6 +694,8 @@ final class ExternalSiteImporter
             $maxPages = (int) $state['max_pages'];
             $overwrite = (bool) $state['overwrite'];
             $keepScripts = (bool) ($state['keep_scripts'] ?? $this->keepScripts);
+            $this->jobKeepsScripts = $keepScripts;
+            $this->jobImageVariants = ($state['image_variants'] ?? $this->imageVariants) === 'all' ? 'all' : 'largest';
             $sourceHosts = (array) $state['source_hosts'];
             $canon = $this->canon = new UrlCanonicalizer($sourceHosts, $this->ignoredParams, $this->preferOriginals);
             $staged = !empty($state['staged']);
@@ -725,6 +755,13 @@ final class ExternalSiteImporter
                     $queued[$linkKey] = true;
                 }
             };
+            $track = function (string $url, string $status, string $reason = '') use (&$state, $canon): void {
+                $key = $canon->page($url);
+                if (isset($state['inventory'][$key])) {
+                    $state['inventory'][$key]['status'] = $status;
+                    $state['inventory'][$key]['reason'] = $reason;
+                }
+            };
             $lastCheckpoint = 0.0;
 
             if (empty($state['started'])) {
@@ -732,6 +769,12 @@ final class ExternalSiteImporter
                 $progress('start', ['url' => $startUrl]);
             } else {
                 $progress('resume', ['url' => $startUrl]);
+            }
+
+            if (empty($state['seeded'])) {
+                $this->seedImportQueue($state, $canon, $sourceHosts);
+                $state['seeded'] = true;
+                $this->saveJob($id, $state);
             }
 
             // A previous batch was cut off (host/proxy time limit, dropped
@@ -744,6 +787,7 @@ final class ExternalSiteImporter
                 $state['interrupted'][$interrupted] = $attempts;
                 if ($attempts >= self::MAX_INTERRUPTED_ATTEMPTS) {
                     $failed[] = $interrupted . ' - The server stopped twice while importing this URL (likely a host time limit).';
+                    $track($interrupted, 'failed', 'The server stopped twice while importing this URL (likely a host time limit).');
                     $progress('page_failed', ['url' => $interrupted, 'message' => 'Gave up after the server stopped twice while importing it.']);
                 } else {
                     unset($seen[$canon->page($interrupted)]);
@@ -764,9 +808,10 @@ final class ExternalSiteImporter
                     continue;
                 }
 
-                if ($pagesVisited >= $maxPages && !$this->isQueuedResourceCandidate($url)) {
+                if ($maxPages > 0 && $pagesVisited >= $maxPages && !$this->isQueuedResourceCandidate($url)) {
                     $seen[$urlKey] = true;
                     $limitSkipped[] = $url;
+                    $track($url, 'skipped', 'The HTML page limit was reached.');
                     $progress('page_skipped_limit', ['url' => $url, 'message' => 'Skipped because the HTML page limit was reached.']);
                     continue;
                 }
@@ -785,18 +830,34 @@ final class ExternalSiteImporter
                     $lastCheckpoint = microtime(true);
                 }
                 $progress('page_start', ['url' => $url]);
+                $outcome = ['fetched', ''];
 
                 try {
                     if ($this->isNonEssentialWordPressUrl($url)) {
                         $message = 'Skipped WordPress-specific endpoint.';
                         $this->recordSkippedUrl($nonEssentialSkipped, $url, $message);
                         $progress('page_skipped_nonessential', ['url' => $url, 'message' => $message]);
+                        $outcome = ['skipped', $message];
                         continue;
                     }
 
                     $fetched = $this->fetchImportableDocument($url);
-                    $relativePath = $this->localDocumentPathForUrl($url, (string) $fetched['content_type']);
+                    $relativePath = $this->localDocumentPathForUrl((string) $fetched['url'], (string) $fetched['content_type']);
                     $aliasPath = '';
+                    $urlQuery = (string) parse_url($url, PHP_URL_QUERY);
+                    // FIX-4: key "seen" on the final URL after redirects too, so a
+                    // WordPress 301 from ?p=N to the permalink costs one request.
+                    $finalKey = $canon->page((string) $fetched['url']);
+                    if ($finalKey !== $urlKey) {
+                        if (isset($seen[$finalKey]) || isset($visitedLocalPaths[$this->localPathForUrl((string) $fetched['url'])])) {
+                            $this->recordAliasRedirect($queryRedirects, $url, $this->localPathForUrl((string) $fetched['url']));
+                            $outcome = ['skipped', 'Redirects to a page already saved.'];
+                            $duplicates[] = $this->localPathForUrl((string) $fetched['url']);
+                            $progress('page_duplicate', ['url' => $url, 'path' => $this->localPathForUrl((string) $fetched['url'])]);
+                            continue;
+                        }
+                        $seen[$finalKey] = true;
+                    }
                     // IMP-3: a page that names another URL as canonical (?p=123,
                     // ?replytocom=…, an old slug) is the same page: store it once
                     // under the canonical address and redirect the alias there.
@@ -808,11 +869,14 @@ final class ExternalSiteImporter
                         $canonicalPath = $this->localPathForUrl($canonicalHref);
                         if ($canonicalPath !== $relativePath) {
                             if (isset($seen[$canonicalKey]) || isset($visitedLocalPaths[$canonicalPath]) || isset($queued[$canonicalKey])) {
-                                if ($this->writePageRedirectStub($relativePath, $canonicalPath, $overwrite)) {
+                                // FIX-4: a query-string alias gets only a server redirect,
+                                // never a stub file a static server cannot route to.
+                                if ($urlQuery === '' && $this->writePageRedirectStub($relativePath, $canonicalPath, $overwrite)) {
                                     $resourcesSaved[] = $relativePath;
                                 }
                                 $this->recordAliasRedirect($queryRedirects, $url, $canonicalPath);
                                 $duplicates[] = $relativePath;
+                                $outcome = ['skipped', 'Same page as ' . $canonicalPath . '.'];
                                 $progress('page_duplicate', ['url' => $url, 'path' => $relativePath, 'canonical' => $canonicalPath]);
                                 continue;
                             }
@@ -823,6 +887,7 @@ final class ExternalSiteImporter
                     }
                     if (isset($visitedLocalPaths[$relativePath])) {
                         $duplicates[] = $relativePath;
+                        $outcome = ['skipped', 'Same page as ' . $relativePath . ', already saved.'];
                         $progress('page_duplicate', ['url' => $url, 'path' => $relativePath]);
                         continue;
                     }
@@ -883,7 +948,7 @@ final class ExternalSiteImporter
                         }
                         Filesystem::writeSitePage($target, $keepScripts ? $rewritten['html'] : Sanitizer::document($rewritten['html']));
                         $saved[] = $relativePath;
-                        if ($aliasPath !== '' && $this->writePageRedirectStub($aliasPath, $relativePath, $overwrite)) {
+                        if ($aliasPath !== '' && $urlQuery === '' && $this->writePageRedirectStub($aliasPath, $relativePath, $overwrite)) {
                             $resourcesSaved[] = $aliasPath;
                         }
                         $sourceQuery = (string) parse_url($url, PHP_URL_QUERY);
@@ -942,6 +1007,7 @@ final class ExternalSiteImporter
                     $message = $error->getMessage();
                     if (str_starts_with($message, 'Skipping non-essential response')) {
                         $this->recordSkippedUrl($nonEssentialSkipped, $url, $message);
+                        $outcome = ['skipped', $message];
                         $progress('page_skipped_nonessential', ['url' => $url, 'message' => $message]);
                     } elseif ($this->shouldMirrorDocumentFetchFailure($url, $message)) {
                         $assetPath = $this->mirrorAsset($url, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
@@ -954,8 +1020,11 @@ final class ExternalSiteImporter
                         }
                     } else {
                         $failed[] = $url . ' - ' . $message;
+                        $outcome = ['failed', $message];
                         $progress('page_failed', ['url' => $url, 'message' => $message]);
                     }
+                } finally {
+                    $track($url, $outcome[0], $outcome[1]);
                 }
             }
 
@@ -1018,14 +1087,208 @@ final class ExternalSiteImporter
             $state['bytes_used'] = $this->bytesUsed;
             $state['updated_at'] = gmdate('c');
             // Keep only the summary once finished; the queue/maps can be large.
-            $this->saveJob($id, array_intersect_key($state, array_flip(['id', 'start_url', 'max_pages', 'created_at', 'updated_at', 'done', 'result', 'saved', 'keep_scripts', 'source_hosts'])));
+            $this->saveJob($id, array_intersect_key($state, array_flip(['id', 'start_url', 'max_pages', 'created_at', 'updated_at', 'done', 'result', 'saved', 'keep_scripts', 'source_hosts', 'inventory', 'sitemaps'])));
             $progress('complete', ['result' => $result]);
 
             return ['done' => true, 'job' => $id, 'result' => $result, 'queued' => 0, 'saved' => count($saved)];
         } finally {
             $this->progressCallback = $previousProgressCallback;
+            $this->jobKeepsScripts = null;
+            $this->jobImageVariants = null;
             $this->pageRoot = null;
         }
+    }
+
+    /** Split a "known pages" textarea (one URL per line) into trimmed, non-empty lines. */
+    private function knownUrlLines(string|array $known): array
+    {
+        $lines = is_array($known) ? $known : preg_split('/\R/', $known);
+        $out = [];
+        foreach ($lines ?: [] as $line) {
+            $line = trim((string) $line);
+            if ($line !== '' && !str_starts_with($line, '#')) {
+                $out[$line] = $line;
+            }
+        }
+
+        return array_slice(array_values($out), 0, 5000);
+    }
+
+    /**
+     * IMP-7: put the explicit "known pages" first, then every same-site page
+     * listed by the site's sitemaps (robots.txt, /wp-sitemap.xml,
+     * /sitemap_index.xml, /sitemap.xml, nested indexes), into the queue, and
+     * start an inventory entry for each so the outcome can be shown later.
+     */
+    private function seedImportQueue(array &$state, UrlCanonicalizer $canon, array $sourceHosts): void
+    {
+        $state['inventory'] ??= [];
+        $state['sitemaps'] ??= [];
+        $startUrl = (string) $state['start_url'];
+        $origin = (string) parse_url($startUrl, PHP_URL_SCHEME) . '://' . (string) parse_url($startUrl, PHP_URL_HOST)
+            . (parse_url($startUrl, PHP_URL_PORT) ? ':' . parse_url($startUrl, PHP_URL_PORT) : '');
+
+        $known = [];
+        foreach ((array) ($state['known_urls'] ?? []) as $line) {
+            $line = (string) $line;
+            $url = preg_match('~^(https?://|/(?!/))\S+$~i', $line) === 1 ? $this->absolutizeUrl($line, $startUrl) : null;
+            $key = $url !== null ? $canon->page($url) : $line;
+            if ($url === null || !in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+                $state['inventory'][$key] = ['url' => $line, 'origin' => 'known', 'status' => 'skipped', 'reason' => 'Not a valid web address.'];
+            } elseif (!$this->hostMatches($sourceHosts, strtolower((string) parse_url($url, PHP_URL_HOST)))) {
+                $state['inventory'][$key] = ['url' => $url, 'origin' => 'known', 'status' => 'skipped', 'reason' => 'Not on the source site.'];
+            } else {
+                $state['inventory'][$key] = ['url' => $url, 'origin' => 'known', 'status' => 'queued', 'reason' => ''];
+                $known[$key] = $url;
+            }
+        }
+        $fresh = [];
+        foreach ($known as $key => $url) {
+            if (!isset($state['queued'][$key]) && !isset($state['seen'][$key])) {
+                $fresh[] = $url;
+                $state['queued'][$key] = true;
+            }
+        }
+        array_splice($state['queue'], min(1, count($state['queue'])), 0, $fresh);
+
+        if (array_key_exists('seed_sitemaps', $state) && !$state['seed_sitemaps']) {
+            return;
+        }
+
+        $sitemapUrls = [];
+        try {
+            $robots = $this->fetchUrlBody($origin . '/robots.txt', self::HTML_FETCH_TIMEOUT_SECONDS, 524_288, "Accept: text/plain,*/*;q=0.1\r\n");
+            if (preg_match_all('/^\s*sitemap\s*:\s*(\S+)/im', (string) $robots['body'], $m) > 0) {
+                foreach ($m[1] as $sitemapUrl) {
+                    $sitemapUrls[] = $sitemapUrl;
+                }
+            }
+        } catch (RuntimeException) {
+            // No robots.txt (or unreachable): fall through to the well-known locations.
+        }
+        foreach (['/wp-sitemap.xml', '/sitemap_index.xml', '/sitemap.xml'] as $path) {
+            $sitemapUrls[] = $origin . $path;
+        }
+
+        $pending = [];
+        foreach ($sitemapUrls as $sitemapUrl) {
+            $abs = $this->absolutizeUrl($sitemapUrl, $origin . '/');
+            if ($abs !== null) {
+                $pending[$this->withoutFragment($abs)] = 0;
+            }
+        }
+        $found = 0;
+        while ($pending !== [] && count($state['sitemaps']) < self::MAX_SITEMAP_FILES && $found < self::MAX_SITEMAP_URLS) {
+            $sitemapUrl = (string) array_key_first($pending);
+            $depth = $pending[$sitemapUrl];
+            unset($pending[$sitemapUrl]);
+            if (isset($state['sitemaps'][$sitemapUrl])) {
+                continue;
+            }
+            if (!$this->hostMatches($sourceHosts, strtolower((string) parse_url($sitemapUrl, PHP_URL_HOST)))) {
+                $state['sitemaps'][$sitemapUrl] = ['status' => 'skipped', 'reason' => 'Not on the source site.', 'urls' => 0];
+                continue;
+            }
+            $this->refreshExecutionBudget();
+            try {
+                $response = $this->fetchUrlBody($sitemapUrl, 20, 16_777_216, "Accept: application/xml,text/xml,text/plain;q=0.9,*/*;q=0.1\r\n");
+            } catch (RuntimeException $error) {
+                $notFound = str_contains($error->getMessage(), 'HTTP 404') || str_contains($error->getMessage(), 'HTTP 410');
+                $state['sitemaps'][$sitemapUrl] = ['status' => $notFound ? 'skipped' : 'failed', 'reason' => $notFound ? 'No sitemap at this address.' : $error->getMessage(), 'urls' => 0];
+                continue;
+            }
+            $body = (string) $response['body'];
+            if (str_starts_with($body, "\x1f\x8b")) {
+                $body = (string) @gzdecode($body, 33_554_432);
+            }
+            [$pages, $nested] = $this->parseSitemap($body);
+            if ($pages === null) {
+                $state['sitemaps'][$sitemapUrl] = ['status' => 'skipped', 'reason' => 'Not a sitemap.', 'urls' => 0];
+                continue;
+            }
+            $count = 0;
+            foreach ($pages as $pageUrl) {
+                $abs = $this->absolutizeUrl($pageUrl, $sitemapUrl);
+                if ($abs === null || !in_array(strtolower((string) parse_url($abs, PHP_URL_SCHEME)), ['http', 'https'], true)
+                    || !$this->hostMatches($sourceHosts, strtolower((string) parse_url($abs, PHP_URL_HOST)))) {
+                    continue;
+                }
+                $abs = $this->withoutFragment($abs);
+                $key = $canon->page($abs);
+                $count++;
+                if (!isset($state['inventory'][$key])) {
+                    $state['inventory'][$key] = ['url' => $abs, 'origin' => 'sitemap', 'status' => 'queued', 'reason' => ''];
+                }
+                if (!isset($state['queued'][$key]) && !isset($state['seen'][$key])) {
+                    $state['queue'][] = $abs;
+                    $state['queued'][$key] = true;
+                }
+                if (++$found >= self::MAX_SITEMAP_URLS) {
+                    break;
+                }
+            }
+            $state['sitemaps'][$sitemapUrl] = ['status' => 'fetched', 'reason' => '', 'urls' => $count];
+            if ($depth < 3) {
+                foreach ($nested as $child) {
+                    $abs = $this->absolutizeUrl($child, $sitemapUrl);
+                    if ($abs !== null) {
+                        $pending[$this->withoutFragment($abs)] ??= $depth + 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Page URLs and child-sitemap URLs of a sitemap or sitemap index.
+     *
+     * @return array{0: string[]|null, 1: string[]} [null, []] when the body is not a sitemap
+     */
+    private function parseSitemap(string $body): array
+    {
+        if ($body === '' || stripos($body, '<!ENTITY') !== false) {
+            return [null, []];
+        }
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $xml = simplexml_load_string($body, \SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOCDATA);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        if (!$xml instanceof \SimpleXMLElement || !in_array($xml->getName(), ['urlset', 'sitemapindex'], true)) {
+            return [null, []];
+        }
+        $locs = static function (string $parent) use ($xml): array {
+            $out = [];
+            foreach ($xml->xpath('/*/*[local-name()="' . $parent . '"]/*[local-name()="loc"]') ?: [] as $loc) {
+                $value = trim((string) $loc);
+                if ($value !== '') {
+                    $out[] = $value;
+                }
+            }
+            return $out;
+        };
+
+        return [$locs('url'), $locs('sitemap')];
+    }
+
+    /**
+     * IMP-7: every seeded or explicit URL of a job with what happened to it:
+     * fetched, failed (with the reason), skipped (with the reason) or still queued.
+     *
+     * @return array{pages: array<int, array{url:string, origin:string, status:string, reason:string}>, sitemaps: array<string, array>, counts: array<string,int>}
+     */
+    public function importJobInventory(string $id): array
+    {
+        $job = $this->loadJob($id);
+        $pages = array_values((array) ($job['inventory'] ?? []));
+        $counts = ['fetched' => 0, 'failed' => 0, 'skipped' => 0, 'queued' => 0];
+        foreach ($pages as $row) {
+            $counts[$row['status']] = ($counts[$row['status']] ?? 0) + 1;
+        }
+
+        return ['pages' => $pages, 'sitemaps' => (array) ($job['sitemaps'] ?? []), 'counts' => $counts];
     }
 
     /** Unfinished crawl jobs, newest first (for the Manager's Resume list). */
@@ -1120,6 +1383,7 @@ final class ExternalSiteImporter
 
         $toUrl = $toPath === 'index.html' ? '/' : '/' . (str_ends_with($toPath, '/index.html') ? substr($toPath, 0, -strlen('index.html')) : $toPath);
         $html = '<!doctype html><html><head><meta charset="utf-8">'
+            . '<!-- WYSITE:REDIRECT to="' . h($toPath) . '" -->'
             . '<link rel="canonical" href="' . h($toUrl) . '">'
             . '<meta http-equiv="refresh" content="0; url=' . h($toUrl) . '">'
             . '<title>Redirecting</title></head><body>'
@@ -1704,6 +1968,18 @@ final class ExternalSiteImporter
             }
         }
 
+        // IMP-1: one file per image; elements handled here skip the per-URL pass.
+        $collapsed = new \SplObjectStorage();
+        if ($this->imageVariants() === 'largest') {
+            foreach (['img', 'source'] as $tag) {
+                foreach ($dom->getElementsByTagName($tag) as $element) {
+                    if ($element instanceof DOMElement && $this->collapseImageVariants($element, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)) {
+                        $collapsed->attach($element);
+                    }
+                }
+            }
+        }
+
         foreach ([
             ['script', 'src'],
             ['img', 'src'],
@@ -1716,8 +1992,11 @@ final class ExternalSiteImporter
             ['video', 'poster'],
             ['object', 'data'],
         ] as [$tag, $attribute]) {
+            if ($tag === 'script' && $this->jobKeepsScripts === false) {
+                continue; // IMP-2: the sanitizer removes these tags, so don't download them
+            }
             foreach ($dom->getElementsByTagName($tag) as $element) {
-                if ($element instanceof DOMElement) {
+                if ($element instanceof DOMElement && !$collapsed->contains($element)) {
                     $this->rewriteUrlAttribute($element, $attribute, 'asset', $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $pageLinks, $nonEssentialSkipped);
                 }
             }
@@ -1744,6 +2023,10 @@ final class ExternalSiteImporter
                 $wordPressOnlyLinks[] = $element;
                 continue;
             }
+            if ($this->jobKeepsScripts === false
+                && (str_contains($rel, 'modulepreload') || (str_contains($rel, 'preload') && strtolower($element->getAttribute('as')) === 'script'))) {
+                continue; // IMP-2
+            }
             if (preg_match('/\b(canonical|alternate|archives|index)\b/', $rel) === 1) {
                 $mode = 'page';
             } elseif (preg_match('/\b(stylesheet|icon|apple-touch-icon|manifest|preload|modulepreload)\b/', $rel) === 1) {
@@ -1762,7 +2045,7 @@ final class ExternalSiteImporter
 
         foreach (['img', 'source'] as $tag) {
             foreach ($dom->getElementsByTagName($tag) as $element) {
-                if ($element instanceof DOMElement && $element->hasAttribute('srcset')) {
+                if ($element instanceof DOMElement && $element->hasAttribute('srcset') && !$collapsed->contains($element)) {
                     $element->setAttribute(
                         'srcset',
                         $this->rewriteSrcset($element->getAttribute('srcset'), $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)
@@ -1793,7 +2076,9 @@ final class ExternalSiteImporter
         }
 
         $this->rewriteGenericElementUrlAttributes($dom, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped, $pageLinks);
-        $this->rewriteInlineScriptUrlReferences($dom, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped, $pageLinks);
+        if ($this->jobKeepsScripts !== false) {
+            $this->rewriteInlineScriptUrlReferences($dom, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed, $nonEssentialSkipped, $pageLinks);
+        }
         $this->removeBaseElements($dom);
         $outputHtml = $this->stripDomEncodingHack($dom->saveHTML() ?: $html);
         $links = array_keys($pageLinks);
@@ -1906,6 +2191,187 @@ final class ExternalSiteImporter
         return $assetPath !== null ? '/' . $assetPath . $this->fragmentSuffix($absoluteUrl) : null;
     }
 
+    /** The un-suffixed original of a WordPress sized image URL (name-300x200.jpg, name-scaled.jpg), or null. */
+    private function wordPressOriginalUrl(string $url): ?string
+    {
+        $parts = parse_url($url);
+        $path = is_array($parts) ? (string) ($parts['path'] ?? '') : '';
+        if (!is_array($parts) || empty($parts['host']) || preg_match('~^(.*)-(?:\d{1,5}x\d{1,5}|scaled)(\.[A-Za-z0-9]{2,5})$~', $path, $m) !== 1) {
+            return null;
+        }
+
+        return ($parts['scheme'] ?? 'https') . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            . $m[1] . $m[2] . (isset($parts['query']) ? '?' . $parts['query'] : '');
+    }
+
+    private function imageCandidateWidth(string $url, string $descriptor): int
+    {
+        if (preg_match('/^(\d+)w$/i', $descriptor, $m) === 1) {
+            return (int) $m[1];
+        }
+        if (preg_match('/^(\d+(?:\.\d+)?)x$/i', $descriptor, $m) === 1) {
+            return (int) round((float) $m[1] * 1000);
+        }
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        if (preg_match('~-(\d{1,5})x\d{1,5}\.[A-Za-z0-9]{2,5}$~', $path, $m) === 1) {
+            return (int) $m[1];
+        }
+
+        return preg_match('~-scaled\.[A-Za-z0-9]{2,5}$~', $path) === 1 ? 2560 : 0;
+    }
+
+    /**
+     * IMP-1: keep one file for a group of URLs that are sizes of the same image
+     * (an element's src and srcset). Prefers the un-suffixed original, else the
+     * widest candidate; every sibling URL becomes an alias of the kept file in
+     * the AssetIndex, so later references resolve without a download.
+     *
+     * @param array<int, array{raw:string, descriptor:string, src:bool}> $items
+     * @return string|null local path of the kept file; null when the ordinary per-URL path should handle it
+     */
+    private function resolveImageGroup(array $items, string $baseUrl, array $sourceHosts, array &$assetMap, array &$assetsSaved, array &$assetsFailed): ?string
+    {
+        $canon = $this->canon();
+        $index = $this->assetIndex();
+        $cands = [];
+        foreach ($items as $item) {
+            if ($item['raw'] === '' || str_starts_with(strtolower($item['raw']), 'data:')) {
+                return null;
+            }
+            $abs = $this->absolutizeUrl($item['raw'], $baseUrl, false);
+            if ($abs === null || !in_array(strtolower((string) parse_url($abs, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+                return null;
+            }
+            $abs = $this->withoutFragment($abs);
+            $cands[$abs] = ['abs' => $abs, 'width' => $this->imageCandidateWidth($abs, $item['descriptor']), 'src' => $item['src'], 'probe' => false];
+        }
+        if ($cands === []) {
+            return null;
+        }
+
+        $original = null;
+        foreach ($cands as $c) {
+            $derived = $this->wordPressOriginalUrl($c['abs']);
+            if ($derived === null) {
+                continue;
+            }
+            if (isset($cands[$derived])) {
+                $original = $derived;
+                break;
+            }
+            $original ??= $derived;
+        }
+        if (count($cands) < 2 && $original === null) {
+            return null; // a lone, unsized image: the ordinary path handles it
+        }
+        if ($original !== null && !isset($cands[$original])) {
+            $cands[$original] = ['abs' => $original, 'width' => PHP_INT_MAX, 'src' => false, 'probe' => true];
+        }
+
+        $order = array_values($cands);
+        usort($order, static function (array $a, array $b) use ($original): int {
+            return [(int) ($b['abs'] === $original), $b['width'], (int) $b['src']] <=> [(int) ($a['abs'] === $original), $a['width'], (int) $a['src']];
+        });
+
+        $winner = null;
+        $path = null;
+        if (!$this->refreshAssets) {
+            foreach ($order as $c) {
+                if (($entry = $index->lookup($canon->asset($c['abs']))) !== null) {
+                    $winner = $c['abs'];
+                    $path = (string) $entry['path'];
+                    break;
+                }
+            }
+        }
+        if ($winner === null) {
+            foreach ($order as $c) {
+                $before = $assetsFailed;
+                $got = $this->mirrorAsset($c['abs'], $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+                if ($got !== null) {
+                    $winner = $c['abs'];
+                    $path = $got;
+                    break;
+                }
+                if ($c['probe']) {
+                    $assetsFailed = $before; // the original may simply not exist: not an error
+                }
+            }
+        }
+        if ($winner === null || $path === null) {
+            return null;
+        }
+
+        $winnerKey = $canon->asset($winner);
+        foreach ($cands as $c) {
+            if ($c['probe'] && $c['abs'] !== $winner) {
+                continue;
+            }
+            $key = $canon->asset($c['abs']);
+            if ($key !== $winnerKey) {
+                $index->link($key, $winnerKey);
+                $index->addAlias($winnerKey, $c['abs']);
+            }
+            $assetMap[$key] = $path;
+            if ($this->linksOnly) {
+                $this->pageAssets[$c['abs']] = $path;
+            }
+        }
+
+        return $path;
+    }
+
+    /** @return array<int, array{raw:string, descriptor:string, src:bool}> */
+    private function parseSrcsetItems(string $srcset): array
+    {
+        $items = [];
+        foreach (array_map('trim', explode(',', $srcset)) as $item) {
+            if ($item === '') {
+                continue;
+            }
+            $parts = preg_split('/\s+/', $item, 2) ?: [];
+            $items[] = ['raw' => (string) ($parts[0] ?? ''), 'descriptor' => trim((string) ($parts[1] ?? '')), 'src' => false];
+        }
+
+        return $items;
+    }
+
+    /** Replace an img/source's src+srcset with the one kept file. True when the element was handled. */
+    private function collapseImageVariants(DOMElement $element, string $baseUrl, array $sourceHosts, array &$assetMap, array &$assetsSaved, array &$assetsFailed): bool
+    {
+        $isImg = strtolower($element->tagName) === 'img';
+        $items = $element->hasAttribute('srcset') ? $this->parseSrcsetItems($element->getAttribute('srcset')) : [];
+        if ($isImg && trim($element->getAttribute('src')) !== '') {
+            array_unshift($items, ['raw' => trim($element->getAttribute('src')), 'descriptor' => '', 'src' => true]);
+        }
+        if ($items === []) {
+            return false;
+        }
+        $path = $this->resolveImageGroup($items, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+        if ($path === null) {
+            return false;
+        }
+
+        $local = '/' . $path;
+        if ($isImg) {
+            $element->setAttribute('src', $local);
+            $element->removeAttribute('srcset');
+        } else {
+            $element->setAttribute('srcset', $local);
+        }
+        $element->removeAttribute('sizes');
+
+        return true;
+    }
+
+    /** A data-srcset style attribute reduced to its one kept file, or null to use the ordinary rewrite. */
+    private function largestOfSrcset(string $value, string $baseUrl, array $sourceHosts, array &$assetMap, array &$assetsSaved, array &$assetsFailed): ?string
+    {
+        $path = $this->resolveImageGroup($this->parseSrcsetItems($value), $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
+
+        return $path !== null ? '/' . $path : null;
+    }
+
     private function rewriteSrcset(
         string $srcset,
         string $baseUrl,
@@ -1997,7 +2463,10 @@ final class ExternalSiteImporter
                     continue;
                 }
 
-                if ($lowerName === 'srcset' || str_ends_with($lowerName, 'srcset')) {
+                if (($lowerName === 'srcset' || str_ends_with($lowerName, 'srcset')) && $this->imageVariants() === 'largest'
+                    && ($single = $this->largestOfSrcset($value, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed)) !== null) {
+                    $next = $single;
+                } elseif ($lowerName === 'srcset' || str_ends_with($lowerName, 'srcset')) {
                     $next = $this->rewriteSrcset($value, $baseUrl, $sourceHosts, $assetMap, $assetsSaved, $assetsFailed);
                 } elseif ($this->attributeMayContainUrl($lowerName, $value)) {
                     $next = $this->rewriteEmbeddedUrlReferences(

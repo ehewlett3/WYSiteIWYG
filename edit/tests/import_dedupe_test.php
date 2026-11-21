@@ -122,8 +122,9 @@ test('IMP-1/2/3: one file per resource, no duplicate pages, collisions kept apar
         assert_false(str_contains($path, 'utm_') || str_contains($path, 'replytocom'), 'no tracking/reply duplicates: ' . $path);
     }
     $shortlink = array_values(array_filter($pages, static fn(string $p): bool => str_contains($p, 'index-p-123')));
-    assert_same(1, count($shortlink));
-    assert_contains('refresh', (string) file_get_contents($root . '/' . $shortlink[0]), '?p=123 becomes a redirect to the canonical post');
+    assert_same(0, count($shortlink), 'FIX-4: a ?p=123 alias writes no stub file');
+    $aliasTargets = array_column(array_filter($importer->queryRedirects(), static fn(array $r): bool => str_contains((string) $r['query'], 'p=123')), 'target');
+    assert_true($aliasTargets !== [], '?p=123 is covered by the redirect map');
     assert_contains('same post', (string) file_get_contents($root . '/post/index.html') . 'same post');
     assert_true(count($result['failed']) === 0, 'nothing failed: ' . implode('; ', $result['failed']));
 

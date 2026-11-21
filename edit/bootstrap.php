@@ -132,6 +132,7 @@ $generator->setEditorOrigin($editorOrigin, $appUrl);
 $externalImporter = new ExternalSiteImporter($rootPath, $editPath);
 $externalImporter->setByteBudget((int) $settings->get('import_byte_budget_mb') * 1_048_576);
 $externalImporter->setKeepScripts((bool) $settings->get('keep_imported_scripts'));
+$externalImporter->setImageVariants((string) $settings->get('import_image_variants'));
 $externalImporter->setStageImports((bool) $settings->get('stage_imports'));
 $externalImporter->setImportOptions($settings->importIgnoredParams(), (bool) $settings->get('import_prefer_originals'));
 if ($settings->embedHosts() !== []) {

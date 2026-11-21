@@ -108,6 +108,12 @@ use function WYSiteIWYG\h;
             <input type="checkbox" name="import_prefer_originals" value="1"<?= $current['import_prefer_originals'] ? ' checked' : '' ?>>
             <span>Download original images instead of resized copies from image CDNs (i0.wp.com and similar), so each image is stored once</span>
           </label>
+          <label><span>Image sizes to keep when importing</span>
+            <select name="import_image_variants">
+              <option value="largest"<?= $current['import_image_variants'] === 'largest' ? ' selected' : '' ?>>Largest only: one file per image (recommended)</option>
+              <option value="all"<?= $current['import_image_variants'] === 'all' ? ' selected' : '' ?>>Every size the source site lists (srcset)</option>
+            </select>
+          </label>
           <label class="wysite-checkbox">
             <input type="checkbox" name="keep_imported_scripts" value="1"<?= $current['keep_imported_scripts'] ? ' checked' : '' ?>>
             <span>Keep the original site's scripts when crawling an external site (off: scripts are removed, since they run with the editor's privileges)</span>

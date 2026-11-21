@@ -109,6 +109,49 @@ test('THM-1: a site name the owner already set is kept, and the title suffix is 
     assert_same('My Own Name', $run['settings']->get('site_name'));
 });
 
+test('THM-2: the content class inventory counts classes and tags inside the content', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 4, 'pages' => 3, 'blocks' => true, 'shortlinks' => false], 'stop_after' => 'analyze']);
+    $inventory = $run['analysis']['inventory'];
+    assert_same(3, $inventory['classes']['wp-block-columns']);
+    assert_same(3, $inventory['classes']['wp-block-cover']);
+    assert_true(isset($inventory['tags']['iframe'], $inventory['tags']['table']));
+    assert_same($inventory, $run['map']->load()['inventory'], 'stored with the Import map');
+    $css = (string) file_get_contents(dirname(__DIR__) . '/assets/content-compat.css');
+    foreach (['wp-block-columns', 'wp-block-gallery', 'wp-block-buttons', 'wp-block-cover', 'wp-block-media-text', 'wp-block-table', 'wp-block-embed__wrapper', 'wp-block-separator', 'alignleft', 'wp-caption'] as $class) {
+        assert_contains($class, $css, 'compat CSS covers ' . $class);
+    }
+    assert_true(!str_contains($css, 'background: currentColor'), 'buttons keep readable text');
+});
+
+test('THM-2: a content region picked for one page is used when converting', function (): void {
+    $run = migrate_fake_site(['wp' => ['posts' => 2, 'pages' => 3, 'blocks' => true, 'shortlinks' => false], 'stop_after' => 'analyze']);
+    $clusterId = '';
+    foreach ($run['analysis']['clusters'] as $cluster) {
+        if (in_array('page-2/index.html', $cluster['pages'], true)) {
+            $clusterId = (string) $cluster['id'];
+        }
+    }
+    $cluster = $run['map']->setOverride($clusterId, 'page-2/index.html', '.special-area');
+    assert_same('.special-area', $cluster['overrides']['page-2/index.html']);
+    $threw = false;
+    try {
+        $run['map']->setOverride($clusterId, 'page-2/index.html', 'p');
+    } catch (\RuntimeException) {
+        $threw = true;
+    }
+    assert_true($threw, 'a selector that matches several places is refused');
+    $again = $run['map']->analyze();
+    $kept = array_merge(...array_map(static fn(array $c): array => (array) ($c['overrides'] ?? []), $again['clusters']));
+    assert_same(['page-2/index.html' => '.special-area'], $kept, 'kept when the site is analysed again');
+    $out = $run['map']->convertPages();
+    assert_same([], $out['failed']);
+    $picked = (string) file_get_contents($run['root'] . '/page-2/index.html');
+    assert_contains('Only this', $picked);
+    preg_match('/WYSITE:BEGIN name="page-content".*?WYSITE:END name="page-content"/s', $picked, $block);
+    assert_true(isset($block[0]) && !str_contains($block[0], 'Page body 2'), 'only the picked region became the content');
+    assert_contains('Page body 3', (string) file_get_contents($run['root'] . '/page-3/index.html'));
+});
+
 test('TEST-0: the fake WordPress fixture crawls and exposes its routes', function (): void {
     $run = migrate_fake_site(['wp' => ['posts' => 5, 'pages' => 2], 'stop_after' => 'crawl']);
     assert_true(count($run['crawl']['saved']) >= 8, 'home, blog, category, pages and posts are saved');

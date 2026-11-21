@@ -249,4 +249,75 @@ $routes['import-map-identity'] = [
     },
 ];
 
+// THM-2: pick the content region on one page. The page is shown with the click-to-pick
+// script; the pick is saved by import-map-override into overrides[path].
+$routes['import-map-pick'] = [
+    'methods' => ['GET'],
+    'auth' => 'admin',
+    'handler' => static function (array $ctx): void {
+        [
+            'app' => $app,
+            'repository' => $repository,
+            'generator' => $generator,
+            'externalImporter' => $externalImporter,
+            'appUrl' => $appUrl,
+            'rootPath' => $rootPath,
+            'siteBaseUrl' => $siteBaseUrl,
+        ] = $ctx;
+
+        $importMap = new \WYSiteIWYG\ImportMap($rootPath, $app['editPath'], $repository, $generator, $externalImporter);
+        $cluster = $importMap->cluster((string) ($_GET['cluster'] ?? ''));
+        $pagePath = (string) ($_GET['page'] ?? '');
+        if (!in_array($pagePath, $cluster['pages'], true)) {
+            throw new RuntimeException('That page is not in this layout group.');
+        }
+        \WYSiteIWYG\send_csp('preview');
+        $nonce = \WYSiteIWYG\csp_nonce();
+        $html = \WYSiteIWYG\strip_active_content($externalImporter->importedPageHtml($pagePath));
+        $html = preg_replace('#\s*<base\b[^>]*>#i', '', $html) ?? $html;
+        $context = [
+            'url' => $appUrl . '/index.php?action=import-map-override',
+            'back' => $appUrl . '/index.php?action=import-map',
+            'csrfToken' => Csrf::token(),
+            'cluster' => (string) $cluster['id'],
+            'page' => $pagePath,
+        ];
+        $inject = '<base href="' . h($siteBaseUrl) . '"><style>.wysite-pick-hover{outline:3px solid #d9480f!important;outline-offset:2px;cursor:pointer}#wysite-pick-bar{position:fixed;z-index:2147483647;left:0;right:0;bottom:0;background:#1f2933;color:#fff;font:600 14px/1.5 system-ui,sans-serif;padding:10px 16px}</style>'
+            . '<script nonce="' . h($nonce) . '">document.addEventListener("DOMContentLoaded",function(){var c=' . json_encode($context, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) . ';var bar=document.createElement("div");bar.id="wysite-pick-bar";bar.textContent="Click the part of this page that is its content. Nothing is saved until you click.";document.body.appendChild(bar);var last=null;function ok(t){return t&&t.nodeType===1&&!bar.contains(t)&&t.tagName!=="HTML"&&t.tagName!=="BODY"}document.addEventListener("mousemove",function(e){var t=e.target;if(t===last)return;if(last)last.classList.remove("wysite-pick-hover");last=ok(t)?t:null;if(last)last.classList.add("wysite-pick-hover")},true);function path(el){var p=[];while(el&&el.nodeType===1){var tag=el.tagName.toLowerCase(),i=1,s=el.previousElementSibling;while(s){if(s.tagName.toLowerCase()===tag&&s!==bar)i++;s=s.previousElementSibling}p.unshift({tag:tag,index:i});if(tag==="html")break;el=el.parentElement}return p}document.addEventListener("click",function(e){var t=e.target;if(!ok(t))return;e.preventDefault();e.stopPropagation();if(last)last.classList.remove("wysite-pick-hover");bar.textContent="Saving...";fetch(c.url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({csrfToken:c.csrfToken,cluster:c.cluster,page:c.page,path:path(t)})}).then(function(r){return r.json().then(function(j){return{ok:r.ok&&j.ok!==false,j:j}})}).then(function(x){if(x.ok){bar.textContent="Saved. Going back to the Import map...";location.href=c.back}else{bar.textContent=x.j.message||"That choice could not be saved. Click another part."}}).catch(function(){bar.textContent="Saving failed. Try again."})},true)});</script>';
+        echo preg_match('#<head\b[^>]*>#i', $html) === 1 ? (preg_replace('#(<head\b[^>]*>)#i', '$1' . $inject, $html, 1) ?? $html) : $inject . $html;
+        return;
+    },
+];
+
+$routes['import-map-override'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'response' => 'json',
+    'handler' => static function (array $ctx): void {
+        [
+            'app' => $app,
+            'repository' => $repository,
+            'generator' => $generator,
+            'externalImporter' => $externalImporter,
+            'rootPath' => $rootPath,
+        ] = $ctx;
+
+        $data = \WYSiteIWYG\request_data();
+        $importMap = new \WYSiteIWYG\ImportMap($rootPath, $app['editPath'], $repository, $generator, $externalImporter);
+        try {
+            $page = (string) ($data['page'] ?? '');
+            $dom = \WYSiteIWYG\HtmlDocument::parse(\WYSiteIWYG\strip_active_content($externalImporter->importedPageHtml($page)));
+            $element = is_array($data['path'] ?? null) ? \WYSiteIWYG\HtmlDocument::elementAt($dom, $data['path']) : null;
+            if ($element === null) {
+                throw new RuntimeException('That part of the page could not be found. Pick it again.');
+            }
+            $selector = \WYSiteIWYG\RegionSelector::generate($element);
+            $importMap->setOverride((string) ($data['cluster'] ?? ''), $page, $selector);
+        } catch (RuntimeException $error) {
+            json_response(['ok' => false, 'message' => $error->getMessage()], 400);
+        }
+        json_response(['ok' => true, 'selector' => $selector]);
+    },
+];
+
 return $routes;

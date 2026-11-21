@@ -73,18 +73,43 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
             </tbody>
           </table>
         </div>
+        <?php if (!empty($cluster['overrides'])): ?>
+          <p class="wysite-muted"><?= count($cluster['overrides']) ?> page(s) in this layout use a content region you picked by hand.</p>
+        <?php endif; ?>
         <?php if ($cluster['attention'] !== []): ?>
           <details class="wysite-muted">
             <summary><?= count(array_unique(array_column($cluster['attention'], 'page'))) ?> page(s) need attention</summary>
             <ul>
               <?php foreach (array_slice($cluster['attention'], 0, 50) as $item): ?>
-                <li><a target="_blank" rel="noreferrer" href="<?= h($appUrl) ?>/index.php?action=import-region-preview&cluster=<?= rawurlencode((string) $cluster['id']) ?>&page=<?= rawurlencode((string) $item['page']) ?>"><code><?= h((string) $item['page']) ?></code></a>: <?= h($roleLabels[$item['role']] ?? $item['role']) ?> <?= (int) $item['matches'] === 0 ? 'not found' : 'found ' . (int) $item['matches'] . ' times' ?></li>
+                <li><a target="_blank" rel="noreferrer" href="<?= h($appUrl) ?>/index.php?action=import-region-preview&cluster=<?= rawurlencode((string) $cluster['id']) ?>&page=<?= rawurlencode((string) $item['page']) ?>"><code><?= h((string) $item['page']) ?></code></a>: <?= h($roleLabels[$item['role']] ?? $item['role']) ?> <?= (int) $item['matches'] === 0 ? 'not found' : 'found ' . (int) $item['matches'] . ' times' ?>
+                  <?php if (in_array($item['role'], ['page-content', 'blog-post-content'], true)): ?>
+                    · <a href="<?= h($appUrl) ?>/index.php?action=import-map-pick&cluster=<?= rawurlencode((string) $cluster['id']) ?>&page=<?= rawurlencode((string) $item['page']) ?>">Pick the content on this page</a>
+                  <?php endif; ?>
+                </li>
               <?php endforeach; ?>
             </ul>
           </details>
         <?php endif; ?>
       </section>
     <?php endforeach; ?>
+
+    <?php $inventory = (array) ($map['inventory'] ?? []); ?>
+    <?php if (!empty($inventory['classes'])): ?>
+      <section class="wysite-panel">
+        <div class="wysite-panel__heading">
+          <div>
+            <p class="wysite-kicker">Content classes</p>
+            <h3>What the page content is made of</h3>
+          </div>
+        </div>
+        <p class="wysite-muted">These class names and tags are used inside the content of <?= (int) ($inventory['pages'] ?? 0) ?> page(s). The imported theme styles them; another theme may not, so WYSiteIWYG adds neutral defaults for common WordPress blocks.</p>
+        <details>
+          <summary><?= count($inventory['classes']) ?> class name(s), <?= count($inventory['tags'] ?? []) ?> tag(s)</summary>
+          <p><?php foreach (array_slice($inventory['classes'], 0, 60, true) as $class => $count): ?><code><?= h((string) $class) ?></code> (<?= (int) $count ?>) <?php endforeach; ?></p>
+          <p class="wysite-muted">Tags: <?= h(implode(', ', array_keys((array) ($inventory['tags'] ?? [])))) ?></p>
+        </details>
+      </section>
+    <?php endif; ?>
 
     <?php
     $identityLabels = ['site_name' => 'Site name', 'tagline' => 'Tagline', 'language' => 'Language', 'logo' => 'Logo', 'favicon' => 'Favicon', 'footer_html' => 'Footer'];
@@ -128,13 +153,14 @@ $kindLabels = ['home' => 'Home page', 'page' => 'Pages', 'blog-post' => 'Blog po
       </div>
       <form method="post" action="<?= h($appUrl) ?>/index.php?action=import-map-apply" class="wysite-form" data-wysite-confirm="Run the selected steps? A backup is taken first.">
         <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
-        <label class="wysite-checkbox"><input type="checkbox" name="create_theme" value="1" checked><span>Create a theme from this site's layouts (stylesheets, fonts and images are copied into the theme)</span></label>
+        <label class="wysite-checkbox"><input type="checkbox" name="create_theme" value="1" checked data-wysite-derived-toggle><span>Create a theme from this site's layouts (stylesheets, fonts and images are copied into the theme)</span></label>
         <label><span>Theme name</span><input type="text" name="theme_name" placeholder="My imported site"></label>
         <label class="wysite-checkbox"><input type="checkbox" name="rights_confirmed" value="1"><span>I have the right to reuse this site's design and assets</span></label>
         <label class="wysite-checkbox"><input type="checkbox" name="apply_theme" value="1" checked><span>Apply that theme to the whole site</span></label>
         <label class="wysite-checkbox"><input type="checkbox" name="use_menu" value="1" checked><span>Use the imported menu as the site menu</span></label>
         <label class="wysite-checkbox"><input type="checkbox" name="convert_pages" value="1" checked><span>Turn every imported page into an editable page, using the content region above</span></label>
-        <label class="wysite-checkbox"><input type="checkbox" name="clean_markup" value="1"><span>Clean up page-builder markup in the content (helps when you apply a different theme)</span></label>
+        <label class="wysite-checkbox"><input type="checkbox" name="clean_markup" value="1" data-wysite-clean-markup><span>Clean up page-builder markup in the content (helps when you apply a different theme)</span></label>
+        <p class="wysite-muted" data-wysite-clean-note>The theme made from this site keeps the old class names working, so this is off. It turns on by itself if you do not create the theme from this site.</p>
         <button class="wysite-button" type="submit">Run</button>
       </form>
     </section>

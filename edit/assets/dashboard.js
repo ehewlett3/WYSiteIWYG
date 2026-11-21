@@ -6,6 +6,22 @@
 // 2. External site import: streams NDJSON progress from the importer into the
 //    progress panel (moved verbatim out of an inline <script>).
 
+// --- Import map: clean up page-builder markup by default when the theme is not derived from this site (THM-2) ---
+(() => {
+  const derived = document.querySelector("[data-wysite-derived-toggle]");
+  const clean = document.querySelector("[data-wysite-clean-markup]");
+  if (!derived || !clean) return;
+  const note = document.querySelector("[data-wysite-clean-note]");
+  derived.addEventListener("change", () => {
+    clean.checked = !derived.checked;
+    if (note) {
+      note.textContent = derived.checked
+        ? "The theme made from this site keeps the old class names working, so this is off. It turns on by itself if you do not create the theme from this site."
+        : "Another theme will not have this site's styles for its class names, so cleaning is on.";
+    }
+  });
+})();
+
 (() => {
   // --- Submit confirmations (capture phase so it runs before form handlers) ---
   document.addEventListener(

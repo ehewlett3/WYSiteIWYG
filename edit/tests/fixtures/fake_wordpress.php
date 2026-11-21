@@ -17,6 +17,7 @@ namespace WYSiteIWYG\Tests;
  *   blog_page   true: the site has a /blog/ page listing the posts (default true)
  *   srcset      entries in each post image's srcset, 1..5 (default 5)
  *   shortlinks  true: post bodies link to ?p=N shortlinks (default true)
+ *   blocks      true: page bodies use WordPress block markup (columns, gallery, buttons, cover, ...) (default false)
  *   head_assets true: typical WordPress head, 2 stylesheets + 4 scripts (default true)
  *
  * Returns:
@@ -39,6 +40,16 @@ function fake_wordpress(array $options = []): array
     $sizes = max(1, min(5, (int) ($options['srcset'] ?? 5)));
     $shortlinks = (bool) ($options['shortlinks'] ?? true);
     $headAssets = (bool) ($options['head_assets'] ?? true);
+    $blocks = !empty($options['blocks'])
+        ? '<div class="wp-block-columns"><div class="wp-block-column"><p>Left</p></div><div class="wp-block-column"><p class="has-text-align-center">Right</p></div></div>'
+            . '<figure class="wp-block-gallery has-nested-images columns-3"><figure class="wp-block-image"><img src="x.jpg" alt=""><figcaption class="wp-element-caption">Cap</figcaption></figure></figure>'
+            . '<div class="wp-block-buttons"><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="/about/">Go</a></div></div>'
+            . '<div class="wp-block-cover"><div class="wp-block-cover__inner-container"><p>Cover</p></div></div>'
+            . '<div class="wp-block-media-text"><div class="wp-block-media-text__content"><p>Media</p></div></div>'
+            . '<figure class="wp-block-table"><table><tr><td>1</td></tr></table></figure><hr class="wp-block-separator">'
+            . '<figure class="wp-block-embed is-type-video wp-embed-aspect-16-9 wp-has-aspect-ratio"><div class="wp-block-embed__wrapper"><iframe src="https://example.org/v"></iframe></div></figure>'
+            . '<div class="special-area"><p>Only this</p></div>'
+        : '';
     $site = 'https://' . $host;
 
     $menu = '<nav id="site-navigation" class="main-navigation"><ul id="primary-menu" class="menu"><li class="menu-item"><a href="' . $site . '/">Home</a></li><li class="menu-item"><a href="' . $site . '/about/">About</a></li><li class="menu-item"><a href="' . $site . '/blog/">Blog</a></li></ul></nav>';
@@ -87,7 +98,7 @@ function fake_wordpress(array $options = []): array
     for ($i = 1; $i <= $pages; $i++) {
         $slug = $i === 1 ? 'about' : 'page-' . $i;
         $pageLinks .= '<a href="' . $site . '/' . $slug . '/">P' . $i . '</a> ';
-        $routes[$host . '/' . $slug . '/'] = ['text/html', $head('Page ' . $i) . $chrome('page-template-default page page-id-' . (900 + $i), '<article class="page type-page"><header class="entry-header"><h1 class="entry-title">Page ' . $i . '</h1></header><div class="entry-content"><p>Page body ' . $i . ' ' . str_repeat("dolor sit $i ", 40) . '</p></div></article>')];
+        $routes[$host . '/' . $slug . '/'] = ['text/html', $head('Page ' . $i) . $chrome('page-template-default page page-id-' . (900 + $i), '<article class="page type-page"><header class="entry-header"><h1 class="entry-title">Page ' . $i . '</h1></header><div class="entry-content"><p>Page body ' . $i . ' ' . str_repeat("dolor sit $i ", 40) . '</p>' . $blocks . '</div></article>')];
     }
     $routes[$host . '/'] = ['text/html', $head('Home') . $chrome('home blog', '<div class="entry-content"><p>Welcome home</p>' . $pageLinks . '</div>' . $postLinks)];
     if ($blogPage) {

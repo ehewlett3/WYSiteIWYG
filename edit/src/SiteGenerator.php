@@ -192,7 +192,7 @@ final class SiteGenerator
      * path. Returns the written path ("draft:"-prefixed for drafts), or null when
      * something already exists there and $overwrite is off.
      *
-     * @param array{title?:string, date?:string, tags?:string[], excerpt?:string, author?:string, content?:string} $data
+     * @param array{title?:string, date?:string, tags?:string[], excerpt?:string, author?:string, content?:string, image?:string} $data
      */
     public function createFromImport(string $path, string $kind, array $data, bool $draft = false, bool $overwrite = false): ?string
     {
@@ -223,7 +223,8 @@ final class SiteGenerator
                 'tag_links' => $this->renderTagLinks($tags),
                 'blog_post_content' => $content !== '' ? $content : $this->defaultBlogPostContent(),
                 'author' => $extra['author'] ?? '',
-                'meta_extra' => $extra,
+                'image' => trim((string) ($data['image'] ?? '')),
+                'meta_extra' => $extra + array_filter(['image' => trim((string) ($data['image'] ?? ''))]),
             ], '/assets/site.css');
         } else {
             $html = $this->renderKind($path === 'index.html' ? 'home' : 'page', $this->themes->currentThemeId(), [

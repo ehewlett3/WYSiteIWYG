@@ -614,3 +614,55 @@
     });
   });
 })();
+
+// --- IMP-5: offer the WordPress API import when the starting URL has a REST API ---
+(() => {
+  const form = document.querySelector("[data-wysite-external-import-form]");
+  const box = form && form.querySelector("[data-wysite-wp-api]");
+  if (!form || !box || !window.fetch) return;
+  const url = form.querySelector('input[name="url"]');
+  const note = box.querySelector("[data-wysite-wp-api-note]");
+  const types = box.querySelector("[data-wysite-wp-types]");
+  const token = form.querySelector('input[name="csrf_token"]');
+  const endpoint = form.action.split("?")[0] + "?action=wp-detect";
+  let last = "";
+  const detect = async () => {
+    const value = url.value.trim();
+    if (value === "" || value === last) return;
+    last = value;
+    const data = new FormData();
+    data.append("url", value);
+    data.append("csrf_token", token ? token.value : "");
+    try {
+      const response = await fetch(endpoint, { method: "POST", credentials: "same-origin", body: data });
+      const found = await response.json();
+      box.hidden = !found.api;
+      if (!found.api) {
+        const crawl = box.querySelector('input[value="crawl"]');
+        if (crawl) crawl.checked = true;
+        return;
+      }
+      note.textContent = "This is a WordPress site" + (found.name ? " (" + found.name + ")" : "") + ". Its API gives the pages, posts, dates and tags directly, with far fewer requests.";
+      const api = box.querySelector('input[value="wordpress-api"]');
+      if (api) api.checked = true;
+      types.textContent = "";
+      (found.types || []).forEach((type) => {
+        const label = document.createElement("label");
+        label.className = "wysite-checkbox";
+        const box2 = document.createElement("input");
+        box2.type = "checkbox";
+        box2.name = "post_types[]";
+        box2.value = type.rest_base;
+        const span = document.createElement("span");
+        span.textContent = " Also import " + type.name;
+        label.append(box2, span);
+        types.append(label);
+      });
+      types.hidden = (found.types || []).length === 0;
+    } catch (error) {
+      box.hidden = true;
+    }
+  };
+  url.addEventListener("change", detect);
+  url.addEventListener("blur", detect);
+})();

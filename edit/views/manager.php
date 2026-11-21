@@ -325,6 +325,12 @@ use function WYSiteIWYG\h;
                 <span>Known pages <em>(optional, one address per line: pages the crawler might not find by itself; the site's sitemaps are read automatically)</em></span>
                 <textarea name="known_urls" rows="3" class="wysite-code-field" placeholder="https://example.com/old-page/&#10;/another-page/"></textarea>
               </label>
+              <fieldset class="wysite-form" data-wysite-wp-api hidden>
+                <p class="wysite-muted" data-wysite-wp-api-note></p>
+                <label class="wysite-checkbox"><input type="radio" name="import_method" value="wordpress-api" data-wysite-wp-method> <span>WordPress (fast, via its API)</span></label>
+                <label class="wysite-checkbox"><input type="radio" name="import_method" value="crawl" checked data-wysite-wp-method> <span>Crawl the site (slower, works on any site)</span></label>
+                <div data-wysite-wp-types hidden></div>
+              </fieldset>
               <label class="wysite-checkbox">
                 <input type="checkbox" name="overwrite" value="1">
                 <span>Overwrite existing local HTML files <em>(leave off to continue an earlier import; turning it on re-downloads every page and counts each one toward the limit)</em></span>

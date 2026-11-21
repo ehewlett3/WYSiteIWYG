@@ -19,6 +19,10 @@ namespace WYSiteIWYG\Tests;
  *   shortlinks  true: post bodies link to ?p=N shortlinks (default true)
  *   blocks      true: page bodies use WordPress block markup (columns, gallery, buttons, cover, ...) (default false)
  *   head_assets true: typical WordPress head, 2 stylesheets + 4 scripts (default true)
+ *   rest        true: also serve the WordPress REST API under /wp-json/ (root, wp/v2 types, categories, tags, users,
+ *               posts, pages, media; 100 per request with X-WP-Total/X-WP-TotalPages; honours page, per_page, include, _fields).
+ *               Posts have featured images, a category and a tag; with blog_page the pages list ends with the Blog page (default false)
+ *   rest_types  extra public post types for the REST API, ['project' => 3] (slug => item count; served at /wp-json/wp/v2/projects)
  *
  * Returns:
  *   routes     ArrayObject "host/path[?query]" => [content-type, body] | Closure(string $url, array $headers): array
@@ -116,6 +120,89 @@ function fake_wordpress(array $options = []): array
     $routes[$host . '/wp-content/uploads/2020/01/logo.png'] = ['image/png', 'LOGO'];
     $routes[$host . '/wp-content/uploads/2020/01/favicon.png'] = ['image/png', 'FAVICON'];
     $routes[$host . '/wp-content/uploads/2020/01/logo-300x100.png'] = ['image/png', 'LOGO300'];
+
+    if (!empty($options['rest'])) {
+        $json = static fn($data): array => ['application/json', (string) json_encode($data, JSON_UNESCAPED_SLASHES)];
+        $restRoute = $host . '/wp-json/wp/v2/';
+        $routes[$host . '/wp-json/'] = $json(['name' => 'Example Parish', 'description' => 'Prayer and community', 'url' => $site, 'home' => $site, 'namespaces' => ['oembed/1.0', 'wp/v2']]);
+
+        $extraTypes = (array) ($options['rest_types'] ?? []); // slug => item count, e.g. ['project' => 3]
+        $types = [
+            'post' => ['slug' => 'post', 'name' => 'Posts', 'rest_base' => 'posts'],
+            'page' => ['slug' => 'page', 'name' => 'Pages', 'rest_base' => 'pages'],
+            'attachment' => ['slug' => 'attachment', 'name' => 'Media', 'rest_base' => 'media'],
+            'wp_block' => ['slug' => 'wp_block', 'name' => 'Reusable blocks', 'rest_base' => 'blocks'],
+        ];
+        foreach ($extraTypes as $slug => $n) {
+            $types[$slug] = ['slug' => $slug, 'name' => ucfirst((string) $slug) . 's', 'rest_base' => $slug . 's'];
+        }
+        $routes[$restRoute . 'types'] = $json($types);
+
+        $terms = static fn(array $rows): array => array_map(static fn(array $r): array => $r + ['link' => $site . '/?t=' . $r['id']], $rows);
+        $routes[$restRoute . 'categories'] = $json($terms([['id' => 1, 'name' => 'Uncategorized', 'slug' => 'uncategorized', 'parent' => 0], ['id' => 2, 'name' => 'News', 'slug' => 'news', 'parent' => 0]]));
+        $routes[$restRoute . 'tags'] = $json($terms([['id' => 10, 'name' => 'Feasts', 'slug' => 'feasts', 'parent' => 0], ['id' => 11, 'name' => 'Parish Life', 'slug' => 'parish-life', 'parent' => 0], ['id' => 12, 'name' => 'Music', 'slug' => 'music', 'parent' => 0]]));
+        $routes[$restRoute . 'users'] = $json([['id' => 1, 'name' => 'Fr. John', 'slug' => 'frjohn']]);
+
+        $restItem = static function (string $type, int $id, string $title, string $link, string $content, array $more = []) use ($site): array {
+            return $more + [
+                'id' => $id, 'date' => '2023-05-' . sprintf('%02d', ($id % 28) + 1) . 'T08:30:00', 'date_gmt' => '2023-05-' . sprintf('%02d', ($id % 28) + 1) . 'T10:30:00',
+                'link' => $link, 'slug' => basename(rtrim($link, '/')), 'status' => 'publish', 'type' => $type,
+                'title' => ['rendered' => $title], 'content' => ['rendered' => $content, 'protected' => false],
+                'excerpt' => ['rendered' => '<p>Excerpt of ' . $title . '</p>'], 'author' => 1, 'featured_media' => 0,
+            ];
+        };
+        $collection = static function (array $items): \Closure {
+            return static function (string $url, array $headers) use ($items): array {
+                parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+                $per = max(1, min(100, (int) ($q['per_page'] ?? 10)));
+                $page = max(1, (int) ($q['page'] ?? 1));
+                $total = count($items);
+                $pagesTotal = max(1, (int) ceil($total / $per));
+                $head = ['Content-Type' => 'application/json', 'X-WP-Total' => (string) $total, 'X-WP-TotalPages' => (string) $pagesTotal];
+                if ($page > $pagesTotal) {
+                    return ['status' => 400, 'headers' => $head, 'body' => '{"code":"rest_post_invalid_page_number"}'];
+                }
+                $slice = array_slice($items, ($page - 1) * $per, $per);
+                if (!empty($q['include'])) {
+                    $ids = array_map('intval', explode(',', (string) $q['include']));
+                    $slice = array_values(array_filter($items, static fn(array $i): bool => in_array($i['id'], $ids, true)));
+                }
+                if (!empty($q['_fields'])) {
+                    $keep = array_flip(explode(',', (string) $q['_fields']));
+                    $slice = array_map(static fn(array $i): array => array_intersect_key($i, $keep), $slice);
+                }
+                return ['status' => 200, 'headers' => $head, 'body' => (string) json_encode($slice, JSON_UNESCAPED_SLASHES)];
+            };
+        };
+
+        $restPosts = [];
+        $restMedia = [];
+        for ($i = 1; $i <= $posts; $i++) {
+            $restPosts[] = $restItem('post', $i, 'Post ' . $i, $site . '/2023/05/post-' . $i . '/', $img($i) . '<p>Unique body text for post number ' . $i . '</p>', [
+                'featured_media' => 1000 + $i, 'categories' => [2], 'tags' => [10 + ($i % 3)],
+            ]);
+            $restMedia[] = ['id' => 1000 + $i, 'source_url' => $site . '/wp-content/uploads/2023/05/photo-' . $i . '.jpg', 'alt_text' => 'Photo ' . $i, 'mime_type' => 'image/jpeg', 'media_details' => ['sizes' => []]];
+            $routes[$host . '/wp-content/uploads/2023/05/photo-' . $i . '.jpg'] ??= ['image/jpeg', str_repeat(chr(65 + ($i % 26)), 2000) . $i];
+        }
+        $restPages = [];
+        for ($i = 1; $i <= $pages; $i++) {
+            $slug = $i === 1 ? 'about' : 'page-' . $i;
+            $restPages[] = $restItem('page', 900 + $i, 'Page ' . $i, $site . '/' . $slug . '/', '<p>Page body ' . $i . '</p>' . $blocks, ['parent' => 0]);
+        }
+        if ($blogPage) {
+            $restPages[] = $restItem('page', 990, 'Blog', $site . '/blog/', '', ['parent' => 0]);
+        }
+        $routes[$restRoute . 'posts'] = $collection($restPosts);
+        $routes[$restRoute . 'pages'] = $collection($restPages);
+        $routes[$restRoute . 'media'] = $collection($restMedia);
+        foreach ($extraTypes as $slug => $n) {
+            $rows = [];
+            for ($i = 1; $i <= (int) $n; $i++) {
+                $rows[] = $restItem((string) $slug, 2000 + $i, ucfirst((string) $slug) . ' ' . $i, $site . '/' . $slug . '/item-' . $i . '/', '<p>' . $slug . ' body ' . $i . '</p>');
+            }
+            $routes[$restRoute . $slug . 's'] = $collection($rows);
+        }
+    }
 
     $log = new \ArrayObject();
     $transport = static function (string $url, array $headers) use ($routes, $log): array {

@@ -36,3 +36,7 @@
 .wg-picker__name{font-size:.8em;overflow-wrap:anywhere}
 .wg-admin__picker-actions{display:flex;gap:8px;flex-wrap:wrap}
 @media (prefers-reduced-motion:reduce){.wg-card{transition:none}}
+
+/* Adopt a gallery (GAL-3) */
+.wg-adopt__thumbs{list-style:none;margin:12px 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.wg-adopt__thumbs img{display:block;width:96px;height:96px;object-fit:cover;border-radius:4px;background:#e6e9ec}

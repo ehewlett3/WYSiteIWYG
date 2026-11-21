@@ -600,6 +600,9 @@ function members_gate_site(): array
     // REVIEW: links that stay inside the folder but lead to something the gate never serves.
     symlink($root . '/wiki/app.php', $root . '/wiki/readme.txt');
     symlink($root . '/wiki/.env', $root . '/wiki/sub/dot.txt');
+    foreach (['run.cgi', 'tool.pl', 'job.py', 'go.sh', 'page.shtml'] as $script) {
+        file_put_contents($root . '/wiki/' . $script, "#!/bin/sh\necho secret-source\n");
+    }
     mkdir($root . '/wiki/.private');
     file_put_contents($root . '/wiki/.private/x.txt', 'hidden');
     symlink($root . '/wiki/.private', $root . '/wiki/shortcut');
@@ -670,7 +673,7 @@ test('MEM-3: the gate refuses traversal, dotfiles, PHP, symlink escapes and unpr
             '/gate/wiki/%2E%2E%2Foutside-secret.txt', '/gate/wiki/..%2foutside-secret.txt', '/gate/wiki/%252e%252e/x', '/gate/wiki/sub/%2e%2e/%2e%2e/x',
             '/gate/wiki/.env', '/gate/wiki/.htaccess', '/gate/wiki/sub/.git/config', '/gate/wiki/app.php', '/gate/wiki/app.PHP', '/gate/wiki/app.php/extra',
             '/gate/wiki/app.phtml', '/gate/wiki/x.phar', '/gate/wiki/data.sqlite', '/gate/wiki/escape.txt', '/gate/wiki/editlink/storage/config.php',
-            '/gate/wiki/nothing.txt', '/gate/wiki/back\\slash', '/gate/wiki/readme.txt', '/gate/wiki/sub/dot.txt', '/gate/wiki/shortcut/x.txt', '/gate/open/free.txt', '/gate/edit/storage/config.php', '/gate/nope/x', '/gate/', '/gate',
+            '/gate/wiki/nothing.txt', '/gate/wiki/back\\slash', '/gate/wiki/readme.txt', '/gate/wiki/sub/dot.txt', '/gate/wiki/shortcut/x.txt', '/gate/wiki/run.cgi', '/gate/wiki/tool.pl', '/gate/wiki/job.py', '/gate/wiki/go.sh', '/gate/wiki/page.shtml', '/gate/open/free.txt', '/gate/edit/storage/config.php', '/gate/nope/x', '/gate/', '/gate',
         ] as $path) {
             assert_same(404, $status($path), $path);
         }

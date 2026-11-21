@@ -1,5 +1,6 @@
 import { DropInWysiwyg } from "./dropin-wysiwyg.js";
 import { setupSectionTools } from "./section-tools.js";
+import { EMBED_SELECTOR, outermostEmbed } from "./html-fidelity.js";
 
 const context = window.WYSITE_PREVIEW_CONTEXT || null;
 
@@ -198,6 +199,7 @@ if (context) {
       if (frameAdapter && !inPlace) {
         slot.innerHTML = frameAdapter.initialHTML;
       }
+      const embedsBefore = embedMarkupIn(slot.innerHTML);
 
       currentInstance = await DropInWysiwyg.mount(mountTarget, {
         inPlace,
@@ -208,6 +210,7 @@ if (context) {
         mountAfterTarget: blockType === "menu" ? getMenuMountAnchor(slot) : null,
         uploadImage: uploadImageFile,
         linkSuggestions: loadPageIndex,
+        embeds: loadEmbeds,
         onError: (message) => {
           toast(message || "The editor action failed.", true);
         },
@@ -223,6 +226,7 @@ if (context) {
             const payload = await saveBlock(blockName, slot.innerHTML);
             toast(payload.message || "Saved.");
             currentInstance = null;
+            reloadForNewEmbeds(embedsBefore, slot.innerHTML);
           } catch (error) {
             toast(error.message || "Save failed.", true);
             throw error;
@@ -242,6 +246,22 @@ if (context) {
       if (currentInstance && currentInstance.target !== target) {
         toast("Finish or cancel the current editor first.", true);
       }
+      return;
+    }
+
+    // PLG-2: never edit (or save) the inside of a plugin embed. Open the
+    // element around it instead, with the whole island selected.
+    const island = outermostEmbed(target);
+    if (island) {
+      const host = island.parentElement;
+      if (!host || host === document.body || host === document.documentElement || isPreviewChrome(host)) {
+        toast("This is plugin content. Use its Edit link to change it.", true);
+        return;
+      }
+      const ordinal = outermostEmbeds().indexOf(island);
+      await openSelectedElementEditor(host);
+      const again = outermostEmbeds()[ordinal];
+      if (currentInstance && again) currentInstance.selectEmbedElement?.(again);
       return;
     }
 
@@ -290,11 +310,13 @@ if (context) {
 
     opening = true;
     try {
+      const embedsBefore = embedMarkupIn(target.innerHTML);
       currentInstance = await DropInWysiwyg.mount(target, {
         inPlace: true,
         restoreHTML: target.innerHTML,
         uploadImage: uploadImageFile,
         linkSuggestions: loadPageIndex,
+        embeds: loadEmbeds,
         onError: (message) => {
           toast(message || "The editor action failed.", true);
         },
@@ -318,6 +340,7 @@ if (context) {
 
             toast(payload.message || "Saved.");
             currentInstance = null;
+            reloadForNewEmbeds(embedsBefore, html);
           } catch (error) {
             toast(error.message || "Save failed.", true);
             throw error;
@@ -441,6 +464,35 @@ if (context) {
     return pageIndexPromise;
   }
 
+  // PLG-2: plugin embeds for the editor's bar labels and Insert menu, fetched once.
+  let embedsPromise = null;
+  function loadEmbeds() {
+    embedsPromise ??= fetchJson(`${context.appUrl}/index.php?action=embeds-list`).then((data) => data.embeds || []);
+    return embedsPromise;
+  }
+
+  /** Outer markup of every outermost embed in an HTML string. */
+  function embedMarkupIn(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    return Array.from(template.content.querySelectorAll(EMBED_SELECTOR))
+      .filter((element) => !element.parentElement?.closest(EMBED_SELECTOR))
+      .map((element) => element.outerHTML);
+  }
+
+  function outermostEmbeds() {
+    return Array.from(document.querySelectorAll(EMBED_SELECTOR)).filter((element) => outermostEmbed(element) === element);
+  }
+
+  // The save response carries no rendered HTML, and a new embed also needs its
+  // plugin's CSS/JS in <head>: reload so the server-rendered island shows.
+  function reloadForNewEmbeds(before, html) {
+    const known = new Set(before);
+    if (!embedMarkupIn(html).some((markup) => !known.has(markup))) return;
+    toast("Saved. Reloading to show the embedded content…");
+    window.setTimeout(() => window.location.reload(), 900);
+  }
+
   // Track the saved file's hash so the next save can detect a concurrent edit.
   function rememberFileHash(payload) {
     if (payload && typeof payload.fileHash === "string") {
@@ -527,6 +579,11 @@ if (context) {
   function resolveSelectableTarget(node) {
     if (!(node instanceof Element) || isPreviewChrome(node)) {
       return null;
+    }
+    // PLG-2: anything inside a plugin embed selects the whole island.
+    const island = outermostEmbed(node);
+    if (island) {
+      return island.closest(".wysite-edit-region") && !island.closest("[data-wysite-edit-slot]") ? null : island;
     }
 
     const slot = node.closest("[data-wysite-edit-slot]");

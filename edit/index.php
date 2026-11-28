@@ -11,6 +11,7 @@ declare(strict_types=1);
 use WYSiteIWYG\Dashboard;
 use function WYSiteIWYG\redirect;
 
+require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a blank 500
 $app = require __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/src/Router.php';
 require_once __DIR__ . '/src/Dashboard.php';

@@ -66,7 +66,7 @@ final class SystemCheck
 
         $rows[] = version_compare(PHP_VERSION, '8.2.0', '>=')
             ? $this->row('pass', 'PHP version', PHP_VERSION)
-            : $this->row(version_compare(PHP_VERSION, '8.1.0', '>=') ? 'warn' : 'fail', 'PHP version', PHP_VERSION . ' — PHP 8.2 or newer is required (8.1 no longer gets security fixes).');
+            : $this->row('fail', 'PHP version', PHP_VERSION . ' — PHP 8.2 or newer is required.');
 
         $rows[] = class_exists(\Dom\HTMLDocument::class)
             ? $this->row('pass', 'HTML sanitizer', 'HTML5 parser (PHP 8.4+): saved content is serialized from the cleaned browser-compatible tree.')

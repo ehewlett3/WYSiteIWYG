@@ -80,3 +80,24 @@ jobs:
 
       - name: dist/wysiteiwyg.zip matches the committed code
         run: php tools/build-release.php --check --head
+
+  old-php:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.1']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Old PHP gets the "needs PHP 8.2" message instead of a crash
+        run: |
+          for entry in index.php public.php cli.php; do
+            if php "edit/$entry" > out.txt 2>&1; then echo "edit/$entry exited 0:"; cat out.txt; exit 1; fi
+            grep -q 'needs PHP 8.2 or newer' out.txt || { echo "edit/$entry:"; cat out.txt; exit 1; }
+          done

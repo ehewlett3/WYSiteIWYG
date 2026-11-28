@@ -8,6 +8,8 @@ declare(strict_types=1);
  * it answer. Requested directly (/edit/public.php) it serves nothing.
  */
 
+require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a blank 500
+
 $stub = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_FILENAME'] ?? ''));
 if (PHP_SAPI === 'cli' || realpath($stub) === __FILE__ || basename($stub) !== 'index.php') {
     http_response_code(404);

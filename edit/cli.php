@@ -25,6 +25,7 @@ if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit;
 }
+require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of failing part-way
 
 $app = require __DIR__ . '/bootstrap.php';
 $args = array_slice($argv, 1);

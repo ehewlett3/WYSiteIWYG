@@ -12,6 +12,7 @@ require_once $editPath . '/src/vendor/autoload.php';
 foreach (glob($editPath . '/src/*.php') ?: [] as $file) {
     require_once $file;
 }
+require_once $editPath . '/src/Plugins/autoload.php'; // PLG-1: page rendering fires plugin hooks
 $dom = WYSiteIWYG\HtmlDocument::parse((string) file_get_contents($argv[1] ?? ''));
 $out = [];
 $walk = static function (DOMNode $node) use (&$walk, &$out): void {

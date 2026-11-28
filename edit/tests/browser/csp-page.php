@@ -13,6 +13,7 @@ require_once $editPath . '/src/vendor/autoload.php';
 foreach (glob($editPath . '/src/*.php') ?: [] as $file) {
     require_once $file;
 }
+require_once $editPath . '/src/Plugins/autoload.php'; // PLG-1: page rendering fires plugin hooks
 require_once $editPath . '/tests/lib.php';
 
 $site = WYSiteIWYG\Tests\make_site();

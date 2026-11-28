@@ -14,7 +14,7 @@ test('bootstrap.php loads every class in edit/src on its own', function (): void
     $edit = dirname(__DIR__);
     $script = '$_SERVER["SCRIPT_NAME"] = "/edit/index.php"; $_SERVER["HTTP_HOST"] = "localhost";'
         . ' $app = require ' . var_export($edit . '/bootstrap.php', true) . ';'
-        . ' $entryOnly = ["Router", "Dashboard", "Migrate"];'
+        . ' $entryOnly = ["Router", "Dashboard", "Migrate", "Updater"];'
         . ' $missing = [];'
         . ' foreach (glob(' . var_export($edit . '/src/*.php', true) . ') as $file) {'
         . '   if (preg_match_all("/^(?:final |abstract )?(?:class|interface|trait|enum) (\\\\w+)/m", file_get_contents($file), $m)) {'

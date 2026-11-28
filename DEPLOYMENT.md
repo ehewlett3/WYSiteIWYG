@@ -13,13 +13,21 @@ The installer runs these checks for you and tells you what to fix.
 
 ## 2. Copy `/edit/` into the web root
 
-Pick whichever method suits your host:
+Pick whichever method suits your host.
+
+**From the release zip (simplest).** Download [wysiteiwyg.zip](https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip) and unzip it into the web root, with your host's file manager or locally before uploading over SFTP. It holds `edit/` and the optional root `.htaccess` (step 4). If the site already has an `.htaccess`, as WordPress does, keep yours and upload only `edit/`. A site installed this way can update itself from **Settings → Updates** (see [Updating](#updating)).
 
 ```sh
-# From a download: unzip the repository archive and upload its edit/ folder
-# to the web root (SFTP, or your host's file manager).
+# The same on the server's command line:
+cd /path/to/webroot
+curl -LO https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip
+unzip -n wysiteiwyg.zip    # -n never overwrites an existing file, such as your .htaccess
+rm wysiteiwyg.zip
+```
 
-# From Git, on the server:
+**From Git, on the server** (update later with `git pull`; the built-in updater does not run on a Git checkout):
+
+```sh
 git clone --depth 1 https://github.com/ehewlett3/WYSiteIWYG.git /tmp/wysite
 cp -r /tmp/wysite/edit /path/to/webroot/edit
 cp /tmp/wysite/.htaccess /path/to/webroot/   # Apache only, optional (see step 4)
@@ -197,6 +205,17 @@ Theme design can take a few minutes, so raise these limits if they are lower:
 - `post_max_size` to 12M or more, if you'll upload screenshots.
 
 ## Updating
+
+**Settings → Updates** (administrators): **Check for updates**, then **Install update**. The updater downloads the newest release zip from GitHub, verifies it, saves every file it will replace or remove to `edit/storage/updates/backups/`, and puts the new files in place. It keeps `edit/storage/` and `edit/templates/`, themes and plugins of your own, and any theme file or root `.htaccess` rule you changed (WYSite's own redirect blocks in the `.htaccess` are kept too). **Roll back** on the same page restores the previous version. The README's [Updating](README.md#updating) section lists exactly what changes.
+
+The updater needs PHP to be able to write to `edit/` (and its subfolders). It checks that before changing anything and says which folder to fix. On a Virtualmin or shared host, PHP runs as the site's own account, so this already holds. Where PHP runs as `www-data` but you own the files, either give the group write access or run the command-line updater as the web server's user:
+
+```sh
+sudo -u www-data php /path/to/webroot/edit/cli.php update apply      # or: update rollback
+php /path/to/webroot/edit/cli.php update apply --file=wysiteiwyg.zip  # a zip you downloaded, for servers without outbound access
+```
+
+### Updating by hand
 
 Replace everything in `/edit/` **except `edit/storage/` and `edit/templates/`**. `storage/` holds your accounts, settings, plugin data, and backups. `templates/` holds the layout your applied theme published (header, menu, footer); the copies in a release are only the stock defaults, and overwriting yours would put every page back on the stock layout at the next rebuild (saving Site settings rebuilds every page). Themes you created live in `edit/themes/`, and your own plugins in `edit/plugins/<id>/`, so keep those folders too.
 

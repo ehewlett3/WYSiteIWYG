@@ -17,6 +17,9 @@ declare(strict_types=1);
  *   php edit/cli.php cron                    run due plugin schedules and scheduled drafts
  *   php edit/cli.php job list                bulk jobs (apply, convert, …) and their state
  *   php edit/cli.php job run <id>            run or resume a job to the end
+ *   php edit/cli.php update                  check GitHub for a newer release
+ *   php edit/cli.php update apply [--file=<zip>]   install it (or a release zip on disk)
+ *   php edit/cli.php update rollback [<backup>]    undo the last (or the named) update
  */
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -164,8 +167,50 @@ try {
             }
             break;
 
+        case 'update':
+            require_once __DIR__ . '/src/Updater.php';
+            $updater = WYSiteIWYG\Updater::forApp($app);
+            $sub = (string) ($positional[0] ?? 'check');
+            if ($sub === 'check') {
+                $installed = $updater->installed();
+                $out('Installed: ' . ($installed !== null ? 'build ' . $installed['build'] . ' (' . $installed['date'] . ')' : 'no release.json (installed from Git or by hand)'));
+                foreach ($updater->blockers() as $problem) {
+                    $out('Cannot update here: ' . $problem);
+                }
+                $latest = $updater->check();
+                $out('Latest:    build ' . $latest['build'] . ' (' . $latest['date'] . ') from ' . $updater->repository() . ' ' . $updater->branch());
+                $out($latest['update_available'] ? 'An update is available: php edit/cli.php update apply' : 'Up to date.');
+                break;
+            }
+            if ($sub === 'apply') {
+                $file = isset($options['file']) && is_string($options['file']) ? $options['file'] : null;
+                if ($file !== null && !is_file($file)) {
+                    throw new RuntimeException('No such file: ' . $file);
+                }
+                $report = $updater->apply($file);
+                $out(WYSiteIWYG\Updater::summary($report));
+                foreach ($report['notes'] as $note) {
+                    $out('Note: ' . $note);
+                }
+                foreach ($report['kept'] as $path) {
+                    $out('Kept (changed on this site): ' . $path);
+                }
+                foreach ($report['replaced_changes'] as $path) {
+                    $out('Replaced a local change:     ' . $path);
+                }
+                if ($report['backup'] !== '') {
+                    $out('Backup: edit/storage/updates/backups/' . $report['backup']);
+                }
+                break;
+            }
+            if ($sub === 'rollback') {
+                $out(WYSiteIWYG\Updater::summary($updater->rollback(isset($positional[1]) ? (string) $positional[1] : null)));
+                break;
+            }
+            throw new RuntimeException('Usage: php edit/cli.php update [check] | update apply [--file=<zip>] | update rollback [<backup>]');
+
         default:
-            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 1800)));
+            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 2400)));
             exit($command === '' || $command === 'help' ? 0 : 1);
     }
 } catch (Throwable $error) {

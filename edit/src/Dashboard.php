@@ -29,7 +29,7 @@ final class Dashboard
     ];
 
     /** Route files in edit/actions/, one per dashboard area. */
-    public const AREAS = ['auth', 'pages', 'blocks', 'themes', 'import', 'importmap', 'migrate', 'media', 'tools', 'users', 'settings', 'ai', 'plugins', 'jobs'];
+    public const AREAS = ['auth', 'pages', 'blocks', 'themes', 'import', 'importmap', 'migrate', 'media', 'tools', 'users', 'settings', 'ai', 'plugins', 'jobs', 'updates'];
 
     /** @var array<int, array{id:string, label:string, params:array<string,string>, admin:bool}> */
     private static array $extraNavItems = [];

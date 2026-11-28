@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# The installer zip is rebuilt by tools/build-release.php, never merged by hand.
+/dist/*.zip binary

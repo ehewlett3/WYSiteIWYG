@@ -2,6 +2,8 @@
 
 WYSiteIWYG is a PHP-powered static site editor that lives entirely inside the site's `/edit/` directory while editing the real HTML files in the parent web root. Pages stay plain static HTML; editable regions are marked with HTML comments.
 
+**[⬇ Download WYSiteIWYG (zip)](https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip)**: unzip it into your site's web root and open `/edit/`. See [Install from the zip](#install-from-the-zip). An administrator updates an installed site from **Settings → Updates**.
+
 ## What it does
 
 **Editing**
@@ -63,11 +65,53 @@ WYSiteIWYG is a PHP-powered static site editor that lives entirely inside the si
 
 See **[DEPLOYMENT.md](DEPLOYMENT.md)** for a step-by-step guide to dropping `/edit/` into a new or existing site.
 
-1. Copy `/edit/` into your site's web root (PHP 8.2+ with `ext-dom`, PHP 8.4 recommended; `ext-curl`, `ext-fileinfo`, `ext-zip` recommended).
-2. Visit `/edit/` within 30 minutes of uploading `edit/index.php`. The install page runs a **server check**, then creates the administrator. If the window has closed, it asks for the **setup token** instead. See [The install window](#the-install-window).
-3. Create the first administrator. Tick "install the demo site" only on an empty site; existing pages are never overwritten.
-4. Visit **Settings** to set the site name and public URL, then **Themes** to pick a look.
-5. Open a page from the dashboard and click a block badge (or **Select section**) to edit.
+### Install from the zip
+
+You need PHP 8.2 or newer with `ext-dom` (PHP 8.4 recommended; `ext-curl`, `ext-fileinfo` and `ext-zip` recommended). No database, Composer or build step.
+
+1. **Download** [wysiteiwyg.zip](https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip). It always holds the current version of `main`.
+2. **Unzip it into your site's web root**, the folder that holds (or will hold) your `index.html`. Upload the zip and extract it with your host's file manager, or upload the extracted files over SFTP. You get:
+
+   ```text
+   webroot/
+     edit/        ← WYSiteIWYG
+     .htaccess    ← optional Apache rules: clean URLs, feeds at /feed/, hidden private paths
+   ```
+
+   **If your site already has an `.htaccess`** (WordPress has one), keep yours: upload only the `edit/` folder, or choose "skip" or "don't replace" when the file manager asks. Without the root `.htaccess` everything still works; new pages are written as folders (`about/index.html`), which need no rewrite rules.
+3. **Check permissions** if the installer asks: PHP must be able to write to the web root, `/assets/`, and `edit/storage/`, `edit/templates/` and `edit/themes/`. See [DEPLOYMENT.md](DEPLOYMENT.md#3-fix-permissions-if-the-installer-asks).
+4. **Visit `/edit/` within 30 minutes** of unzipping (for example `https://example.com/edit/`). The install page runs a **server check**, then creates the administrator. If the window has closed, it asks for the **setup token** instead. See [The install window](#the-install-window).
+5. **Create the first administrator.** Tick "install the demo site" only on an empty site; existing pages are never overwritten.
+6. Visit **Settings** to set the site name and public URL, then **Themes** to pick a look.
+7. Open a page from the dashboard and click a block badge (or **Select section**) to edit.
+
+nginx, Caddy and other servers ignore `.htaccess`, so add the deny rules in [URLs and servers](#urls-and-servers) before step 4.
+
+### Updating
+
+Administrators update the app from **Settings → Updates**:
+
+1. Click **Check for updates**. WYSite asks GitHub for the newest `dist/wysiteiwyg.zip` on `main`.
+2. Click **Install update**. WYSite downloads the zip, checks its size and SHA-256 against `dist/latest.json` and every file against the zip's own checksums, then puts the new files in place.
+
+What an update changes, and what it never touches:
+
+- **Replaced:** the app code in `edit/` (including the bundled Gallery and Members plugins). Files a release no longer ships are removed, but only if they were never changed on your site.
+- **Refreshed only while unchanged:** the built-in themes in `edit/themes/`, the stock files in `edit/storage/`, and the stock rules of the root `.htaccess` (WYSite's own redirect and unlisted-page blocks in it are kept). A file you changed is kept and listed after the update. A missing root `.htaccess` is not created.
+- **Never touched:** your pages and `/assets/`, accounts, settings, plugin data and backups (`edit/storage/`), the applied theme's layout (`edit/templates/`), themes and plugins of your own, and a bundled theme or plugin you deleted.
+
+Every file an update replaces or removes is saved first to `edit/storage/updates/backups/` (the last 3 updates). If an update fails part-way, it is undone straight away. **Roll back** on the same page puts the previous version back.
+
+From the server's command line, run as a user that can write to `edit/` (often the web server's user, for example `sudo -u www-data`):
+
+```sh
+php edit/cli.php update                       # installed and latest build
+php edit/cli.php update apply                 # install the latest release
+php edit/cli.php update apply --file=wysiteiwyg.zip   # install a zip you downloaded (no outbound access)
+php edit/cli.php update rollback              # undo the last update
+```
+
+The updater refuses to run on a Git checkout (use `git pull` there) and checks that PHP can write to every folder it needs before it changes anything. A fork can point it at its own repository with the `WYSITE_UPDATE_REPOSITORY` (`owner/repo`) and `WYSITE_UPDATE_BRANCH` environment variables.
 
 ### The install window
 
@@ -185,8 +229,12 @@ AI-designed themes keep their earlier versions in `edit/themes/<id>/.versions/`.
 /edit/src/vendor/                Bundled third-party PHP (HTML5 parser; see manifest.json)
 /edit/cli.php                    Command line (imports, migrate, cron, job, plugins, rescan, dedupe, rebuild)
 /edit/storage/                   Per-install state (git-ignored): users, settings, drafts, revisions, backups,
-                                 import staging, the asset index, saved sections, trash, audit log
-/edit/tests/                     Test suites
+                                 import staging, the asset index, saved sections, trash, audit log,
+                                 update backups (updates/)
+/edit/src/release.json           The installed release's build and file checksums (written by the zip; git-ignored)
+/edit/tests/                     Test suites (not in the release zip)
+/dist/wysiteiwyg.zip             The installer zip and its manifest, latest.json (repository only)
+/tools/                          build-release.php and the pre-commit hook that rebuilds the zip (repository only)
 ```
 
 ## Tests
@@ -199,7 +247,26 @@ cd edit/tests/browser && npm install --no-save playwright@1 && npx playwright in
 
 The browser checks run every sanitizer vector in Chromium and cover DOM-path parity with the server, duplicating and pasting sections with their look, in-place editing, the editor's block commands and the public CSP.
 
-CI runs all three, plus `php -l` on every file, on PHP 8.2, 8.3 and 8.4.
+CI runs all three, plus `php -l` on every file, on PHP 8.2, 8.3 and 8.4, and checks that `dist/wysiteiwyg.zip` matches the committed code.
+
+## Releasing
+
+`dist/wysiteiwyg.zip` is what the download link and every site's updater install, so it must be rebuilt from the final code **before each commit** and committed with it. The order is: finish the changes, run the tests, rebuild the zip, commit (code and `dist/` together), push.
+
+A Git hook does the rebuild for you. Enable it once per clone:
+
+```sh
+git config core.hooksPath tools/git-hooks
+```
+
+On every `git commit`, the hook runs `php tools/build-release.php --add`, which builds the zip from the **staged** files and stages `dist/wysiteiwyg.zip` and `dist/latest.json`. When no shipped file changed (only docs or tests), the zip is left alone, so it is only committed again when its contents change. It needs PHP with `ext-zip` and a recent Git (2.43 tested).
+
+```sh
+php tools/build-release.php            # rebuild by hand from the staged files
+php tools/build-release.php --check    # is dist/ current? (CI runs --check --head)
+```
+
+The zip holds `edit/` without `edit/tests/`, the root `.htaccess`, `edit/LICENSE` and `edit/src/release.json` (in `edit/src/`, so the web server never serves it). `release.json` lists every file's Git blob id and the blob ids each path had earlier in the history. The updater uses these to tell stock files, which it may replace or remove, from files changed on a site, which it keeps. After a merge, run `php tools/build-release.php` and commit if CI reports the zip out of date. Sites see a new version once it is pushed to `main`.
 
 ## Runtime notes
 

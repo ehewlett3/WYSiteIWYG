@@ -17,6 +17,7 @@ $settingsTabs = [
     'plugins' => 'Plugins',
     'system' => 'System status',
     'backups' => 'Backups',
+    'updates' => 'Updates',
     'activity' => 'Activity',
 ];
 $tab = isset($tab) && isset($settingsTabs[$tab]) ? $tab : 'site';

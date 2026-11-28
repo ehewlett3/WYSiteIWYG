@@ -26,6 +26,8 @@ Thumbs.db
 !/LICENSE
 !/edit/
 !/.github/
+!/dist/
+!/tools/
 
 # Per-install configuration and credentials must never enter the repository,
 # even if the root allowlist above is broadened later.
@@ -47,6 +49,9 @@ Thumbs.db
 **/id_dsa
 **/id_ecdsa
 **/id_ed25519
+
+# Written into edit/ by the release build and the updater, never committed
+/edit/src/release.json
 
 # Local browser test dependencies
 /edit/tests/browser/node_modules/

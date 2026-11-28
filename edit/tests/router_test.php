@@ -38,6 +38,8 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'migrate', 'migrate-save', 'tools',
     // PLG-1/PLG-2: Settings → Plugins and the editor's embed list
     'plugins', 'plugin-enable', 'plugin-disable', 'plugin-settings-save', 'embeds-list',
+    // UPD-1: Settings → Updates
+    'update-apply', 'update-rollback',
 ];
 
 const ROUTER_TEST_ADMIN_ACTIONS = [
@@ -55,6 +57,7 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'job-start', 'job-run', 'job-status', 'job-cancel',
     'theme-copy', 'theme-copy-fix', 'ai-theme-revert',
     'migrate-save',
+    'update-apply', 'update-rollback',
 ];
 
 // Admin-only views: editors were redirected to the dashboard instead of an error.

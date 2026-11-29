@@ -407,8 +407,10 @@ final class SiteReport
     /** Site-root-relative target of $ref on page $path, or null when outside the site. */
     private function resolve(string $path, string $html, string $ref): ?string
     {
-        $pageUrl = trim($this->repository->publicUrlForPath($path), '/');
-        $pageDir = $pageUrl === '' ? '' : $pageUrl . '/';
+        // The folder the page is served from: /about/ for about/index.html, the
+        // file's own folder for a flat page served at its own address.
+        $pageUrl = ltrim($this->repository->publicUrlForPath($path), '/');
+        $pageDir = str_ends_with($pageUrl, '/') || $pageUrl === '' ? $pageUrl : (str_contains($pageUrl, '/') ? dirname($pageUrl) . '/' : '');
         if (preg_match('/<base\b[^>]*(?<=\s)href\s*=\s*["\']([^"\']*)["\']/i', $html, $base) === 1 && preg_match('#^([a-z]+:|//|/)#i', $base[1]) !== 1) {
             $pageDir = $this->normalize($pageDir . $base[1]);
         }

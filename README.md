@@ -74,11 +74,10 @@ You need PHP 8.2 or newer with `ext-dom` (PHP 8.4 recommended; `ext-curl`, `ext-
 
    ```text
    webroot/
-     edit/        ← WYSiteIWYG
-     .htaccess    ← optional Apache rules: clean URLs, feeds at /feed/, hidden private paths
+     edit/        ← WYSiteIWYG (the only thing in the zip)
    ```
 
-   **If your site already has an `.htaccess`** (WordPress has one), keep yours: upload only the `edit/` folder, or choose "skip" or "don't replace" when the file manager asks. Without the root `.htaccess` everything still works; new pages are written as folders (`about/index.html`), which need no rewrite rules.
+   Unzipping changes nothing visitors see: your pages keep their addresses, and an existing `.htaccess` (WordPress has one) is never replaced. See [URLs and servers](#urls-and-servers) for what WYSite may add to the root `.htaccess` later, and when.
 3. **Check permissions** if the installer asks: PHP must be able to write to the web root, `/assets/`, and `edit/storage/`, `edit/templates/` and `edit/themes/`. See [DEPLOYMENT.md](DEPLOYMENT.md#3-fix-permissions-if-the-installer-asks).
 4. **Visit `/edit/` within 30 minutes** of unzipping (for example `https://example.com/edit/`). The install page runs a **server check**, then creates the administrator. If the window has closed, it asks for the **setup token** instead. See [The install window](#the-install-window).
 5. **Create the first administrator.** Tick "install the demo site" only on an empty site; existing pages are never overwritten.
@@ -97,8 +96,9 @@ Administrators update the app from **Settings → Updates**:
 What an update changes, and what it never touches:
 
 - **Replaced:** the app code in `edit/` (including the bundled Gallery and Members plugins). Files a release no longer ships are removed, but only if they were never changed on your site.
-- **Refreshed only while unchanged:** the built-in themes in `edit/themes/`, the stock files in `edit/storage/`, and the stock rules of the root `.htaccess` (WYSite's own redirect and unlisted-page blocks in it are kept). A file you changed is kept and listed after the update. A missing root `.htaccess` is not created.
-- **Never touched:** your pages and `/assets/`, accounts, settings, plugin data and backups (`edit/storage/`), the applied theme's layout (`edit/templates/`), themes and plugins of your own, and a bundled theme or plugin you deleted.
+- **Refreshed only while unchanged:** the built-in themes in `edit/themes/` and the stock files in `edit/storage/`. A file you changed is kept and listed after the update.
+- **Never touched:** your pages and `/assets/`, the root `.htaccess`, accounts, settings, plugin data and backups (`edit/storage/`), the applied theme's layout (`edit/templates/`), themes and plugins of your own, and a bundled theme or plugin you deleted.
+- **Once, after updating from a release before December 2026:** those releases put a root `.htaccess` into every site that redirected `about.html` to `/about/`, which broke the stylesheets of hand-written pages. If that file is still exactly as shipped, the first page load after the update replaces it with only the [marked blocks](#urls-and-servers) your site needs, and keeps the old file as `edit/storage/root-htaccess.previous`. Pages WYSite built for `/about/` keep those addresses (the site switches to the older "Flat files" style). If you edited the file, **Settings → Site** offers the same replacement as a button.
 
 Every file an update replaces or removes is saved first to `edit/storage/updates/backups/` (the last 3 updates). If an update fails part-way, it is undone straight away. **Roll back** on the same page puts the previous version back.
 
@@ -151,20 +151,33 @@ A plugin on disk does nothing until an administrator enables it, under **Setting
 
 ## URLs and servers
 
-- New pages are written as folders (`about/index.html`), which work on any static server with no rewrite rules. Sites with flat files (`about.html`) can switch with **Tools → Convert to folder URLs**. Public addresses don't change, and the old files redirect.
+- **Every page keeps its own address.** A hand-written or imported `about.html` stays at `/about.html`, a WordPress permalink such as `/about/` or `/2024/05/post/` is imported as a folder (`about/index.html`), and new pages are folders too. None of this needs rewrite rules, so it works on any server.
+- **Clean addresses are a choice:** **Tools → Convert to clean addresses** moves each `about.html` to `about/index.html`, so it is reached at `/about/`. The old `about.html` becomes a forwarding page (on every server), Apache also gets a real 301 for it, and menu links follow. Only pages WYSite moved are ever redirected.
 - Pages are location-agnostic (relative `<base href>` and base-relative links), so the same files work at the domain root or in any subdirectory.
-- On Apache, the root `.htaccess` adds clean URLs for flat files and hides `.git/`, `doc/` and handoff notes. The `edit/storage/`, `edit/tests/`, `edit/views/`, `edit/src/` and `edit/actions/` folders carry their own `Require all denied` files, and `edit/plugins/` only serves each plugin's `assets/` folder.
+- **The root `.htaccess`** belongs to you (and WordPress). WYSite only writes marked blocks (`# BEGIN WYSiteIWYG <name>` … `# END WYSiteIWYG <name>`) at the top of it, never edits your lines, and writes a block only when the site needs it:
+
+  | Block | Written when | What it does |
+  |---|---|---|
+  | `core` | at install, if the home page still loads afterwards | SVG/XML never run script; `.git/` and `.claude/` are hidden |
+  | `moved-pages` | after **Convert to clean addresses** or moving a page | 301 from each old address |
+  | `redirects` | after a WordPress import with `?p=123` links | 301 to the new page |
+  | `unlisted` | while a page is unlisted | `X-Robots-Tag: noindex` |
+  | `directory-index` | on a migrated WordPress site | `/feed/` serves `feed/index.xml`; WordPress's `index.php` keeps the home page until **Migrate → Go live → Serve the new home page** |
+  | `clean-urls` | only for the older "Flat files" URL style | serves `about.html` at `/about/` |
+
+  After each write WYSite loads the home page; if the server answers HTTP 500 (a host that forbids a directive), the file is put back at once.
+- On Apache, the `edit/storage/`, `edit/tests/`, `edit/views/`, `edit/src/` and `edit/actions/` folders carry their own `Require all denied` files, and `edit/plugins/` only serves each plugin's `assets/` folder.
 - **nginx, Caddy, `php -S` and other servers ignore `.htaccess`.** Deny these paths yourself, e.g. for nginx:
 
   ```nginx
-  location ~ ^/(\.git|doc)(/|$)                      { return 404; }
+  location ~ ^/(\.git|\.claude)(/|$)                { return 404; }
   location ~ ^/edit/(storage|tests|views|src|actions)(/|$) { return 404; }
   location ~ ^/edit/plugins/[^/]+/(?!assets/)          { return 404; }
   location ~ ^/assets/.*\.(php\d?|phtml|phar|phps)$  { return 403; }
   location ~* \.(svg|xml)$ { add_header Content-Security-Policy "script-src 'none'; object-src 'none'"; }
   location ~ ^/edit/.*\.php$ { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; fastcgi_pass php; }
   location = /edit/ { index index.php; }
-  location /feed/ { index index.xml; }
+  location /feed/ { index index.xml; }   # migrated WordPress feeds
   ```
 
   **Settings → System status → Run HTTP checks** warns if `edit/storage/` is publicly readable.
@@ -266,7 +279,7 @@ php tools/build-release.php            # rebuild by hand from the staged files
 php tools/build-release.php --check    # is dist/ current? (CI runs --check --head)
 ```
 
-The zip holds `edit/` without `edit/tests/`, the root `.htaccess`, `edit/LICENSE` and `edit/src/release.json` (in `edit/src/`, so the web server never serves it). `release.json` lists every file's Git blob id and the blob ids each path had earlier in the history. The updater uses these to tell stock files, which it may replace or remove, from files changed on a site, which it keeps. After a merge, run `php tools/build-release.php` and commit if CI reports the zip out of date. Sites see a new version once it is pushed to `main`.
+The zip holds `edit/` without `edit/tests/`, plus `edit/LICENSE` and `edit/src/release.json` (in `edit/src/`, so the web server never serves it). It has no root `.htaccess`: the repository's own is for this checkout only. `release.json` lists every file's Git blob id and the blob ids each path had earlier in the history. The updater uses these to tell stock files, which it may replace or remove, from files changed on a site, which it keeps. After a merge, run `php tools/build-release.php` and commit if CI reports the zip out of date. Sites see a new version once it is pushed to `main`.
 
 ## Runtime notes
 

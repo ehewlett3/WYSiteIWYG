@@ -87,8 +87,7 @@ test('UPD-1: an update replaces app code, keeps data and local changes, and roll
     assert_same('<?php return ["admin" => "secret"];', file_get_contents($edit . '/storage/users.local.php'));
     assert_same('my applied layout', file_get_contents($edit . '/templates/page.html'), 'templates are never touched');
     assert_same('my own theme', file_get_contents($edit . '/themes/mine/page.html'));
-    assert_false(is_file($site['root'] . '/.htaccess'), 'a missing root .htaccess is not created by an update');
-    assert_contains('root .htaccess', implode(' ', $report['notes']));
+    assert_false(is_file($site['root'] . '/.htaccess'), 'an older zip\'s root .htaccess is never installed');
 
     // Changes made on the site after installing v1.
     file_put_contents($edit . '/themes/stock/site.css', 'C1 customised');
@@ -134,7 +133,7 @@ test('UPD-1: an update replaces app code, keeps data and local changes, and roll
     assert_same('my applied layout', file_get_contents($edit . '/templates/page.html'));
     assert_same('my home page', file_get_contents($site['root'] . '/index.html'));
     assert_false(is_dir($edit . '/plugins/gal'), 'a bundled plugin deleted here is not put back');
-    assert_same("R2\n\n# BEGIN WYSiteIWYG redirects\nRedirect 301 /old /new\n# END WYSiteIWYG redirects\n", file_get_contents($site['root'] . '/.htaccess'), 'stock rules are refreshed and managed blocks kept');
+    assert_same("R1\n\n# BEGIN WYSiteIWYG redirects\nRedirect 301 /old /new\n# END WYSiteIWYG redirects\n", file_get_contents($site['root'] . '/.htaccess'), 'the root .htaccess is the site\'s own: an update never touches it');
     sort($report['kept']);
     assert_same(['edit/storage/config.php', 'edit/themes/stock/site.css'], $report['kept']);
     assert_same(['edit/src/Old.php', 'edit/src/old/Nested.php'], $report['deleted']);
@@ -164,7 +163,7 @@ test('UPD-1: an update replaces app code, keeps data and local changes, and roll
     assert_same('<?php return ["admin" => "secret"];', file_get_contents($edit . '/storage/users.local.php'));
 });
 
-test('UPD-1: a changed root .htaccess is kept, and a folder of your own named like a bundled package is left alone', function (): void {
+test('UPD-1: the root .htaccess is never touched, and a folder of your own named like a bundled package is left alone', function (): void {
     $site = updater_test_site();
     updater_test_release($site['zip'], updater_test_v1());
     file_put_contents($site['root'] . '/.htaccess', "# WordPress rules\nRewriteRule . /index.php [L]\n");
@@ -173,7 +172,7 @@ test('UPD-1: a changed root .htaccess is kept, and a folder of your own named li
 
     $report = $site['updater']->apply($site['zip']);
     assert_same("# WordPress rules\nRewriteRule . /index.php [L]\n", file_get_contents($site['root'] . '/.htaccess'));
-    assert_true(in_array('.htaccess', $report['kept'], true));
+    assert_false(in_array('.htaccess', [...$report['kept'], ...$report['written']], true));
     assert_same('a theme I made called stock', file_get_contents($site['edit'] . '/themes/stock/page.html'));
     assert_false(is_file($site['edit'] . '/themes/stock/site.css'), 'nothing is added to it either');
     assert_contains('edit/themes/stock/ is not the bundled theme', implode(' ', $report['notes']));
@@ -322,6 +321,7 @@ test('UPD-1: tools/build-release.php builds a zip the updater installs', functio
     $zip = new ZipArchive();
     $zip->open($repo . '/dist/wysiteiwyg.zip');
     assert_same(false, $zip->locateName('edit/tests/x_test.php'));
+    assert_same(false, $zip->locateName('.htaccess'), 'no root .htaccess: unzipping never changes a site\'s addresses');
     assert_same("license text\n", $zip->getFromName('edit/LICENSE'));
     $release = json_decode((string) $zip->getFromName('edit/src/release.json'), true);
     $zip->close();

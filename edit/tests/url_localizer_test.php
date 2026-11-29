@@ -8,12 +8,22 @@ use function WYSiteIWYG\Tests\assert_same;
 use function WYSiteIWYG\Tests\make_site;
 use function WYSiteIWYG\Tests\test;
 
-test('UrlLocalizer: relative prefix follows clean-URL depth', function (): void {
+test('UrlLocalizer: relative prefix follows where the page is served', function (): void {
+    // Folder pages are served at their folder; flat pages at their own address.
     assert_same('./', UrlLocalizer::relativePrefix('index.html'));
-    assert_same('../', UrlLocalizer::relativePrefix('about.html'));
+    assert_same('./', UrlLocalizer::relativePrefix('about.html'));
     assert_same('../', UrlLocalizer::relativePrefix('blog/index.html'));
-    assert_same('../../', UrlLocalizer::relativePrefix('about/team.html'));
+    assert_same('../', UrlLocalizer::relativePrefix('about/team.html'));
     assert_same('../../', UrlLocalizer::relativePrefix('about/team/index.html'));
+    assert_same('../', UrlLocalizer::relativePrefix('blog/index.htm'));
+});
+
+test('UrlLocalizer: the older "Flat files" style serves flat pages at clean addresses', function (): void {
+    assert_same('./', UrlLocalizer::relativePrefix('index.html', true));
+    assert_same('../', UrlLocalizer::relativePrefix('about.html', true));
+    assert_same('../', UrlLocalizer::relativePrefix('blog/index.html', true));
+    assert_same('../../', UrlLocalizer::relativePrefix('about/team.html', true));
+    assert_same('../../', UrlLocalizer::relativePrefix('about/team/index.html', true));
 });
 
 test('UrlLocalizer: absolute internal URLs become base-relative', function (): void {
@@ -26,7 +36,7 @@ test('UrlLocalizer: absolute internal URLs become base-relative', function (): v
 
 test('UrlLocalizer: localizeHtml injects a single relative base', function (): void {
     $html = '<html><head><base href="/old/"><link href="/assets/site.css"></head><body><img srcset="/a.png 1x, /b.png 2x"></body></html>';
-    $out = UrlLocalizer::localizeHtml($html, 'about/team.html');
+    $out = UrlLocalizer::localizeHtml($html, 'about/team/index.html');
     assert_contains('<base href="../../">', $out);
     assert_not_contains('/old/', $out);
     assert_contains('href="assets/site.css"', $out);

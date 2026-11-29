@@ -107,6 +107,20 @@ final class ExternalSiteImporter
         $this->stageImports = $stage;
     }
 
+    /** @see SiteGenerator::cleanFlatUrls() (null: read it from the site settings) */
+    private ?bool $cleanFlatUrls = null;
+
+    /** Is a flat page (about.html) served at /about/ (the older "Flat files" URL style)? */
+    public function setCleanFlatUrls(bool $clean): void
+    {
+        $this->cleanFlatUrls = $clean;
+    }
+
+    private function cleanFlatUrls(): bool
+    {
+        return $this->cleanFlatUrls ??= (new SiteSettings($this->editPath . '/storage/site.local.php'))->get('url_style') === 'flat';
+    }
+
     /** Folder holding crawled pages that are not published yet. */
     public function stagingPath(): string
     {
@@ -1541,7 +1555,7 @@ final class ExternalSiteImporter
                 if (str_contains($html, 'WYSITE:BEGIN')) {
                     continue; // managed page — SiteGenerator owns its localization
                 }
-                $localized = UrlLocalizer::localizeHtml($html, $rel);
+                $localized = UrlLocalizer::localizeHtml($html, $rel, '/', $this->cleanFlatUrls());
                 if ($localized !== $html) {
                     Filesystem::writeSitePage($full, $localized);
                     $pages++;
@@ -1573,7 +1587,7 @@ final class ExternalSiteImporter
                 continue;
             }
             $html = (string) file_get_contents($full);
-            $localized = UrlLocalizer::localizeHtml($html, $rel);
+            $localized = UrlLocalizer::localizeHtml($html, $rel, '/', $this->cleanFlatUrls());
             if ($localized !== $html) {
                 Filesystem::atomicWrite($full, $localized);
                 $count++;

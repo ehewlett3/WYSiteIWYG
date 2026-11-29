@@ -20,9 +20,10 @@ use WYSiteIWYG\Plugins\HttpClient;
  *   is replaced, and a file changed on this site is kept and reported.
  *   Accounts, settings, plugin data and backups are never in a release.
  * - edit/templates/ (the applied theme's layout) is never touched.
- * - The root .htaccess: the stock rules are refreshed while they are unchanged,
- *   and WYSite's managed blocks (redirects, unlisted pages) are kept. A changed
- *   or missing file is left alone (the file is optional).
+ * - The root .htaccess is never touched: releases no longer ship one, and a
+ *   site's file is WYSite's marked blocks plus the owner's own lines
+ *   (RootHtaccess). The one older releases shipped is converted after the
+ *   update by SiteGenerator::migrateLegacyHtaccess().
  * - A bundled theme or plugin whose folder was deleted here is not put back,
  *   and a folder of your own that has a bundled package's name is left alone.
  *
@@ -47,7 +48,6 @@ final class Updater
     private const KEEP_BACKUPS = 3;
     /** Written last, so a request that lands mid-update still finds a consistent older entry point. */
     private const ENTRY_POINTS = ['edit/public.php', 'edit/cli.php', 'edit/bootstrap.php', 'edit/index.php'];
-    private const MANAGED_BLOCK = '/# BEGIN WYSiteIWYG ([A-Za-z0-9_-]+)\n.*?# END WYSiteIWYG \1(?:\n|$)/s';
 
     private string $rootPath;
     private string $editPath;
@@ -440,7 +440,8 @@ final class Updater
         foreach ($release['files'] as $path => $blob) {
             $area = self::area($path);
             $package = self::package($path);
-            if ($area === 'templates' || ($package !== null && isset($skippedPackages[$package]))) {
+            // An older release's root .htaccess is never installed: the site's file is its own.
+            if ($area === 'templates' || $area === 'root-htaccess' || ($package !== null && isset($skippedPackages[$package]))) {
                 continue;
             }
             $target = $this->target($path);
@@ -452,16 +453,6 @@ final class Updater
                 throw new RuntimeException($path . ' is a folder on this site; move it away and run the update again. Nothing was changed.');
             }
             $exists = is_file($target);
-
-            if ($area === 'root-htaccess') {
-                $op = $this->planRootHtaccess($target, (string) $zip->getFromIndex($entries[$path]), $isStock, $kept, $notes);
-                if ($op === null) {
-                    $unchanged++;
-                } else {
-                    $ops[] = $op;
-                }
-                continue;
-            }
 
             $local = $exists ? self::blobId((string) file_get_contents($target)) : '';
             if ($local === $blob) {
@@ -564,34 +555,6 @@ final class Updater
         }
 
         return $skipped;
-    }
-
-    /** @return array<string, mixed>|null the write for the root .htaccess, or null to leave it */
-    private function planRootHtaccess(string $target, string $stock, callable $isStock, array &$kept, array &$notes): ?array
-    {
-        if (!is_file($target)) {
-            $notes[] = 'The optional root .htaccess (clean URLs, hidden private paths) is not installed. Copy it from the release zip if your server is Apache.';
-            return null;
-        }
-        $current = (string) file_get_contents($target);
-        $blocks = [];
-        $base = (string) preg_replace_callback(self::MANAGED_BLOCK, static function (array $m) use (&$blocks): string {
-            $blocks[] = rtrim($m[0], "\n") . "\n";
-            return '';
-        }, $current);
-        if (trim($base) === '') {
-            return null; // only WYSite's managed blocks: the stock rules were never installed here
-        }
-        if (!$isStock('.htaccess', self::blobId(rtrim($base) . "\n")) && !$isStock('.htaccess', self::blobId($base))) {
-            $kept[] = '.htaccess';
-            return null;
-        }
-        $next = $stock;
-        foreach ($blocks as $block) {
-            $next = rtrim($next) . "\n\n" . $block;
-        }
-
-        return $next === $current ? null : ['type' => 'write', 'path' => '.htaccess', 'target' => $target, 'contents' => $next, 'exists' => true];
     }
 
     /** @param list<array<string,mixed>> $ops */

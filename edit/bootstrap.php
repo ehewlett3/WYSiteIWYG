@@ -27,6 +27,7 @@ require_once __DIR__ . '/src/SiteReport.php';
 require_once __DIR__ . '/src/WxrImporter.php';
 require_once __DIR__ . '/src/WordPressApiImporter.php';
 require_once __DIR__ . '/src/UrlLocalizer.php';
+require_once __DIR__ . '/src/RootHtaccess.php';
 require_once __DIR__ . '/src/BlockRepository.php';
 require_once __DIR__ . '/src/UrlCanonicalizer.php';
 require_once __DIR__ . '/src/AssetIndex.php';
@@ -143,7 +144,13 @@ $siteOrigin = preg_match('/^[A-Za-z0-9.-]+(:\d{1,5})?$/', $requestHost) === 1 ? 
 
 $generator = new SiteGenerator($rootPath, $repository, $themes, $siteBaseUrl, $settings, $siteOrigin);
 $generator->setEditorOrigin($editorOrigin, $appUrl);
+if ($siteOrigin !== '' && PHP_SAPI !== 'cli') {
+    // A root .htaccess write that makes the home page answer HTTP 500 is undone at once.
+    $homeUrl = $siteOrigin . $siteBaseUrl;
+    $generator->setHtaccessProbe(static fn(): ?int => (new WYSiteIWYG\SystemCheck($rootPath, $editPath))->httpStatus($homeUrl));
+}
 $externalImporter = new ExternalSiteImporter($rootPath, $editPath);
+$externalImporter->setCleanFlatUrls($generator->cleanFlatUrls());
 $externalImporter->setByteBudget((int) $settings->get('import_byte_budget_mb') * 1_048_576);
 $externalImporter->setKeepScripts((bool) $settings->get('keep_imported_scripts'));
 $externalImporter->setImageVariants((string) $settings->get('import_image_variants'));

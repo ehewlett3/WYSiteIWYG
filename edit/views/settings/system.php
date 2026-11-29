@@ -12,9 +12,10 @@ use function WYSiteIWYG\h;
 
   $systemRows = $systemCheck->run();
   if (!empty($_GET['http']) && $app['siteOrigin'] !== '') {
+      // Only the older "Flat files" URL style relies on rewrite rules to serve about.html at /about/.
       $flat = null;
-      foreach ($repository->listPages() as $candidatePage) {
-          if (preg_match('#(^|/)index\.html?$#', $candidatePage['path']) !== 1) {
+      foreach ($generator->cleanFlatUrls() ? $repository->listPages() : [] as $candidatePage) {
+          if (empty($candidatePage['redirect']) && preg_match('/\.html?$/i', $candidatePage['path']) === 1 && preg_match('#(^|/)index\.html?$#i', $candidatePage['path']) !== 1) {
               $flat = $candidatePage['path'];
               break;
           }

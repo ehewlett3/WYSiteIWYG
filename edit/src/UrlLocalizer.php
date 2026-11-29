@@ -16,12 +16,12 @@ final class UrlLocalizer
     /**
      * Localize a full HTML page. Internal absolute URLs in href/src/action/poster,
      * srcset, and inline/style url(...) become base-relative; a relative <base href>
-     * (depth-derived from the page's canonical served path) is injected at the top
-     * of <head>, replacing any existing <base>.
+     * (depth-derived from the page's served address, see relativePrefix()) is
+     * injected at the top of <head>, replacing any existing <base>.
      */
-    public static function localizeHtml(string $html, string $relativePath, string $siteBaseUrl = '/'): string
+    public static function localizeHtml(string $html, string $relativePath, string $siteBaseUrl = '/', bool $cleanFlat = false): string
     {
-        $prefix = self::relativePrefix($relativePath);
+        $prefix = self::relativePrefix($relativePath, $cleanFlat);
 
         // Drop any existing <base> so resolution is governed by ours (idempotent).
         $html = preg_replace('#\s*<base\b[^>]*>#i', '', $html) ?? $html;
@@ -114,24 +114,25 @@ final class UrlLocalizer
     }
 
     /**
-     * The relative prefix that points at the site root from a page's canonical
-     * (clean-URL, trailing-slash) served location.
+     * The relative prefix that points at the site root from where a page is
+     * served. A folder page (about/index.html) is served at /about/. A flat
+     * page (about.html) is served at its own address, /about.html, unless
+     * $cleanFlat: the older "Flat files" URL style, whose root .htaccess rules
+     * serve it at /about/.
      */
-    public static function relativePrefix(string $relativePath): string
+    public static function relativePrefix(string $relativePath, bool $cleanFlat = false): string
     {
         $path = trim(str_replace('\\', '/', $relativePath), '/');
 
-        if ($path === '' || $path === 'index.html') {
-            $depth = 0;
+        if (preg_match('#^(?:(.*)/)?index\.html?$#i', $path, $m) === 1 || $path === '') {
+            $served = (string) ($m[1] ?? '');
+        } elseif ($cleanFlat && preg_match('/\.html?$/i', $path) === 1) {
+            $served = (string) preg_replace('/\.html?$/i', '', $path);
         } else {
-            if (str_ends_with($path, '/index.html')) {
-                $served = substr($path, 0, -strlen('/index.html'));
-            } else {
-                $served = preg_replace('/\.html?$/i', '', $path) ?? $path;
-            }
-            $served = trim($served, '/');
-            $depth = $served === '' ? 0 : substr_count($served, '/') + 1;
+            $served = str_contains($path, '/') ? dirname($path) : '';
         }
+        $served = trim($served, '/');
+        $depth = $served === '' ? 0 : substr_count($served, '/') + 1;
 
         return $depth === 0 ? './' : str_repeat('../', $depth);
     }

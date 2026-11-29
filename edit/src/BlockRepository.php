@@ -696,6 +696,23 @@ final class BlockRepository
     /** @var string[] root-relative folders left out of page scans (Site settings). */
     private array $excludedPaths = [];
 
+    /** @see SiteGenerator::cleanFlatUrls() (null: read it from the site settings) */
+    private ?bool $cleanFlatUrls = null;
+
+    /** Is a flat page (about.html) served at /about/ (the older "Flat files" URL style)? */
+    public function setCleanFlatUrls(bool $clean): void
+    {
+        if ($this->cleanFlatUrls !== $clean) {
+            $this->cleanFlatUrls = $clean;
+            $this->pagesCache = null;
+        }
+    }
+
+    public function cleanFlatUrls(): bool
+    {
+        return $this->cleanFlatUrls ??= (new SiteSettings($this->editPath . '/storage/site.local.php'))->get('url_style') === 'flat';
+    }
+
     public function setExcludedPaths(array $paths): void
     {
         $this->excludedPaths = array_values(array_filter(array_map(
@@ -992,7 +1009,9 @@ final class BlockRepository
             return '/' . trim(substr($clean, 0, -strlen('/index.html')), '/') . '/';
         }
 
-        if (preg_match('/\.html?$/i', $clean) === 1) {
+        // A flat page is served at its own address unless the older "Flat files"
+        // URL style's rewrite rules serve it at /about/.
+        if ($this->cleanFlatUrls() && preg_match('/\.html?$/i', $clean) === 1) {
             return '/' . trim((string) preg_replace('/\.html?$/i', '', $clean), '/') . '/';
         }
 

@@ -40,6 +40,8 @@ const ROUTER_TEST_ALL_ACTIONS = [
     'plugins', 'plugin-enable', 'plugin-disable', 'plugin-settings-save', 'embeds-list',
     // UPD-1: Settings → Updates
     'update-apply', 'update-rollback',
+    // HTA-1: replace an edited copy of an earlier version's root .htaccess
+    'htaccess-migrate',
 ];
 
 const ROUTER_TEST_ADMIN_ACTIONS = [
@@ -58,6 +60,7 @@ const ROUTER_TEST_ADMIN_ACTIONS = [
     'theme-copy', 'theme-copy-fix', 'ai-theme-revert',
     'migrate-save',
     'update-apply', 'update-rollback',
+    'htaccess-migrate',
 ];
 
 // Admin-only views: editors were redirected to the dashboard instead of an error.

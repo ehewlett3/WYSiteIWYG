@@ -73,6 +73,23 @@ $routes['save-settings'] = [
     },
 ];
 
+$routes['htaccess-migrate'] = [
+    'methods' => ['POST'],
+    'auth' => 'admin',
+    'rejectMessage' => 'The .htaccess request was rejected.',
+    'handler' => static function (array $ctx): void {
+        // An earlier version's root .htaccess, edited on this site: the owner asked
+        // for it to become the marked blocks this site needs (the unchanged copy
+        // is converted by itself after an update).
+        $note = $ctx['generator']->migrateLegacyHtaccess(true);
+        if ($note !== null) {
+            $ctx['app']['audit']->record((string) ($ctx['user']['username'] ?? ''), 'htaccess-migrate', ['name' => 'root .htaccess (edited copy)']);
+        }
+        Flash::push('success', $note ?? 'The root .htaccess has no rules from an earlier version. Nothing changed.');
+        redirect($ctx['appUrl'] . '/index.php?action=settings&tab=site');
+    },
+];
+
 $routes['settings'] = [
     'methods' => ['GET'],
     'auth' => 'admin',

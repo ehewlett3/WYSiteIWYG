@@ -4,14 +4,17 @@ declare(strict_types=1);
 /**
  * Build the installer zip and its manifest from Git:
  *
- *   dist/wysiteiwyg.zip   edit/ (without edit/tests/), the root .htaccess,
- *                         edit/LICENSE and edit/src/release.json
+ *   dist/wysiteiwyg.zip   edit/ (without edit/tests/), edit/LICENSE and
+ *                         edit/src/release.json. No root .htaccess: unzipping
+ *                         must never change a site's addresses or replace the
+ *                         owner's file; WYSiteIWYG writes its own marked blocks
+ *                         when a site needs them (edit/src/RootHtaccess.php).
  *   dist/latest.json      build id, date, size and SHA-256 of the zip; the
  *                         updater (edit/src/Updater.php) reads this first
  *
  * Usage (from anywhere inside the repository):
  *
- *   php tools/build-release.php           rebuild from the staged tree (the index) if edit/ or .htaccess changed
+ *   php tools/build-release.php           rebuild from the staged tree (the index) if edit/ changed
  *   php tools/build-release.php --add     the same, then stage dist/ (the pre-commit hook runs this)
  *   php tools/build-release.php --head    build from HEAD instead of the index
  *   php tools/build-release.php --force   rebuild even when the build id is unchanged
@@ -66,9 +69,6 @@ function blob_id(string $contents): string
 /** Repository path → path inside the zip, or null when the file is not shipped. */
 function shipped_path(string $path): ?string
 {
-    if ($path === '.htaccess') {
-        return '.htaccess';
-    }
     if ($path === 'LICENSE') {
         return 'edit/LICENSE';
     }
@@ -135,7 +135,7 @@ function known_versions(array $files): array
     } catch (RuntimeException) {
         return [];
     }
-    $log = run(['git', 'log', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', 'HEAD', '--', 'edit', '.htaccess', 'LICENSE']);
+    $log = run(['git', 'log', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', 'HEAD', '--', 'edit', 'LICENSE']);
     $known = [];
     // -z raw records: ":old new oldsha newsha status\0path\0"
     $parts = explode("\0", $log);
@@ -264,7 +264,7 @@ try {
             'git', 'archive', '--format=zip', '--mtime=' . $date, '-o', $tmp,
             '--add-virtual-file=edit/LICENSE:' . $license,
             '--add-virtual-file=edit/src/release.json:' . $releaseJson,
-            $tree, '--', 'edit', '.htaccess', ':(exclude)edit/tests',
+            $tree, '--', 'edit', ':(exclude)edit/tests',
         ]);
         rename($tmp, $repo . '/' . ZIP_PATH);
     } finally {

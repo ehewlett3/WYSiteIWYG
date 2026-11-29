@@ -68,13 +68,21 @@ use function WYSiteIWYG\h;
             </div>
           </div>
           <div class="wysite-grid">
-            <label>
-              <span>New page files</span>
-              <select name="url_style" class="wysite-theme-select">
-                <option value="folder"<?= $current['url_style'] === 'folder' ? ' selected' : '' ?>>Folders — about/index.html (works on any server)</option>
-                <option value="flat"<?= $current['url_style'] === 'flat' ? ' selected' : '' ?>>Flat files — about.html (needs the root .htaccess rewrites)</option>
-              </select>
-            </label>
+            <?php if ($current['url_style'] === 'flat'): ?>
+              <label>
+                <span>Page addresses</span>
+                <select name="url_style" class="wysite-theme-select">
+                  <option value="flat" selected>Flat files at clean addresses: about.html is served at /about/ (older setting, needs Apache rewrite rules)</option>
+                  <option value="folder">Each page at its own address: about.html stays about.html, new pages are folders (any server)</option>
+                </select>
+              </label>
+            <?php else: ?>
+              <div>
+                <span>Page addresses</span>
+                <input type="hidden" name="url_style" value="folder">
+                <p class="wysite-muted">Each page keeps its own address: <code>about.html</code> stays <code>about.html</code>, and new pages are folders (<code>/about/</code>). No server rules are needed. To reach every page at <code>/about/</code>, use <a href="<?= h($appUrl) ?>/index.php?action=tools#tools-site">Tools → Convert to clean addresses</a>; old addresses keep working.</p>
+              </div>
+            <?php endif; ?>
             <label>
               <span>Blog post addresses</span>
               <select name="post_permalink" class="wysite-theme-select">
@@ -85,6 +93,12 @@ use function WYSiteIWYG\h;
             </label>
             <label><span>Posts per blog page</span><input type="number" name="posts_per_page" min="1" max="100" value="<?= h((string) $current['posts_per_page']) ?>"></label>
           </div>
+          <?php if (!file_exists($rootPath . '/.git') && $generator->rootHtaccess()->legacyState() === 'edited'): ?>
+            <div class="wysite-flash" role="status">
+              <p>The root <code>.htaccess</code> still has rules from an earlier WYSiteIWYG version (edited on this site), such as <code>DirectoryIndex</code>, hidden <code>doc/</code> and handoff notes<?= $generator->rootHtaccess()->legacyRedirectsHtml() ? ', and the redirect from <code>about.html</code> to <code>/about/</code>' : '' ?>. WYSiteIWYG can replace them with only the marked blocks this site needs (the file has no lines of your own, so nothing of yours is lost).</p>
+              <button class="wysite-button wysite-button--ghost" type="submit" form="wysite-htaccess-migrate">Replace the old rules</button>
+            </div>
+          <?php endif; ?>
           <label class="wysite-checkbox">
             <input type="checkbox" name="live_banner" value="1"<?= $current['live_banner'] ? ' checked' : '' ?>>
             <span>Show the "Signed in — Edit" banner on public pages to signed-in editors (it never loads for ordinary visitors)</span>
@@ -133,5 +147,8 @@ use function WYSiteIWYG\h;
         <div class="wysite-hero-actions">
           <button class="wysite-button" type="submit">Save settings and rebuild pages</button>
         </div>
+      </form>
+      <form id="wysite-htaccess-migrate" method="post" action="<?= h($appUrl) ?>/index.php?action=htaccess-migrate" data-wysite-confirm="Replace the earlier version's rules in the root .htaccess with the marked blocks this site needs? The current file is saved as edit/storage/root-htaccess.previous." hidden>
+        <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
       </form>
     

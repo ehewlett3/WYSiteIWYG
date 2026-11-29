@@ -105,7 +105,7 @@ return [
                 '<h2>Drop it in</h2>'
                     . '<p>Copy the <code>edit/</code> folder into your site, make sure PHP is enabled for it, and visit <code>edit/index.php?action=install</code> to create the first admin account. During install you can optionally deploy this documentation as a starter demo site; leave it unchecked to keep your existing site untouched.</p>',
                 '<h2>Root or subdirectory</h2>'
-                    . '<p>WYSiteIWYG is location-agnostic. It works served from the domain root or from any subdirectory, over http or https. Generated pages use a per-page relative base and base-relative links, and the bundled <code>.htaccess</code> derives its own base path, so clean URLs and assets resolve correctly wherever the site lives.</p>',
+                    . '<p>WYSiteIWYG is location-agnostic. It works served from the domain root or from any subdirectory, over http or https. Generated pages use a per-page relative base and base-relative links, and new pages are folders (<code>about/index.html</code>), so addresses and assets resolve correctly wherever the site lives, with no server rules.</p>',
             ],
         ],
     ],
@@ -124,8 +124,8 @@ return [
             'title' => 'Location-Agnostic Deployment',
             'excerpt' => 'Why this demo works the same at the domain root or in a subdirectory.',
             'hashtags' => '#blog #workflow',
-            'content' => '<p>This site is generated so it does not care where it lives. Each page carries a relative base and base-relative links, the published stylesheet rewrites its own asset URLs, and the <code>.htaccess</code> figures out its deployment path on its own.</p>'
-                . '<p>The practical result: the same files serve correctly from <code>/</code> or from <code>/some/subdir/</code>, over http or https, with clean URLs intact.</p>',
+            'content' => '<p>This site is generated so it does not care where it lives. Each page carries a relative base and base-relative links, the published stylesheet rewrites its own asset URLs, and each page lives in its own folder, so no rewrite rules are needed.</p>'
+                . '<p>The practical result: the same files serve correctly from <code>/</code> or from <code>/some/subdir/</code>, over http or https, on any web server.</p>',
         ],
     ],
 ];

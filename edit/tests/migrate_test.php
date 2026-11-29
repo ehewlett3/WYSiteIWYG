@@ -255,11 +255,11 @@ test('UI-1: Tools and every Settings tab render; old URLs map to the matching ta
     $app = migrate_app($site);
     try {
         $tools = migrate_get($app, 'tools');
-        foreach (['Site report', 'Search &amp; replace', 'Security re-scan', 'Download the public site', 'Convert to folder URLs', 'Danger zone', 'Delete all pages'] as $needle) {
+        foreach (['Site report', 'Search &amp; replace', 'Security re-scan', 'Download the public site', 'Convert to clean addresses', 'Danger zone', 'Delete all pages'] as $needle) {
             assert_contains($needle, $tools);
         }
         // The danger zone comes last, after the ordinary tools.
-        assert_true(strpos($tools, 'Danger zone') > strpos($tools, 'Convert to folder URLs'));
+        assert_true(strpos($tools, 'Danger zone') > strpos($tools, 'Convert to clean addresses'));
         assert_true(strpos($tools, 'Delete all pages') > strpos($tools, 'Danger zone'));
 
         $tabs = [

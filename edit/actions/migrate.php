@@ -69,6 +69,17 @@ $routes['migrate-save'] = [
                 $ctx['settings']->update(['canonical_base_url' => $url]);
                 Flash::push('success', $url === '' ? 'Cleared the public site address.' : 'Saved the public site address.');
                 redirect($to(6));
+            case 'serve-index-html':
+                // IMP-9 go-live: the new index.html answers the home page instead of
+                // WordPress's index.php (a directory-index block in the root .htaccess).
+                $result = $ctx['generator']->syncDirectoryIndex(true);
+                if ($result === 'reverted') {
+                    Flash::push('error', 'This server refused the DirectoryIndex rule (the site answered HTTP 500), so it was taken out again. Ask your host to allow it, or move WordPress\'s index.php aside.');
+                } else {
+                    $ctx['app']['audit']->record((string) ($ctx['user']['username'] ?? ''), 'go-live', ['name' => 'DirectoryIndex index.html']);
+                    Flash::push('success', 'The site address now opens the new index.html. WordPress\'s files are still there; nothing was deleted.');
+                }
+                redirect($to(6));
             case 'finish':
                 $flow->save(['finished_at' => gmdate('c')]);
                 Flash::push('success', 'Marked the migration as finished.');

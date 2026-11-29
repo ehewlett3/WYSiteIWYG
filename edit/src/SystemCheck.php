@@ -148,7 +148,7 @@ final class SystemCheck
             if ($status === 200) {
                 $rows[] = $this->row('pass', 'Clean URLs', '/' . $clean . ' serves ' . $flatPagePath . '.');
             } elseif ($status !== null) {
-                $rows[] = $this->row('fail', 'Clean URLs', '/' . $clean . ' returned HTTP ' . $status . ': flat .html pages need the root .htaccess rewrite rules. Use Tools → "Convert to folder URLs" to work on any server.');
+                $rows[] = $this->row('fail', 'Clean URLs', '/' . $clean . ' returned HTTP ' . $status . ': the "Flat files" URL style needs the clean-urls rewrite rules in the root .htaccess (Apache with mod_rewrite). Use Tools → "Convert to clean addresses" to work on any server.');
             }
         }
 

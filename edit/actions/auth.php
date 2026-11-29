@@ -132,6 +132,10 @@ $routes['install'] = [
 
             $editPath = $ctx['app']['editPath'];
             \WYSiteIWYG\SiteType::store($editPath, $siteType);
+            // Nothing visitors see changes on install: the root .htaccess only gains
+            // the core block (SVG/XML never run script, .git/ hidden), and only when
+            // the home page still loads afterwards. No address is rewritten.
+            $generator->writeCoreHtaccess();
             // Is edit/storage/ readable over HTTP (nginx, Caddy ignore .htaccess)? A
             // failure shows a blocking banner on every dashboard page until fixed.
             if ($ctx['app']['siteOrigin'] !== '') {

@@ -37,4 +37,15 @@ if (!$app['auth']->isInstalled() && $action !== 'install') {
     redirect($app['appUrl'] . '/index.php?action=install');
 }
 
+// Releases up to 2026-11 shipped a root .htaccess that redirected every .html
+// page to a folder address. Once this version is in place (after an update),
+// an untouched copy becomes the marked blocks this site needs (RootHtaccess).
+if ($app['auth']->isInstalled() && $app['auth']->currentUser() !== null) {
+    $htaccessNote = $app['generator']->migrateLegacyHtaccess();
+    if ($htaccessNote !== null) {
+        WYSiteIWYG\Flash::push('success', $htaccessNote);
+        $app['audit']->record((string) ($app['auth']->currentUser()['username'] ?? ''), 'htaccess-migrate', ['name' => 'root .htaccess']);
+    }
+}
+
 $router->run($action, Dashboard::context($app, $action));

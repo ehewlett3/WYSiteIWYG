@@ -15,13 +15,13 @@ The installer runs these checks for you and tells you what to fix.
 
 Pick whichever method suits your host.
 
-**From the release zip (simplest).** Download [wysiteiwyg.zip](https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip) and unzip it into the web root, with your host's file manager or locally before uploading over SFTP. It holds `edit/` and the optional root `.htaccess` (step 4). If the site already has an `.htaccess`, as WordPress does, keep yours and upload only `edit/`. A site installed this way can update itself from **Settings → Updates** (see [Updating](#updating)).
+**From the release zip (simplest).** Download [wysiteiwyg.zip](https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip) and unzip it into the web root, with your host's file manager or locally before uploading over SFTP. It holds only `edit/`, so unzipping never changes your pages' addresses or replaces an `.htaccess` you (or WordPress) already have. A site installed this way can update itself from **Settings → Updates** (see [Updating](#updating)).
 
 ```sh
 # The same on the server's command line:
 cd /path/to/webroot
 curl -LO https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysiteiwyg.zip
-unzip -n wysiteiwyg.zip    # -n never overwrites an existing file, such as your .htaccess
+unzip -n wysiteiwyg.zip    # -n never overwrites an existing file
 rm wysiteiwyg.zip
 ```
 
@@ -30,7 +30,6 @@ rm wysiteiwyg.zip
 ```sh
 git clone --depth 1 https://github.com/ehewlett3/WYSiteIWYG.git /tmp/wysite
 cp -r /tmp/wysite/edit /path/to/webroot/edit
-cp /tmp/wysite/.htaccess /path/to/webroot/   # Apache only, optional (see step 4)
 rm -rf /tmp/wysite
 ```
 
@@ -57,7 +56,7 @@ On shared hosting, PHP usually runs as your own account, so you rarely need this
 
 ## 4. Web server rules
 
-- **Apache**: `edit/` ships its own `.htaccess` files that block `storage/`, `tests/`, and `views/`, and `edit/plugins/` allows only each plugin's `assets/` folder. The repository's root `.htaccess` is optional; it adds clean URLs for flat `page.html` files and hides `.git/`. It needs `AllowOverride All`.
+- **Apache**: `edit/` ships its own `.htaccess` files that block `storage/`, `tests/`, and `views/`, and `edit/plugins/` allows only each plugin's `assets/` folder. You don't need a root `.htaccess`. WYSite adds marked blocks to it only when the site needs them (at install, a small `core` block that hides `.git/` and keeps SVG files from running script, and only if the home page still loads afterwards). It never edits your own lines. The README's [URLs and servers](README.md#urls-and-servers) lists every block. They need `AllowOverride FileInfo` (WordPress needs the same); if a write makes the site answer HTTP 500, WYSite puts the file back at once.
 - **nginx, Caddy, or others**: these ignore `.htaccess`, so you must deny those paths yourself. The README's [URLs and servers](README.md#urls-and-servers) section has an nginx example. This step is required: `edit/storage/` holds account data.
 
 Afterwards, **Settings → System status → Run HTTP checks** confirms that `edit/storage/` is not publicly readable. Run it again after every server change. If it reports the folder readable, fix the rule and run the check again.
@@ -125,7 +124,7 @@ The Members plugin is off until an administrator enables it (**Settings → Plug
 
 A protected folder (for example an uploaded wiki) is protected by the web server, not by PHP alone. Its files must be refused to visitors who are not signed in, so the server has to honour the rules Members writes:
 
-- **Apache**: Members writes a marked `.htaccess` into the folder that sends every non-PHP request through the Members gate. It needs `mod_rewrite` and `AllowOverride All`, as for the root `.htaccess`.
+- **Apache**: Members writes a marked `.htaccess` into the folder that sends every non-PHP request through the Members gate. It needs `mod_rewrite` and `AllowOverride All`.
 - **nginx, Caddy, `php -S` and others**: these ignore `.htaccess`. For each protected folder, Members' folder check shows the rule to add. For a folder named `wiki` it looks like this:
 
   ```nginx
@@ -206,7 +205,7 @@ Theme design can take a few minutes, so raise these limits if they are lower:
 
 ## Updating
 
-**Settings → Updates** (administrators): **Check for updates**, then **Install update**. The updater downloads the newest release zip from GitHub, verifies it, saves every file it will replace or remove to `edit/storage/updates/backups/`, and puts the new files in place. It keeps `edit/storage/` and `edit/templates/`, themes and plugins of your own, and any theme file or root `.htaccess` rule you changed (WYSite's own redirect blocks in the `.htaccess` are kept too). **Roll back** on the same page restores the previous version. The README's [Updating](README.md#updating) section lists exactly what changes.
+**Settings → Updates** (administrators): **Check for updates**, then **Install update**. The updater downloads the newest release zip from GitHub, verifies it, saves every file it will replace or remove to `edit/storage/updates/backups/`, and puts the new files in place. It keeps `edit/storage/` and `edit/templates/`, themes and plugins of your own, and any theme file you changed, and never touches the root `.htaccess`. (Sites set up from a release before December 2026 got a root `.htaccess` that redirected `about.html` to `/about/`; after the update, an unchanged copy is replaced by only the blocks the site needs. See the README's [Updating](README.md#updating).) **Roll back** on the same page restores the previous version. The README's [Updating](README.md#updating) section lists exactly what changes.
 
 The updater needs PHP to be able to write to `edit/` (and its subfolders). It checks that before changing anything and says which folder to fix. On a Virtualmin or shared host, PHP runs as the site's own account, so this already holds. Where PHP runs as `www-data` but you own the files, either give the group write access or run the command-line updater as the web server's user:
 

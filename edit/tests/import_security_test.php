@@ -56,6 +56,7 @@ test('SEC-5: backfill and relocalize never rewrite files the importer did not cr
     assert_same($foreignJs, file_get_contents($root . '/other-app/app.js'));
 
     $importer->relocalizeImportedOutput();
-    assert_contains('<base href="../">', (string) file_get_contents($root . '/imported.html'));
+    // A flat page is served at its own address (/imported.html), so its base is the site root.
+    assert_contains('<base href="./">', (string) file_get_contents($root . '/imported.html'));
     assert_same($foreignHtml, file_get_contents($root . '/other-app/page.html'));
 });

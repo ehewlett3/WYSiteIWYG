@@ -42,9 +42,9 @@ $hasRedirects = is_file($app['editPath'] . '/storage/redirects.txt');
     </div>
     <div class="wysite-hero-actions">
       <a class="wysite-button wysite-button--ghost" href="<?= h($appUrl) ?>/index.php?action=site-export">Download the public site (.zip)</a>
-      <form method="post" action="<?= h($appUrl) ?>/index.php?action=convert-folder-urls" data-wysite-confirm="Move every page like about.html to about/index.html? Public URLs stay the same and the old files become redirects, so the site works without the root .htaccess rewrite rules. A backup is taken first.">
+      <form method="post" action="<?= h($appUrl) ?>/index.php?action=convert-folder-urls" data-wysite-confirm="Give every page a clean address? Each page like about.html moves to about/index.html and is then reached at /about/. The old about.html address keeps working: it forwards to the new one (with a 301 redirect on Apache), and menu links are updated. Works on any server. A backup is taken first.">
         <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">
-        <button class="wysite-button wysite-button--ghost" type="submit">Convert to folder URLs</button>
+        <button class="wysite-button wysite-button--ghost" type="submit">Convert to clean addresses (/about/)</button>
       </form>
       <form method="post" action="<?= h($appUrl) ?>/index.php?action=section-styles-gc" data-wysite-confirm="Remove saved looks of copied sections that no page uses any more?">
         <input type="hidden" name="csrf_token" value="<?= h(Csrf::token()) ?>">

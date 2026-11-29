@@ -140,7 +140,12 @@ $routes['convert-folder-urls'] = [
         $backups->create('folder-urls');
         $converted = $generator->convertToFolderUrls();
         $settings->update(['url_style' => 'folder']);
-        $message = 'Converted ' . count($converted['moved']) . ' page(s) to folder URLs. Public addresses are unchanged; the old .html files now redirect.';
+        // No flat pages are left, so the older "Flat files" rewrite rules can go.
+        $generator->refreshUrlStyle();
+        $generator->syncCleanUrls();
+        $message = $converted['moved'] === []
+            ? 'Every page already has a clean address. Nothing was moved.'
+            : 'Moved ' . count($converted['moved']) . ' page(s) to clean addresses (about.html is now /about/). The old .html addresses forward to the new ones, and menu links were updated.';
         if ($converted['skipped'] !== []) {
             $message .= "\n- Skipped (a folder page already exists): " . implode(', ', $converted['skipped']);
         }

@@ -38,10 +38,46 @@ final class SiteGenerator
         $this->settings = $settings ?? new SiteSettings($this->rootPath . '/edit/storage/site.local.php');
         $this->siteOrigin = rtrim($siteOrigin, '/');
         $this->repository->setExcludedPaths($this->settings->excludedPaths());
+        $this->repository->setCleanFlatUrls($this->cleanFlatUrls());
     }
 
     private string $editorOrigin = '';
     private string $editorAppPath = '/edit';
+    /** @var (callable(): ?int)|null the home page's HTTP status, for RootHtaccess */
+    private $htaccessProbe = null;
+
+    /**
+     * The older "Flat files" URL style: about.html is served at /about/ by the
+     * clean-urls block of the root .htaccess. Otherwise (the default) every
+     * page is served at its own file's address and no rewrite rules are needed.
+     */
+    public function cleanFlatUrls(): bool
+    {
+        $clean = $this->settings->get('url_style') === 'flat';
+        $this->repository->setCleanFlatUrls($clean); // page URLs follow a change made in this request
+
+        return $clean;
+    }
+
+    /** Re-read the URL style after the settings changed in this request. */
+    public function refreshUrlStyle(): void
+    {
+        $this->repository->setCleanFlatUrls($this->cleanFlatUrls());
+    }
+
+    /** Check each root .htaccess write by loading the home page (web requests only). */
+    public function setHtaccessProbe(?callable $probe): void
+    {
+        $this->htaccessProbe = $probe;
+    }
+
+    public function rootHtaccess(): RootHtaccess
+    {
+        $file = new RootHtaccess($this->rootPath);
+        $file->setProbe($this->htaccessProbe);
+
+        return $file;
+    }
 
     /** SEC-3c: the editor runs on its own origin; public pages reach it cross-origin. */
     public function setEditorOrigin(string $origin, string $appPath): void
@@ -103,6 +139,8 @@ final class SiteGenerator
     public function importExistingPage(string $relativePath, array $options = [], bool $rebuildTags = true): string
     {
         $candidate = $this->repository->getImportCandidate($relativePath);
+        // The page links /assets/site.css: on a site with no theme applied yet, publish it.
+        $this->ensurePublishedStylesheet();
         $meta = $candidate['meta'];
         $post = $this->detectPost($candidate['html']);
         $kind = in_array($options['kind'] ?? 'auto', ['page', 'blog-post'], true)
@@ -496,6 +534,8 @@ final class SiteGenerator
 
         $this->writeSitemap();
         $this->syncVisibilityHeaders();
+        // After a URL-style change the rebuild re-bases every page; the rules follow.
+        $this->syncCleanUrls();
     }
 
     /**
@@ -634,6 +674,7 @@ final class SiteGenerator
                 Filesystem::ensureDirectory($this->rootPath . '/' . $dir);
                 Filesystem::atomicWrite($this->rootPath . '/' . $dir . '/index.xml', $xml);
             }
+            $this->syncDirectoryIndex(); // Apache answers /feed/ with feed/index.xml
         }
     }
 
@@ -703,25 +744,152 @@ final class SiteGenerator
         return ['archives' => $archives, 'queries' => count($lines)];
     }
 
-    /** Insert or replace a marked block at the end of the site's root .htaccess. */
-    private function writeHtaccessBlock(string $name, string $body): void
+    /** Set a marked block of the site's root .htaccess ('' removes it); see RootHtaccess. */
+    private function writeHtaccessBlock(string $name, string $body, bool $requireVerified = false): string
     {
-        $file = $this->rootPath . '/.htaccess';
-        $current = is_file($file) ? (string) file_get_contents($file) : '';
-        $begin = '# BEGIN WYSiteIWYG ' . $name;
-        $end = '# END WYSiteIWYG ' . $name;
-        $block = $body === '' ? '' : $begin . "\n" . $body . "\n" . $end . "\n";
-        $pattern = '/' . preg_quote($begin, '/') . '.*?' . preg_quote($end, '/') . '\n?/s';
-        if ($body === '' && preg_match($pattern, $current) !== 1) {
-            return;
-        }
-        $next = preg_match($pattern, $current) === 1
-            ? (preg_replace_callback($pattern, static fn(): string => $block, $current, 1) ?? $current)
-            : rtrim($current) . ($current !== '' ? "\n\n" : '') . $block;
+        return $this->rootHtaccess()->write($name, $body, $requireVerified);
+    }
 
-        if ($next !== $current) {
-            Filesystem::atomicWrite($file, $next);
+    /**
+     * Install: the core block (SVG/XML never run script, .git/ hidden). Written
+     * only when the site can be loaded before and after, so a server that
+     * refuses the directives (or can't be checked) is left exactly as it was.
+     */
+    public function writeCoreHtaccess(): string
+    {
+        return $this->writeHtaccessBlock('core', RootHtaccess::coreRules(), true);
+    }
+
+    /** The clean-urls block is there exactly when the "Flat files" URL style is on. */
+    public function syncCleanUrls(): string
+    {
+        return $this->writeHtaccessBlock('clean-urls', $this->cleanFlatUrls() ? RootHtaccess::cleanUrlRules() : '');
+    }
+
+    /**
+     * A WordPress site migrated here keeps its feeds at /feed/ (feed/index.xml),
+     * so folders also answer with index.xml. While WordPress's index.php is still
+     * in the site folder it keeps the home page until go-live ($goLive).
+     */
+    public function syncDirectoryIndex(bool $goLive = false): string
+    {
+        $current = $this->rootHtaccess()->block('directory-index');
+        if (!$goLive && $current === null && !$this->isMigratedSite()) {
+            return 'unchanged';
         }
+        $wentLive = $goLive || ($current !== null && preg_match('/^DirectoryIndex index\.html/m', $current) === 1);
+        $phpFirst = !$wentLive && is_file($this->rootPath . '/index.php');
+
+        return $this->writeHtaccessBlock('directory-index', RootHtaccess::directoryIndexRules($phpFirst));
+    }
+
+    /** True when the root .htaccess makes index.html answer before index.php. */
+    public function directoryIndexWentLive(): bool
+    {
+        $block = $this->rootHtaccess()->block('directory-index');
+
+        return $block !== null && preg_match('/^DirectoryIndex index\.html/m', $block) === 1;
+    }
+
+    /**
+     * The root .htaccess that releases up to 2026-11 shipped (unzipped with
+     * edit/, applied to every site) becomes the blocks this site needs: core,
+     * the clean-URL rules only when WYSiteIWYG pages rely on them, and
+     * directory-index for a migrated or WordPress-sharing site. An unchanged
+     * copy is converted by itself; one edited on this site only on request
+     * ($edited), and its clean-URL redirect only if it was still there.
+     *
+     * @return string|null what changed, for the admin, or null when nothing did
+     */
+    public function migrateLegacyHtaccess(bool $edited = false): ?string
+    {
+        if (file_exists($this->rootPath . '/.git')) {
+            return null; // a Git checkout: the file is tracked, and git pull updates it
+        }
+        $file = $this->rootHtaccess();
+        $file->setProbe(null); // the same kinds of directives the old file had
+        $state = $file->legacyState();
+        if ($state === 'none' || ($state === 'edited' && !$edited)) {
+            return null;
+        }
+        $keepClean = $file->legacyRedirectsHtml() && $this->hasFlatManagedPages();
+        if ($keepClean && !$this->cleanFlatUrls()) {
+            $this->settings->update(['url_style' => 'flat']);
+            $this->refreshUrlStyle();
+        }
+        $rootPhp = is_file($this->rootPath . '/index.php');
+        $changes = [
+            'core' => RootHtaccess::coreRules(),
+            'clean-urls' => $this->cleanFlatUrls() ? RootHtaccess::cleanUrlRules() : '',
+            'directory-index' => $this->isMigratedSite() || $rootPhp ? RootHtaccess::directoryIndexRules($rootPhp) : '',
+        ];
+        $previous = $file->contents();
+        if ($file->writeBlocks($changes, false, true) === 'unchanged') {
+            return null;
+        }
+        // Site backups leave out dotfiles, so keep the replaced file here.
+        Filesystem::atomicWrite($this->rootPath . '/edit/storage/root-htaccess.previous', $previous, 0600);
+
+        return ($this->cleanFlatUrls()
+            ? 'The root .htaccess from an earlier version was replaced by marked WYSiteIWYG blocks. Your .html pages keep their clean addresses (/about/), because they were built for them.'
+            : 'The root .htaccess from an earlier version was replaced by marked WYSiteIWYG blocks. Pages are served at their own addresses again (about.html stays about.html); nothing redirects .html addresses any more.')
+            . ' The old file is saved as edit/storage/root-htaccess.previous.';
+    }
+
+    /** Is any published page a flat file (about.html, not about/index.html)? */
+    public function hasFlatManagedPages(): bool
+    {
+        foreach ($this->repository->listPages() as $page) {
+            $path = (string) $page['path'];
+            if (empty($page['redirect']) && !SitePath::isDraft($path)
+                && preg_match('/\.html?$/i', $path) === 1 && preg_match('#(^|/)index\.html?$#i', $path) !== 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The moved-pages block: a 301 from each page WYSiteIWYG moved (recorded in
+     * edit/storage/page-moves.json) to where it went, while the old file is
+     * still the forwarding page the move left.
+     */
+    public function syncMovedPages(): string
+    {
+        $moves = [];
+        foreach ($this->pageMoves() as $from => $to) {
+            $abs = $this->rootPath . '/' . $from;
+            $head = is_file($abs) ? (string) file_get_contents($abs, false, null, 0, 400) : '';
+            if (!str_contains($head, '<!-- WYSITE:REDIRECT to="' . h($to) . '"') || !is_file($this->rootPath . '/' . $to)) {
+                continue;
+            }
+            $moves[$from] = ltrim($this->repository->publicUrlForPath($to), '/');
+        }
+
+        return $this->writeHtaccessBlock('moved-pages', RootHtaccess::movedPageRules($moves));
+    }
+
+    /** @return array<string, string> old page path => new page path */
+    private function pageMoves(): array
+    {
+        $data = json_decode((string) @file_get_contents($this->pageMovesFile()), true);
+
+        return is_array($data) ? array_filter($data, static fn($to, $from): bool => is_string($to) && is_string($from), ARRAY_FILTER_USE_BOTH) : [];
+    }
+
+    private function recordPageMove(string $from, string $to): void
+    {
+        $moves = $this->pageMoves();
+        unset($moves[$to]); // a page moved back onto an old address is a page again
+        $moves[$from] = $to; // a → b, then b → c: two hops, like the forwarding pages
+        ksort($moves, SORT_STRING);
+        Filesystem::atomicWrite($this->pageMovesFile(), json_encode($moves, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n", 0600);
+    }
+
+    private function pageMovesFile(): string
+    {
+        return $this->rootPath . '/edit/storage/page-moves.json';
     }
 
     /** Turn base-relative href/src/srcset values into absolute URLs (for feeds). */
@@ -965,20 +1133,22 @@ final class SiteGenerator
     }
 
     /**
-     * DROP-1: move flat pages (about.html) to folder style (about/index.html) so
-     * the site works on any static server without rewrite rules. The public URL
-     * (/about/) is unchanged; a redirect stub stays at the old file for anyone
-     * linking to about.html directly.
+     * DROP-1: clean addresses. Move flat pages (about.html) to folders
+     * (about/index.html), so each is served at /about/ on any server without
+     * rewrite rules. The old file becomes a forwarding page (and, on Apache, a
+     * 301 in the moved-pages block), and menu links follow the move.
      *
      * @return array{moved:string[], skipped:string[]}
      */
     public function convertToFolderUrls(): array
     {
         $result = ['moved' => [], 'skipped' => []];
+        $menuLinks = [];
 
         foreach ($this->repository->listPages() as $pageInfo) {
             $path = (string) $pageInfo['path'];
-            if ($path === 'index.html' || preg_match('#(^|/)index\.html?$#i', $path) === 1 || preg_match('/\.html?$/i', $path) !== 1) {
+            if (!empty($pageInfo['redirect']) || SitePath::isDraft($path)
+                || preg_match('#(^|/)index\.html?$#i', $path) === 1 || preg_match('/\.html?$/i', $path) !== 1) {
                 continue;
             }
 
@@ -988,8 +1158,17 @@ final class SiteGenerator
                 continue;
             }
 
+            $oldUrl = $this->repository->publicUrlForPath($path);
             $this->movePageFile($path, $target);
+            $menuLinks[$oldUrl] = $this->repository->publicUrlForPath($target);
             $result['moved'][] = $path;
+        }
+
+        if ($result['moved'] !== []) {
+            $this->replaceMenuLinks($menuLinks);
+            $this->syncMovedPages();
+            // The sitemap (and a blog's tag pages and feeds) list the new addresses.
+            $this->repository->listBlogPosts() !== [] ? $this->rebuildTagPages() : $this->writeSitemap();
         }
 
         return $result;
@@ -1008,9 +1187,16 @@ final class SiteGenerator
         }
 
         $html = (string) file_get_contents($fromAbs);
+        // The page's own canonical address moves with it (the old one now forwards).
+        $canonical = $this->absoluteUrl(ltrim($this->repository->publicUrlForPath(SitePath::publicPath($to)), '/'));
+        if ($canonical !== '') {
+            $html = preg_replace('#(<link\s+rel="canonical"\s+href=")[^"]*(")#i', '${1}' . h($canonical) . '$2', $html, 1) ?? $html;
+            $html = preg_replace('#(<meta\s+property="og:url"\s+content=")[^"]*(")#i', '${1}' . h($canonical) . '$2', $html, 1) ?? $html;
+        }
         Filesystem::ensureDirectory(dirname($toAbs));
-        Filesystem::writeSitePage($toAbs, UrlLocalizer::localizeHtml($html, $to, $this->siteBaseUrl));
+        Filesystem::writeSitePage($toAbs, UrlLocalizer::localizeHtml($html, $to, $this->siteBaseUrl, $this->cleanFlatUrls()));
         Filesystem::writeSitePage($fromAbs, $this->redirectStubHtml($to));
+        $this->recordPageMove(SitePath::publicPath($from), SitePath::publicPath($to));
     }
 
     /**
@@ -1164,7 +1350,7 @@ final class SiteGenerator
             $fromAbs = $this->repository->resolvePath($page['path']);
             $toAbs = $this->repository->resolvePath($target);
             Filesystem::ensureDirectory(dirname($toAbs));
-            Filesystem::atomicWrite($toAbs, UrlLocalizer::localizeHtml((string) file_get_contents($fromAbs), SitePath::publicPath($target), $this->siteBaseUrl));
+            Filesystem::atomicWrite($toAbs, UrlLocalizer::localizeHtml((string) file_get_contents($fromAbs), SitePath::publicPath($target), $this->siteBaseUrl, $this->cleanFlatUrls()));
             @unlink($fromAbs);
             $this->pruneEmptyDirs(dirname($fromAbs), $this->repository->sitePath()->draftsPath());
             return $target;
@@ -1172,22 +1358,45 @@ final class SiteGenerator
 
         $oldUrl = $this->repository->publicUrlForPath($page['path']);
         $this->movePageFile($page['path'], $target);
-        $this->replaceMenuLink($oldUrl, $this->repository->publicUrlForPath($target));
+        $this->replaceMenuLinks([$oldUrl => $this->repository->publicUrlForPath($target)]);
+        $this->syncMovedPages();
         $this->rebuildTagPages();
 
         return $target;
     }
 
+    /**
+     * The page a site-relative URL or href points at, as a comparable key:
+     * "about.html", "about/", "about/index.html" and "/about" are all "about"
+     * ("" for the home page). Query and fragment are ignored.
+     */
+    private function pageKey(string $url): string
+    {
+        $url = UrlLocalizer::toBaseRelative(html_entity_decode($url, ENT_QUOTES, 'UTF-8'), $this->siteBaseUrl);
+        $url = (string) preg_replace('#[?\#].*$#', '', $url);
+        $url = (string) preg_replace('#^(?:\./|/)+#', '', $url);
+        $url = (string) preg_replace('#(^|/)index\.html?$#i', '$1', $url);
+        $url = (string) preg_replace('#\.html?$#i', '', $url);
+
+        return trim($url, '/');
+    }
+
     private function menuLinksTo(string $relativePath): bool
     {
-        $url = trim($this->repository->publicUrlForPath($relativePath), '/');
+        $key = $this->pageKey($this->repository->publicUrlForPath($relativePath));
         foreach ($this->menuHrefs() as $href) {
-            if (trim($href, '/') === $url) {
+            if (!$this->isExternalHref($href) && $this->pageKey($href) === $key) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /** Another site, a fragment, mailto: and the like: never one of this site's pages. */
+    private function isExternalHref(string $href): bool
+    {
+        return preg_match('#^([a-z][a-z0-9+.-]*:|//|\#)#i', html_entity_decode(trim($href), ENT_QUOTES, 'UTF-8')) === 1;
     }
 
     /** Menu hrefs normalized to site-relative form ("about/", "" for home). */
@@ -1200,16 +1409,38 @@ final class SiteGenerator
         );
     }
 
-    private function replaceMenuLink(string $oldUrl, string $newUrl): void
+    /**
+     * Point menu links at pages' new addresses, in one menu update.
+     *
+     * @param array<string, string> $moves old public URL => new public URL
+     */
+    private function replaceMenuLinks(array $moves): void
     {
-        $old = trim($oldUrl, '/');
-        $new = trim($newUrl, '/') . '/';
+        $targets = [];
+        foreach ($moves as $oldUrl => $newUrl) {
+            $old = $this->pageKey((string) $oldUrl);
+            if ($old !== '') {
+                $new = ltrim($newUrl, '/');
+                $targets[$old] = $new === '' ? './' : $new;
+            }
+        }
+        if ($targets === []) {
+            return;
+        }
         $menu = $this->currentMenuHtml();
         $updated = preg_replace_callback(
             '/\bhref="([^"]*)"/i',
-            function (array $m) use ($old, $new): string {
-                $href = ltrim(UrlLocalizer::toBaseRelative(html_entity_decode($m[1], ENT_QUOTES, 'UTF-8'), $this->siteBaseUrl), './');
-                return trim($href, '/') === $old && $old !== '' ? 'href="' . h($new) . '"' : $m[0];
+            function (array $m) use ($targets): string {
+                if ($this->isExternalHref($m[1])) {
+                    return $m[0];
+                }
+                $new = $targets[$this->pageKey($m[1])] ?? null;
+                if ($new === null) {
+                    return $m[0];
+                }
+                $fragment = preg_match('/#.*$/', html_entity_decode($m[1], ENT_QUOTES, 'UTF-8'), $hash) === 1 ? $hash[0] : '';
+
+                return 'href="' . h($new . $fragment) . '"';
             },
             $menu
         ) ?? $menu;
@@ -1231,11 +1462,8 @@ final class SiteGenerator
             || !$this->menuLinksTo($relativePath)) {
             return null;
         }
-        $url = trim($this->repository->publicUrlForPath($relativePath), '/');
-        $same = function (string $href) use ($url): bool {
-            $href = ltrim(UrlLocalizer::toBaseRelative(html_entity_decode($href, ENT_QUOTES, 'UTF-8'), $this->siteBaseUrl), './');
-            return trim($href, '/') === $url;
-        };
+        $key = $this->pageKey($this->repository->publicUrlForPath($relativePath));
+        $same = fn(string $href): bool => !$this->isExternalHref($href) && $this->pageKey($href) === $key;
         $menu = $this->currentMenuHtml();
         $link = '<a\b[^>]*\bhref="([^"]*)"[^>]*>.*?<\/a>';
         // A plain <li><a>…</a></li> goes whole; a link inside a sub-menu or bare list item only loses the <a>.
@@ -1729,7 +1957,7 @@ final class SiteGenerator
     public function markCurrentMenuItem(string $menuHtml, string $relativePath): string
     {
         $menuHtml = $this->stripCurrentMenuMarkers($menuHtml);
-        $own = trim($this->repository->publicUrlForPath(SitePath::publicPath($relativePath)), '/');
+        $own = $this->pageKey($this->repository->publicUrlForPath(SitePath::publicPath($relativePath)));
 
         return preg_replace_callback(
             '/<a\b([^>]*)>/i',
@@ -1737,16 +1965,8 @@ final class SiteGenerator
                 if (preg_match('/\bhref\s*=\s*"([^"]*)"/i', $m[1], $href) !== 1) {
                     return $m[0];
                 }
-                $target = html_entity_decode($href[1], ENT_QUOTES, 'UTF-8');
-                if (preg_match('#^([a-z][a-z0-9+.-]*:|//|\#)#i', $target) === 1) {
-                    return $m[0];
-                }
-                $target = trim(preg_replace('#[?\#].*$#', '', UrlLocalizer::toBaseRelative($target, $this->siteBaseUrl)) ?? '', '/');
-                $target = preg_replace('#^\./?#', '', $target) ?? $target;
                 // "about/index.html", "about.html" and "about/" are the same page.
-                $target = preg_replace('#(^|/)index\.html?$#i', '$1', $target) ?? $target;
-                $target = preg_replace('#\.html?$#i', '', $target) ?? $target;
-                if (trim($target, '/') !== $own) {
+                if ($this->isExternalHref($href[1]) || $this->pageKey($href[1]) !== $own) {
                     return $m[0];
                 }
 
@@ -2651,7 +2871,7 @@ final class SiteGenerator
      */
     private function localizeUrls(string $html, string $relativePath): string
     {
-        return UrlLocalizer::localizeHtml($html, $relativePath, $this->siteBaseUrl);
+        return UrlLocalizer::localizeHtml($html, $relativePath, $this->siteBaseUrl, $this->cleanFlatUrls());
     }
 
     private function normalizePageBlockContent(?string $html): string

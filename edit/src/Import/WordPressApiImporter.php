@@ -10,6 +10,7 @@ use WYSite\Content\TemplateRenderer;
 use WYSite\Html\ContentCleaner;
 use WYSite\Html\HtmlParser;
 use WYSite\Html\MarkerCodec;
+use WYSite\Html\RegionSelector;
 use WYSite\Html\UrlCanonicalizer;
 use WYSite\Html\UrlLocalizer;
 use WYSite\Jobs\JobRunner;
@@ -26,11 +27,18 @@ use DOMElement;
  * - Reads RSS podcast feeds (/feed/podcast/ & /feed/) for <enclosure> + <itunes:duration> -> clean <audio> blocks
  * - Strips PowerPress boilerplate from body AND excerpts
  * - Places every post/page directly at its WordPress permalink folder (`<path>/index.html`)
+ * - Maps categories and tags to hashtags, copies the theme's main menu, and gives the site a home page
+ *   (the latest posts, when WordPress showed them on its front page)
+ * - Resumable per item: media cut off by a tick's deadline is fetched in the next tick, not left remote
  * - Never clobbers cleanly API-imported pages with sample crawls
  */
 final class WordPressApiImporter
 {
     private const PER_PAGE = 100;
+    /** Ticks in a row an item may start with nothing downloaded before it is written with remote media. */
+    private const MAX_ITEM_STRIKES = 2;
+    /** Same-site links to these keep pointing at a (mirrored) file rather than a page folder. */
+    private const FILE_LINK_EXTS = ['pdf', 'mp3', 'm4a', 'jpg', 'jpeg', 'png', 'webp', 'zip'];
 
     public function __construct(
         private readonly Filesystem $fs,
@@ -47,7 +55,7 @@ final class WordPressApiImporter
     /**
      * Probe a URL to detect whether WordPress REST API is available and count published posts & pages.
      *
-     * @return array{is_wordpress: bool, api_base: string, site_name: string, tagline: string, posts_count: int, pages_count: int, post_types: list<array{slug: string, name: string, rest_base: string}>}
+     * @return array{is_wordpress: bool, api_base: string, site_name: string, tagline: string, posts_count: int, pages_count: int, post_types: list<array{slug: string, name: string, rest_base: string}>, show_on_front: string, page_on_front: int, page_for_posts: int}
      */
     public function detect(string $url): array
     {
@@ -60,6 +68,9 @@ final class WordPressApiImporter
             'posts_count' => 0,
             'pages_count' => 0,
             'post_types' => [],
+            'show_on_front' => '',
+            'page_on_front' => 0,
+            'page_for_posts' => 0,
         ];
         if (!preg_match('/^https?:\/\//i', $url)) {
             return $empty;
@@ -116,6 +127,10 @@ final class WordPressApiImporter
             'posts_count' => $postsCount,
             'pages_count' => $pagesCount,
             'post_types' => $extraTypes,
+            // "Reading settings" (WordPress 5.9+ lists them in the REST index): what the front page shows.
+            'show_on_front' => (string) ($json['show_on_front'] ?? ''),
+            'page_on_front' => (int) ($json['page_on_front'] ?? 0),
+            'page_for_posts' => (int) ($json['page_for_posts'] ?? 0),
         ];
     }
 
@@ -161,8 +176,9 @@ final class WordPressApiImporter
                 'initialized' => true,
                 'api_base' => $probe['api_base'],
                 'source_apex' => $sourceApex,
-                'stage' => 'taxonomies', // taxonomies -> enclosures -> fetch_items -> finalize
-                'terms' => [],
+                'stage' => 'taxonomies', // taxonomies -> enclosures -> menu -> items -> finalize
+                'terms' => [], // "category:<id>" / "tag:<id>" => slug
+                'page_for_posts' => $probe['page_for_posts'],
                 'users' => [],
                 'enclosures' => [], // normalizedLinkKey => ['url' => ..., 'duration' => ...]
                 'enclosure_feeds' => $importEnclosures ? [$startUrl . '/feed/podcast/', $startUrl . '/feed/'] : [],
@@ -171,6 +187,10 @@ final class WordPressApiImporter
                 'collections' => $collections,
                 'collection_idx' => 0,
                 'collection_page' => 1,
+                'collection_total_pages' => 1,
+                'items_cache_key' => '', // "<collection>#<page>" held in the items cache file
+                'item_offset' => 0, // next item of the current page
+                'item_strikes' => 0, // ticks in a row the current item started and downloaded nothing
                 'posts_total' => $probe['posts_count'],
                 'pages_total' => $probe['pages_count'],
                 'posts_imported' => 0,
@@ -180,6 +200,9 @@ final class WordPressApiImporter
                 'assets_missing_404' => 0,
                 'enclosures_mirrored' => 0,
                 'bytes_downloaded' => 0,
+                'media_kept_remote' => 0,
+                'remote_media_pages' => [],
+                'placeholders_skipped' => [],
             ];
             $job = JobRunner::appendLog($job, sprintf(
                 'Detected WordPress REST API: %d posts, %d pages.',
@@ -190,16 +213,27 @@ final class WordPressApiImporter
 
         $apiBase = (string) $st['api_base'];
         $sourceApex = (string) $st['source_apex'];
+        $cacheFile = $this->itemsCachePath((string) ($job['id'] ?? ''));
+        $st += [
+            'collection_total_pages' => 1,
+            'items_cache_key' => '',
+            'item_offset' => 0,
+            'item_strikes' => 0,
+            'media_kept_remote' => 0,
+            'remote_media_pages' => [],
+            'placeholders_skipped' => [],
+            'page_for_posts' => 0,
+        ];
 
         // Stage 1: Fetch categories, tags, and authors (fast paginated JSON)
         if ($st['stage'] === 'taxonomies') {
             $job['phase'] = 'Reading categories, tags, and authors…';
-            $st['terms'] = array_merge(
-                $this->fetchTermMap($apiBase . '/categories'),
-                $this->fetchTermMap($apiBase . '/tags')
-            );
+            // Keys carry the taxonomy: term ids are numeric strings, which PHP turns into integer keys (so
+            // array_merge() would renumber them, giving posts the wrong tags).
+            $st['terms'] = $this->fetchTermMap($apiBase . '/categories', 'category')
+                + $this->fetchTermMap($apiBase . '/tags', 'tag');
             $st['users'] = $this->fetchUserMap($apiBase . '/users');
-            $st['stage'] = $st['enclosure_feeds'] !== [] ? 'enclosures' : 'items';
+            $st['stage'] = $st['enclosure_feeds'] !== [] ? 'enclosures' : 'menu';
             $job = JobRunner::appendLog($job, sprintf('Loaded %d terms and %d authors.', count($st['terms']), count($st['users'])));
             $job['state'] = $st;
             if (microtime(true) >= $deadline) {
@@ -237,44 +271,55 @@ final class WordPressApiImporter
                 if ($st['enclosures'] !== []) {
                     $job = JobRunner::appendLog($job, 'Discovered ' . count($st['enclosures']) . ' podcast enclosures from RSS feeds.');
                 }
-                $st['stage'] = 'items';
+                $st['stage'] = 'menu';
             }
             $job['state'] = $st;
-            if ($st['stage'] !== 'items') {
+            if ($st['stage'] !== 'menu') {
                 return $job;
             }
         }
 
-        // Stage 3: Page through WordPress REST collections (100/request!) and write directly into folders
+        // Stage 3: Copy the theme's main menu (before any page is rendered with the shared menu)
+        if ($st['stage'] === 'menu') {
+            $job['phase'] = 'Reading the main menu…';
+            $job = $this->importMenu($job, $startUrl);
+            $st['stage'] = 'items';
+            $job['state'] = $st;
+            if (microtime(true) >= $deadline) {
+                return $job;
+            }
+        }
+
+        // Stage 4: Page through WordPress REST collections (100/request) and write each item into its folder.
+        // Resumable per item: the current page of items is cached on disk, and an item whose media downloads
+        // were cut off by the tick's deadline is retried next tick instead of keeping the remote URLs.
         if ($st['stage'] === 'items') {
             $job['phase'] = 'Importing posts & pages…';
             $menuHtml = $this->navigation->currentMenuHtml();
             $pageTpl = $this->pages->loadActiveTemplate('page');
             $postTpl = $this->pages->loadActiveTemplate('blog-post');
+            $firstInTick = true;
 
             try {
                 while ($st['collection_idx'] < count($st['collections']) && microtime(true) < $deadline) {
                     $collection = (string) $st['collections'][$st['collection_idx']];
                     $pageNum = (int) $st['collection_page'];
-                    $url = $apiBase . '/' . $collection . '?per_page=' . self::PER_PAGE . '&page=' . $pageNum . '&status=publish&_embed=wp:featuredmedia';
-                    $res = $this->http->request($url, ['timeout' => 20, 'max_bytes' => 16 * 1024 * 1024]);
-
-                    if (!$res['ok']) {
-                        // 400 rest_post_invalid_page_number signals end of collection
-                        $st['collection_idx']++;
-                        $st['collection_page'] = 1;
+                    [$fetch, $items] = $this->loadItemsPage($cacheFile, $apiBase, $collection, $pageNum, $st);
+                    if ($fetch === 'retry') {
+                        break; // transient failure: try this page again next tick
+                    }
+                    if ($fetch === 'failed') {
+                        $job['status'] = 'failed';
+                        $job['error'] = sprintf('Could not read %s page %d from the WordPress REST API after several tries. Re-run the import to continue (pages already written are skipped unless "overwrite" is on).', $collection, $pageNum);
+                        $job['state'] = $st;
+                        return $job;
+                    }
+                    if ($fetch === 'end') {
+                        self::nextCollection($st, $cacheFile);
                         continue;
                     }
 
-                    $items = json_decode($res['body'], true);
-                    if (!is_array($items) || $items === []) {
-                        $st['collection_idx']++;
-                        $st['collection_page'] = 1;
-                        continue;
-                    }
-
-                    $totalPages = max(1, (int) ($res['headers']['x-wp-totalpages'] ?? 1));
-
+                    $stopped = false;
                     $this->fs->withoutRevisions(function () use (
                         $items,
                         $collection,
@@ -286,28 +331,54 @@ final class WordPressApiImporter
                         $pageTpl,
                         $postTpl,
                         $deadline,
+                        &$firstInTick,
+                        &$stopped,
                         &$st
                     ): void {
-                        foreach ($items as $item) {
-                            if (!is_array($item)) {
-                                continue;
+                        while ($st['item_offset'] < count($items)) {
+                            if (microtime(true) >= $deadline) {
+                                $stopped = true;
+                                return;
                             }
-                            $this->importSingleItem(
-                                $item,
-                                $collection,
-                                $startUrl,
-                                $sourceApex,
-                                $overwrite,
-                                $enclosureCutoff,
-                                $menuHtml,
-                                $pageTpl,
-                                $postTpl,
-                                $deadline,
-                                $st
-                            );
+                            $item = $items[$st['item_offset']];
+                            if (is_array($item)) {
+                                $result = $this->importSingleItem(
+                                    $item,
+                                    $collection,
+                                    $startUrl,
+                                    $sourceApex,
+                                    $overwrite,
+                                    $enclosureCutoff,
+                                    $menuHtml,
+                                    $pageTpl,
+                                    $postTpl,
+                                    $deadline,
+                                    $st['item_strikes'] >= self::MAX_ITEM_STRIKES,
+                                    $st
+                                );
+                                if ($result['status'] === 'deferred') {
+                                    // Downloads that finished are kept and reused. Only a tick that began with
+                                    // this item and got nothing counts against it: an item started just before
+                                    // the deadline gets a fresh tick.
+                                    if ($result['progress']) {
+                                        $st['item_strikes'] = 0;
+                                    } elseif ($firstInTick) {
+                                        $st['item_strikes']++;
+                                    }
+                                    $stopped = true;
+                                    return;
+                                }
+                            }
+                            $firstInTick = false;
+                            $st['item_offset']++;
+                            $st['item_strikes'] = 0;
                         }
                     });
+                    if ($stopped) {
+                        break;
+                    }
 
+                    $totalPages = max(1, (int) $st['collection_total_pages']);
                     $job = JobRunner::appendLog($job, sprintf(
                         'Imported %s page %d/%d (%d posts, %d pages total).',
                         $collection,
@@ -318,10 +389,11 @@ final class WordPressApiImporter
                     ));
 
                     if ($pageNum >= $totalPages || count($items) < self::PER_PAGE) {
-                        $st['collection_idx']++;
-                        $st['collection_page'] = 1;
+                        self::nextCollection($st, $cacheFile);
                     } else {
                         $st['collection_page'] = $pageNum + 1;
+                        $st['item_offset'] = 0;
+                        $st['item_strikes'] = 0;
                     }
                 }
             } finally {
@@ -333,11 +405,33 @@ final class WordPressApiImporter
             }
         }
 
-        // Stage 4: Rebuild blog index, tag pages, RSS feeds (with WP /feed/ mirrors!), sitemap
+        // Stage 5: Home page, blog index, tag pages, RSS feeds (with WP /feed/ mirrors!), sitemap
         if ($st['stage'] === 'finalize') {
             $job['phase'] = 'Building blog archive, RSS feeds & sitemap…';
+            if (is_file($cacheFile)) {
+                @unlink($cacheFile);
+            }
             $this->settings->stateSave(['has_migrated_wp' => true]);
-            $this->blog->rebuildAll();
+            foreach ((array) $st['placeholders_skipped'] as $rel) {
+                $job = JobRunner::appendLog($job, 'Skipped WordPress\'s posts page "' . $rel . '": it has no content of its own, and WYSite lists the posts at /blog/.');
+            }
+            // WordPress showed its latest posts on the front page (or no page became the home page): the home
+            // page lists the latest posts too, instead of the site having no index.html at all.
+            if (!is_file($this->paths->rootPath() . '/index.html') && !$this->settings->get('home_shows_posts', false)) {
+                $this->settings->save(['home_shows_posts' => true], false);
+                $job = JobRunner::appendLog($job, 'No page became the home page (WordPress showed its latest posts on the front page), so the home page now lists the latest posts. Change this in Settings, or create a Home page to replace the list.');
+            }
+            if ((int) $st['media_kept_remote'] > 0) {
+                $job = JobRunner::appendLog($job, sprintf(
+                    '%d media file(s) could not be downloaded and still point at the old site, e.g. on %s. Re-run the import with "overwrite" to try them again.',
+                    $st['media_kept_remote'],
+                    implode(', ', array_map(static fn(string $r): string => '/' . $r, array_slice((array) $st['remote_media_pages'], 0, 5)))
+                ));
+            }
+            $rebuilt = $this->blog->rebuildAll();
+            foreach ($rebuilt['conflicts'] as $conflict) {
+                $job = JobRunner::appendLog($job, $conflict);
+            }
             $st['stage'] = 'done';
         }
 
@@ -355,6 +449,7 @@ final class WordPressApiImporter
             'enclosures_mirrored' => $st['enclosures_mirrored'],
             'assets_downloaded' => $st['assets_downloaded'],
             'assets_missing_404' => $st['assets_missing_404'],
+            'media_kept_remote' => $st['media_kept_remote'] ?? 0,
             'bytes_mb' => round($st['bytes_downloaded'] / 1048576, 2),
         ];
 
@@ -378,8 +473,12 @@ final class WordPressApiImporter
     }
 
     /**
+     * Write one post or page. Returns "deferred", without writing, when some media downloads were cut off by
+     * the deadline (unless $finalAttempt: then the page is written and those files keep their remote URLs).
+     *
      * @param array<string, mixed> $item
      * @param array<string, mixed> $st
+     * @return array{status: 'written'|'skipped'|'deferred', progress: bool}
      */
     private function importSingleItem(
         array $item,
@@ -392,19 +491,30 @@ final class WordPressApiImporter
         string $pageTpl,
         string $postTpl,
         float $deadline,
+        bool $finalAttempt,
         array &$st
-    ): void {
+    ): array {
         $link = (string) ($item['link'] ?? '');
         $slug = (string) ($item['slug'] ?? '');
         $relPath = $this->permalinkToRelativePath($link, $slug);
         $absPath = $this->paths->resolvePage($relPath, false);
+        $isPost = $collection === 'posts' || ($item['type'] ?? '') === 'post';
+
+        // WordPress's "posts page" only stands in for the post listing, and an empty page where WYSite
+        // generates a listing (e.g. a "Blog" page at /blog/) would block it: skip both.
+        if (!$isPost && $this->isListingPlaceholder($item, $relPath, $st)) {
+            $st['placeholders_skipped'][] = $relPath;
+            if ($relPath !== 'blog/index.html' && $relPath !== 'index.html' && ($overwrite || !is_file($absPath))) {
+                $this->fs->writeSitePage($absPath, PageService::redirectStubHtml($relPath, 'blog/index.html', 'blog/', 'folder'), false);
+            }
+            return ['status' => 'skipped', 'progress' => false];
+        }
 
         if (!$overwrite && is_file($absPath)) {
             $st['skipped_existing']++;
-            return;
+            return ['status' => 'skipped', 'progress' => false];
         }
 
-        $isPost = $collection === 'posts' || ($item['type'] ?? '') === 'post';
         $kind = $relPath === 'index.html' ? 'home' : ($isPost ? 'blog-post' : 'page');
 
         $titleRaw = is_array($item['title'] ?? null) ? (string) ($item['title']['rendered'] ?? '') : (string) ($item['title'] ?? '');
@@ -478,7 +588,7 @@ final class WordPressApiImporter
                 $abs = $href !== '' ? UrlLocalizer::resolveUrl($startUrl . '/', $href) : null;
                 if ($abs !== null && UrlCanonicalizer::sameSite($startUrl, $abs)) {
                     $ext = strtolower(pathinfo((string) parse_url($abs, PHP_URL_PATH), PATHINFO_EXTENSION));
-                    if (in_array($ext, ['pdf', 'mp3', 'm4a', 'jpg', 'jpeg', 'png', 'webp', 'zip'], true)) {
+                    if (in_array($ext, self::FILE_LINK_EXTS, true)) {
                         $mediaUrls[] = $abs;
                     } else {
                         $localRel = $this->permalinkToRelativePath($abs, '');
@@ -488,11 +598,23 @@ final class WordPressApiImporter
             }
         }
 
-        $mirror = $this->assets->mirrorBatch(array_values(array_unique($mediaUrls)), $sourceApex, $aliasGroups, $deadline, false);
+        $mediaUrls = array_values(array_unique($mediaUrls));
+        $mirror = $this->assets->mirrorBatch($mediaUrls, $sourceApex, $aliasGroups, $deadline, false);
         $mapped = $mirror['mapped'];
         $st['assets_downloaded'] += $mirror['downloaded'];
-        $st['assets_missing_404'] += count($mirror['missing_permanent']);
         $st['bytes_downloaded'] += $mirror['bytes'];
+        if (($mirror['deferred'] ?? []) !== [] && !$finalAttempt) {
+            return ['status' => 'deferred', 'progress' => $mirror['downloaded'] > 0];
+        }
+        $st['assets_missing_404'] += count($mirror['missing_permanent']);
+        $missing = array_flip($mirror['missing_permanent']);
+        $keptRemote = count(array_filter($mediaUrls, static fn(string $u): bool => !isset($mapped[$u]) && !isset($missing[$u])));
+        if ($keptRemote > 0) {
+            $st['media_kept_remote'] = (int) ($st['media_kept_remote'] ?? 0) + $keptRemote;
+            if (count((array) ($st['remote_media_pages'] ?? [])) < 20) {
+                $st['remote_media_pages'][] = $relPath;
+            }
+        }
 
         // Apply mirrored paths in DOM
         if ($container instanceof DOMElement) {
@@ -558,11 +680,13 @@ final class WordPressApiImporter
 
         // Resolve tags from categories + post tags
         $tags = [];
-        foreach (array_merge((array) ($item['categories'] ?? []), (array) ($item['tags'] ?? [])) as $tid) {
-            $name = $st['terms'][(string) $tid] ?? '';
-            $norm = MarkerCodec::normalizeTag($name);
-            if ($norm !== '' && $norm !== 'uncategorized') {
-                $tags[$norm] = true;
+        foreach (['category' => $item['categories'] ?? [], 'tag' => $item['tags'] ?? []] as $taxonomy => $ids) {
+            foreach ((array) $ids as $tid) {
+                $name = (string) ($st['terms'][$taxonomy . ':' . $tid] ?? '');
+                $norm = MarkerCodec::normalizeTag($name);
+                if ($norm !== '' && $norm !== 'uncategorized') {
+                    $tags[$norm] = true;
+                }
             }
         }
 
@@ -595,10 +719,206 @@ final class WordPressApiImporter
         } else {
             $st['pages_imported']++;
         }
+        return ['status' => 'written', 'progress' => true];
     }
 
-    /** @return array<string, string> id => slug/name */
-    private function fetchTermMap(string $endpoint): array
+    /**
+     * WordPress's posts page (Settings → Reading), or a page with no content at a path where WYSite generates
+     * a post listing (/blog/, or a category's /<slug>/).
+     *
+     * @param array<string, mixed> $item
+     * @param array<string, mixed> $st
+     */
+    private function isListingPlaceholder(array $item, string $relPath, array $st): bool
+    {
+        $id = (int) ($item['id'] ?? 0);
+        if ($id > 0 && $id === (int) ($st['page_for_posts'] ?? 0)) {
+            return true;
+        }
+        $listingPaths = ['blog/index.html' => true];
+        foreach ((array) ($st['terms'] ?? []) as $slug) {
+            $norm = MarkerCodec::normalizeTag((string) $slug);
+            if ($norm !== '' && $norm !== 'uncategorized') {
+                $listingPaths[$this->blog->tagIndexRelativePath($norm)] = true;
+            }
+        }
+        if (!isset($listingPaths[$relPath])) {
+            return false;
+        }
+        $body = is_array($item['content'] ?? null) ? (string) ($item['content']['rendered'] ?? '') : '';
+        if (preg_match('/<(?:img|iframe|audio|video|object|embed|form|table|svg)\b/i', $body) === 1) {
+            return false;
+        }
+        $text = html_entity_decode(strip_tags($body), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return trim(str_replace("\u{00A0}", ' ', $text)) === '';
+    }
+
+    /**
+     * Copy the WordPress theme's main menu into the shared menu (templates and adopted pages), unless the
+     * site's menu was already changed from the default.
+     *
+     * @param array<string, mixed> $job
+     * @return array<string, mixed>
+     */
+    private function importMenu(array $job, string $startUrl): array
+    {
+        $default = $this->navigation->parseMenuItems(NavigationService::DEFAULT_MENU_HTML);
+        if ($this->navigation->parseMenuItems($this->navigation->currentMenuHtml()) != $default) {
+            return JobRunner::appendLog($job, 'Kept this site\'s main menu (it was already changed from the default).');
+        }
+        $res = $this->http->request($startUrl . '/', ['timeout' => 10, 'max_bytes' => 4 * 1024 * 1024]);
+        $items = $res['ok'] ? $this->extractMenuItems((string) $res['body'], $startUrl) : [];
+        if (count($items) < 2) {
+            return JobRunner::appendLog($job, 'Found no main menu on the WordPress home page; kept the default menu.');
+        }
+        $this->navigation->syncMenu(NavigationService::buildMenuHtml($items));
+        return JobRunner::appendLog($job, sprintf('Copied the main menu (%d items) from the WordPress home page.', count($items)));
+    }
+
+    /**
+     * Top-level items (with one level of sub-items) of the theme's main navigation, links to this site made
+     * site-relative (e.g. "our-parish/", "./" for the home page).
+     *
+     * @return list<array{label: string, href: string, children: list<array{label: string, href: string}>}>
+     */
+    private function extractMenuItems(string $html, string $startUrl): array
+    {
+        $dom = HtmlParser::parseDocument($html);
+        $list = null;
+        $selectors = ['nav.main-navigation ul', '#site-navigation ul', '.main-navigation ul', 'header nav ul', 'nav[role="navigation"] ul', 'nav ul'];
+        foreach ($selectors as $sel) {
+            $el = RegionSelector::queryOne($dom, $sel);
+            if ($el instanceof DOMElement && $el->getElementsByTagName('a')->length >= 2) {
+                $list = $el;
+                break;
+            }
+        }
+        if (!$list instanceof DOMElement) {
+            return [];
+        }
+        $entry = function (DOMElement $li) use ($startUrl): ?array {
+            foreach ($li->childNodes as $c) {
+                if ($c instanceof DOMElement && strtolower($c->tagName) === 'a') {
+                    $label = trim(preg_replace('/\s+/u', ' ', $c->textContent) ?? '');
+                    $href = $this->menuHref($c->getAttribute('href'), $startUrl);
+                    return $label === '' || $href === null ? null : ['label' => $label, 'href' => $href];
+                }
+            }
+            return null;
+        };
+        $items = [];
+        foreach ($list->childNodes as $li) {
+            if (!$li instanceof DOMElement || strtolower($li->tagName) !== 'li') {
+                continue;
+            }
+            $top = $entry($li);
+            if ($top === null) {
+                continue;
+            }
+            $children = [];
+            foreach ($li->childNodes as $sub) {
+                if ($sub instanceof DOMElement && in_array(strtolower($sub->tagName), ['ul', 'ol'], true)) {
+                    foreach ($sub->childNodes as $subLi) {
+                        if ($subLi instanceof DOMElement && strtolower($subLi->tagName) === 'li' && ($child = $entry($subLi)) !== null) {
+                            $children[] = $child;
+                        }
+                    }
+                }
+            }
+            $items[] = $top + ['children' => $children];
+        }
+        return $items;
+    }
+
+    private function menuHref(string $href, string $startUrl): ?string
+    {
+        $href = trim($href);
+        if ($href === '' || $href === '#') {
+            return $href === '#' ? '#' : null;
+        }
+        $abs = UrlLocalizer::resolveUrl($startUrl . '/', $href);
+        if ($abs === null || !preg_match('/^https?:\/\//i', $abs)) {
+            return preg_match('/^(?:mailto|tel):/i', $href) === 1 ? $href : null;
+        }
+        if (!UrlCanonicalizer::sameSite($startUrl, $abs)) {
+            return $abs;
+        }
+        $ext = strtolower(pathinfo((string) parse_url($abs, PHP_URL_PATH), PATHINFO_EXTENSION));
+        if (in_array($ext, self::FILE_LINK_EXTS, true)) {
+            return $abs;
+        }
+        $rel = $this->permalinkToRelativePath($abs, '');
+        if ($rel === 'index.html') {
+            return './';
+        }
+        return ltrim($this->paths->publicUrlForRelative($rel, 'folder'), '/');
+    }
+
+    private function itemsCachePath(string $jobId): string
+    {
+        $safe = preg_replace('/[^A-Za-z0-9_-]+/', '', $jobId) ?: 'job';
+        return $this->paths->editPath() . '/storage/tmp-dl/wp-api-' . $safe . '-items.json';
+    }
+
+    /**
+     * The current page of a collection: from the cache file when this tick resumes it, otherwise fetched.
+     * "end" when the collection has no such page (WordPress answers 400 past the last page), "retry" after a
+     * transient failure, "failed" once it has failed three times in a row.
+     *
+     * @param array<string, mixed> $st
+     * @return array{0: 'ok'|'end'|'retry'|'failed', 1: list<mixed>}
+     */
+    private function loadItemsPage(string $cacheFile, string $apiBase, string $collection, int $pageNum, array &$st): array
+    {
+        $key = $collection . '#' . $pageNum;
+        if (($st['items_cache_key'] ?? '') === $key && is_file($cacheFile)) {
+            $cached = json_decode((string) @file_get_contents($cacheFile), true);
+            if (is_array($cached) && $cached !== []) {
+                return ['ok', array_values($cached)];
+            }
+        }
+        $url = $apiBase . '/' . $collection . '?per_page=' . self::PER_PAGE . '&page=' . $pageNum . '&status=publish&_embed=wp:featuredmedia';
+        $res = $this->http->request($url, ['timeout' => 20, 'max_bytes' => 16 * 1024 * 1024]);
+        $items = $res['ok'] ? json_decode((string) $res['body'], true) : null;
+        if (!$res['ok'] || !is_array($items)) {
+            $status = (int) ($res['status'] ?? 0);
+            if (in_array($status, [400, 404], true)) {
+                return ['end', []];
+            }
+            $st['fetch_failures'] = (int) ($st['fetch_failures'] ?? 0) + 1;
+            return [$st['fetch_failures'] >= 3 ? 'failed' : 'retry', []];
+        }
+        $st['fetch_failures'] = 0;
+        if ($items === []) {
+            return ['end', []];
+        }
+        $items = array_values($items);
+        if (($st['items_cache_key'] ?? '') !== $key) {
+            $st['item_offset'] = 0;
+            $st['item_strikes'] = 0;
+        }
+        $st['items_cache_key'] = $key;
+        $st['collection_total_pages'] = max(1, (int) ($res['headers']['x-wp-totalpages'] ?? 1));
+        $this->fs->ensureDirectory(dirname($cacheFile), true);
+        $this->fs->atomicWrite($cacheFile, (string) json_encode($items, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), null, true);
+        return ['ok', $items];
+    }
+
+    /** @param array<string, mixed> $st */
+    private static function nextCollection(array &$st, string $cacheFile): void
+    {
+        $st['collection_idx']++;
+        $st['collection_page'] = 1;
+        $st['items_cache_key'] = '';
+        $st['item_offset'] = 0;
+        $st['item_strikes'] = 0;
+        if (is_file($cacheFile)) {
+            @unlink($cacheFile);
+        }
+    }
+
+    /** @return array<string, string> "<taxonomy>:<id>" => slug/name */
+    private function fetchTermMap(string $endpoint, string $taxonomy): array
     {
         $map = [];
         for ($p = 1; $p <= 10; $p++) {
@@ -612,7 +932,7 @@ final class WordPressApiImporter
             }
             foreach ($rows as $row) {
                 if (isset($row['id'])) {
-                    $map[(string) $row['id']] = (string) ($row['slug'] ?? $row['name'] ?? '');
+                    $map[$taxonomy . ':' . $row['id']] = (string) ($row['slug'] ?? $row['name'] ?? '');
                 }
             }
             if (count($rows) < 100) {

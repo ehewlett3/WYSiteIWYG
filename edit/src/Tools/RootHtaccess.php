@@ -13,7 +13,7 @@ use WYSite\Storage\SitePath;
  */
 final class RootHtaccess
 {
-    private const BLOCK_ORDER = ['core', 'moved-pages', 'redirects', 'unlisted', 'directory-index'];
+    private const BLOCK_ORDER = ['core', 'moved-pages', 'legacy-media', 'redirects', 'unlisted', 'directory-index'];
 
     public function __construct(
         private readonly Filesystem $fs,
@@ -176,6 +176,40 @@ APACHE;
             }
             $lines[] = '  ' . self::siteBaseCondition($pattern);
             $lines[] = '  RewriteRule ' . $pattern . ' %1' . $target . ' [R=301,L]';
+        }
+        if ($lines === []) {
+            return '';
+        }
+        return implode("\n", array_merge(['<IfModule mod_rewrite.c>', '  RewriteEngine On'], $lines, ['</IfModule>']));
+    }
+
+    /**
+     * 301s from an imported site's old media addresses to where the import put the files, e.g. WordPress
+     * podcast audio at podcast/episode.m4a (still requested by old feed items and podcast apps) now in
+     * assets/media/podcast/episode.m4a. Same URL-base handling and character whitelist as moved pages.
+     *
+     * @param array<string, string> $redirects old site-relative path => new site-relative file path
+     */
+    public function syncLegacyMedia(array $redirects, ?string $probeUrl = null): bool
+    {
+        $rules = self::legacyMediaRules($redirects);
+        return $this->setBlock('legacy-media', $rules === '' ? null : $rules, $probeUrl);
+    }
+
+    /** @param array<string, string> $redirects */
+    public static function legacyMediaRules(array $redirects): string
+    {
+        ksort($redirects, SORT_STRING);
+        $lines = [];
+        foreach ($redirects as $from => $to) {
+            $from = (string) $from;
+            $to = (string) $to;
+            if ($from === $to || !self::isSafeRulePath($from) || !self::isSafeRulePath($to)) {
+                continue;
+            }
+            $pattern = '^' . str_replace('.', '\.', $from) . '$';
+            $lines[] = '  ' . self::siteBaseCondition($pattern);
+            $lines[] = '  RewriteRule ' . $pattern . ' %1' . $to . ' [R=301,L]';
         }
         if ($lines === []) {
             return '';

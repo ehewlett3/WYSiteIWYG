@@ -110,8 +110,10 @@ final class PageService
 
         $targetKey = $isDraft ? $this->paths->toDraftPath($relPath) : $relPath;
         $targetAbs = $this->paths->resolvePage($targetKey, false);
-        // A redirect stub is a moved page's old address, not a page: a new page may take it over.
-        if (is_file($targetAbs) && empty($input['overwrite']) && !self::isRedirectStub($targetAbs)) {
+        // A redirect stub is a moved page's old address, not a page: a new page may take it over. So may a new
+        // Home page take over a generated latest-posts home page (that also turns the setting off, below).
+        $replacesPostList = !$isDraft && $relPath === 'index.html' && $this->blog->isGeneratedListing('index.html');
+        if (is_file($targetAbs) && empty($input['overwrite']) && !self::isRedirectStub($targetAbs) && !$replacesPostList) {
             throw new RuntimeException('A page already exists at "' . $relPath . '".');
         }
         if (!$isDraft && $tags !== []) {
@@ -152,6 +154,9 @@ final class PageService
         ]);
 
         $this->fs->writeSitePage($targetAbs, $html);
+        if ($replacesPostList && $this->settings->get('home_shows_posts', false)) {
+            $this->settings->save(['home_shows_posts' => false], false);
+        }
 
         // Only add to public shared menu when published AND not unlisted (never add drafts!)
         if (!empty($input['add_to_menu']) && !$isDraft && $visibility !== PageVisibility::UNLISTED) {

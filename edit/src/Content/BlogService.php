@@ -12,8 +12,9 @@ use WYSite\Storage\SitePath;
 use function WYSite\h;
 
 /**
- * Generates paginated blog & hashtag landing pages (/blog/, /blog/page/2/, /<tag>/),
- * RSS 2.0 feeds (plus WordPress /feed/ mirrors), sitemap.xml, and robots.txt.
+ * Generates paginated blog & hashtag landing pages (/blog/, /blog/page/2/, /<tag>/), the home page when it
+ * lists the latest posts (setting `home_shows_posts`), RSS 2.0 feeds (plus WordPress /feed/ mirrors and
+ * /category/<tag>/ and /tag/<tag>/ redirects), sitemap.xml, and robots.txt.
  * Validates tag/page path collisions upfront and passes the precomputed post list instead of rescanning.
  */
 final class BlogService
@@ -164,15 +165,45 @@ final class BlogService
                     if ($tag === 'blog') {
                         $this->fs->atomicWrite($this->paths->rootPath() . '/feed/index.xml', $feedXml);
                     } else {
-                        $this->fs->atomicWrite($this->paths->rootPath() . '/tag/' . $tag . '/feed/index.xml', $feedXml);
-                        $this->fs->atomicWrite($this->paths->rootPath() . '/category/' . $tag . '/feed/index.xml', $feedXml);
+                        foreach (['tag', 'category'] as $wpBase) {
+                            $this->fs->atomicWrite($this->paths->rootPath() . '/' . $wpBase . '/' . $tag . '/feed/index.xml', $feedXml);
+                            // The old archive page itself (otherwise a folder holding only feed/, i.e. 403).
+                            $this->writeRedirectStubUnlessTaken($wpBase . '/' . $tag . '/index.html', $baseRel);
+                        }
                     }
                 }
             }
 
-            // Prune stale generated tag/pagination pages no longer needed
+            // The home page lists the latest posts, like WordPress's "Your latest posts" front page. It is a
+            // generated page with an editable intro; a page of the owner's own at index.html always wins.
+            if ($this->settings->get('home_shows_posts', false)) {
+                $homeAbs = $this->paths->rootPath() . '/index.html';
+                if (is_file($homeAbs) && !$this->isGeneratedListing('index.html') && !$this->isRedirectFile($homeAbs)) {
+                    $conflicts[] = 'The home page does not list the latest posts because "index.html" is a page of its own (Settings → Site).';
+                } else {
+                    $tagline = trim((string) $this->settings->get('tagline', ''));
+                    $html = $this->renderer->render($blogTemplate, [
+                        'relative_path' => 'index.html',
+                        'kind' => 'blog',
+                        'title' => 'Latest Posts',
+                        'excerpt' => $tagline !== '' ? $tagline : 'Latest posts and articles.',
+                        'tag' => 'blog',
+                        'menu_html' => $this->navigation->renderForPage($menuHtml, 'index.html'),
+                        'blog_index_content' => $this->readExistingIntro($homeAbs, 'blog', $tagline !== '' ? '<p>' . h($tagline) . '</p>' : ''),
+                        'blog_items' => $this->renderPostCards(array_slice($allPosts, 0, $perPage)),
+                        'pagination' => $this->renderPagination('blog', 1, max(1, (int) ceil(count($allPosts) / $perPage))),
+                        'meta' => ['generated' => 'tag-index', 'home' => '1'],
+                    ]);
+                    $this->fs->writeSitePage($homeAbs, $html);
+                    $activeGeneratedPaths['index.html'] = true;
+                    $pagesWritten++;
+                }
+            }
+
+            // Prune stale generated tag/pagination pages no longer needed. A generated home page stays when the
+            // setting is turned off (the site would have no home page otherwise); a new Home page replaces it.
             foreach ($this->index->allPublicPages(false) as $page) {
-                if (!empty($page['is_generated']) && !isset($activeGeneratedPaths[$page['path']])) {
+                if (!empty($page['is_generated']) && !isset($activeGeneratedPaths[$page['path']]) && $page['path'] !== 'index.html') {
                     $this->fs->deleteSitePage((string) $page['abs_path']);
                 }
             }
@@ -412,6 +443,25 @@ final class BlogService
 HTML;
     }
 
+    /** Whether the page at $relPath is one this service generates (a listing, or the latest-posts home page). */
+    public function isGeneratedListing(string $relPath): bool
+    {
+        return $this->isExistingGenerated($relPath);
+    }
+
+    /** Redirect $fromRel to $toRel's folder unless a page (other than an old redirect) is already there. */
+    private function writeRedirectStubUnlessTaken(string $fromRel, string $toRel): void
+    {
+        $abs = $this->paths->rootPath() . '/' . $fromRel;
+        if (is_file($abs) && !$this->isRedirectFile($abs)) {
+            return;
+        }
+        $stub = PageService::redirectStubHtml($fromRel, $toRel, $this->paths->publicUrlForRelative($toRel, 'folder'), 'folder');
+        if (!is_file($abs) || @file_get_contents($abs) !== $stub) {
+            $this->fs->writeSitePage($abs, $stub, false);
+        }
+    }
+
     private function isExistingGenerated(string $relPath): bool
     {
         $abs = $this->paths->rootPath() . '/' . $relPath;
@@ -428,7 +478,7 @@ HTML;
         return is_string($head) && MarkerCodec::redirectTarget($head) !== null;
     }
 
-    private function readExistingIntro(string $absPath, string $tag): string
+    private function readExistingIntro(string $absPath, string $tag, ?string $default = null): string
     {
         if (is_file($absPath)) {
             $raw = @file_get_contents($absPath);
@@ -440,7 +490,7 @@ HTML;
                 }
             }
         }
-        return $tag === 'blog' ? '<p>Stories, updates, and notes.</p>' : ('<p>Articles tagged #' . h($tag) . '.</p>');
+        return $default ?? ($tag === 'blog' ? '<p>Stories, updates, and notes.</p>' : ('<p>Articles tagged #' . h($tag) . '.</p>'));
     }
 
     private function xmlEscape(string $value): string

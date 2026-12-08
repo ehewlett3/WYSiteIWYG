@@ -14,6 +14,28 @@ final class CoreJobs
     /** Failed page keys kept in job state / log: enough to diagnose, small enough to stay cheap. */
     private const MAX_FAILED_KEPT = 50;
 
+    /**
+     * After an import: the importers write redirect stubs straight to disk (no page hooks), so publish them,
+     * and any other moved pages, as 301s, plus 301s from the old site's audio addresses to the mirrored files.
+     *
+     * @param array<string, mixed> $job
+     * @return array<string, mixed>
+     */
+    private static function publishImportRedirects(App $app, array $job): array
+    {
+        $job = JobRunner::appendLog($job, $app->movedPages()->sync()
+            ? 'Synced moved-page 301 redirects in .htaccess.'
+            : 'Could not write the moved-page 301s to .htaccess (rolled back); the meta-refresh stubs still work.');
+        $legacy = $app->assetMirror()->legacyRedirects();
+        if ($legacy !== []) {
+            $probe = $app->absoluteSiteUrl();
+            $job = JobRunner::appendLog($job, $app->rootHtaccess()->syncLegacyMedia($legacy, $probe !== '' ? $probe . '/' : null)
+                ? 'Published 301 redirects from ' . count($legacy) . ' old audio address(es) to the imported files.'
+                : 'Could not write the old audio-address 301s to .htaccess (rolled back).');
+        }
+        return $job;
+    }
+
     public static function registerAll(JobRunner $runner, App $app): void
     {
         // 1. Unlimited full-site HTML mirror / crawler
@@ -30,17 +52,16 @@ final class CoreJobs
                         ? 'Published ' . count($redirects) . ' old ?p= / ?page_id= link(s) as 301 redirects in .htaccess.'
                         : 'Could not write the ?p= redirects to .htaccess (rolled back); they are kept in storage.');
                 }
-                // The crawler writes canonical-mismatch stubs straight to disk (no page hooks), so publish
-                // them, and any other moved pages, as 301s now.
-                $job = JobRunner::appendLog($job, $app->movedPages()->sync()
-                    ? 'Synced moved-page 301 redirects in .htaccess.'
-                    : 'Could not write the moved-page 301s to .htaccess (rolled back); the meta-refresh stubs still work.');
+                $job = self::publishImportRedirects($app, $job);
             }
             return $job;
         });
 
         // 2. WordPress REST API importer
-        $runner->registerHandler('wp-api', static fn(array $job, float $deadline): array => $app->wpApiImporter()->tick($job, $deadline));
+        $runner->registerHandler('wp-api', static function (array $job, float $deadline) use ($app): array {
+            $job = $app->wpApiImporter()->tick($job, $deadline);
+            return ($job['status'] ?? '') === 'completed' ? self::publishImportRedirects($app, $job) : $job;
+        });
 
         // 3. WordPress WXR XML export importer
         $runner->registerHandler('wxr', static fn(array $job, float $deadline): array => $app->wxrImporter()->tick($job, $deadline));

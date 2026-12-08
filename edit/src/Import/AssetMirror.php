@@ -134,8 +134,11 @@ final class AssetMirror
      *   downloaded: int,
      *   reused: int,
      *   bytes: int,
-     *   budget_exhausted: bool
+     *   budget_exhausted: bool,
+     *   deferred: list<string>
      * }
+     * `deferred` lists URLs that were not fetched (or were cut off) because $deadline passed: a caller that
+     * keeps its own cursor can retry them in a later tick instead of keeping the remote URL for good.
      */
     public function mirrorBatch(
         array $urls,
@@ -199,8 +202,15 @@ final class AssetMirror
             $tmpDestMap[$url] = $tmpFile;
         }
 
+        $deferred = [];
         if ($tmpDestMap !== []) {
             $results = $this->http->downloadBatchToFiles($tmpDestMap, 25, 512 * 1024 * 1024, $deadline);
+            $deadlinePassed = $deadline !== null && microtime(true) >= $deadline;
+            foreach ($toDownload as $url => $rawUrl) {
+                if (!isset($results[$url])) {
+                    $deferred[] = $rawUrl; // never started: the deadline came first
+                }
+            }
 
             foreach ($results as $url => $res) {
                 $rawUrl = $toDownload[$url] ?? $url;
@@ -215,6 +225,9 @@ final class AssetMirror
                         $missingPermanent[] = $rawUrl;
                     } else {
                         $failedTransient[] = $rawUrl;
+                        if ($deadlinePassed && $status === 0) {
+                            $deferred[] = $rawUrl; // most likely cut off by the deadline
+                        }
                     }
                     continue;
                 }
@@ -300,11 +313,15 @@ final class AssetMirror
                     }
                 }
 
-                // Record legacy audio path redirect if consolidated into assets/media/podcast/
-                if (in_array($ext, self::AUDIO_EXTS, true)) {
-                    $srcPath = ltrim((string) parse_url($finalUrl, PHP_URL_PATH), '/');
-                    if ($srcPath !== '' && $srcPath !== $targetRel) {
-                        $this->index['legacy_redirects'][$srcPath] = $targetRel;
+                // Record the old address of audio consolidated into assets/media/podcast/ (old feed items and
+                // podcast apps keep requesting it): only addresses on the imported site itself can be redirected.
+                if (in_array($ext, self::AUDIO_EXTS, true) && $sourceApex !== null && $sourceApex !== '') {
+                    foreach (array_unique([$url, $finalUrl]) as $srcUrl) {
+                        $srcHost = UrlCanonicalizer::stripWww(strtolower((string) parse_url($srcUrl, PHP_URL_HOST)));
+                        $srcPath = ltrim(rawurldecode((string) parse_url($srcUrl, PHP_URL_PATH)), '/');
+                        if ($srcHost === UrlCanonicalizer::stripWww(strtolower($sourceApex)) && $srcPath !== '' && $srcPath !== $targetRel) {
+                            $this->index['legacy_redirects'][$srcPath] = $targetRel;
+                        }
                     }
                 }
 
@@ -336,6 +353,7 @@ final class AssetMirror
             'reused' => $reused,
             'bytes' => $bytesAdded,
             'budget_exhausted' => $budgetExhausted,
+            'deferred' => $deferred,
         ];
     }
 

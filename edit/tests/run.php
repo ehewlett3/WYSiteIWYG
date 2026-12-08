@@ -1588,6 +1588,136 @@ $t->test('apply-theme records the theme at init; cancel leaves a state that rebu
     TestRunner::assertSame('heritage', $app2->themes()->activeThemeId(), 'A job cancelled before init changes nothing');
 });
 
+$t->test('WordPressApiImporter: categories by taxonomy, WP menu, latest-posts home, no empty Blog page, media resumed across ticks, old audio 301s', static function () use ($newBox, $tickToEnd): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $base = 'http://127.0.0.1:18997';
+    SsrfGuard::allowTestLoopbackPorts([18997]);
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    $json = static fn($body, array $headers = []): array => ['status' => 200, 'headers' => ['content-type' => 'application/json'] + $headers, 'body' => json_encode($body)];
+    $audioRequests = 0;
+
+    HttpClient::setTestTransport(static function (string $url) use ($base, $png, $json, &$audioRequests): array {
+        $api = $base . '/wp-json/wp/v2';
+        if ($url === $base . '/wp-json/') {
+            return $json(['name' => 'Parish', 'description' => 'An Orthodox parish', 'namespaces' => ['wp/v2'], 'show_on_front' => 'posts', 'page_on_front' => 0, 'page_for_posts' => 0]);
+        }
+        if (preg_match('#/wp/v2/(posts|pages)\?per_page=1(?:&|$)#', $url)) {
+            return $json([['id' => 1]], ['x-wp-total' => '2', 'x-wp-totalpages' => '1']);
+        }
+        if (str_starts_with($url, $api . '/categories?')) {
+            // Ids PHP would renumber in array_merge(): 8 => podcast must not become "the term at position 1".
+            return $json([['id' => 4, 'slug' => 'calendar'], ['id' => 8, 'slug' => 'podcast'], ['id' => 1, 'slug' => 'uncategorized']]);
+        }
+        if (str_starts_with($url, $api . '/tags?')) {
+            return $json([['id' => 12, 'slug' => 'feast']]);
+        }
+        if (str_starts_with($url, $api . '/pages?')) {
+            return $json([
+                ['id' => 2, 'slug' => 'our-parish', 'link' => $base . '/our-parish/', 'title' => ['rendered' => 'Our Parish'], 'content' => ['rendered' => '<p>Come and see.</p>'], 'excerpt' => ['rendered' => '']],
+                ['id' => 3, 'slug' => 'blog', 'link' => $base . '/blog/', 'title' => ['rendered' => 'Blog'], 'content' => ['rendered' => "\n<p>&nbsp;</p>\n"], 'excerpt' => ['rendered' => '']],
+            ], ['x-wp-total' => '2', 'x-wp-totalpages' => '1']);
+        }
+        if (str_starts_with($url, $api . '/posts?')) {
+            return $json([
+                ['id' => 10, 'slug' => 'homily', 'link' => $base . '/homily/', 'date' => '2025-03-09T10:00:00', 'categories' => [8], 'tags' => [12],
+                 'title' => ['rendered' => 'Sunday Homily'], 'content' => ['rendered' => '<p>Listen.</p><p><img src="' . $base . '/wp-content/uploads/icon.png" alt=""></p>'], 'excerpt' => ['rendered' => '']],
+                ['id' => 11, 'slug' => 'notice', 'link' => $base . '/notice/', 'date' => '2025-03-01T10:00:00', 'categories' => [1],
+                 'title' => ['rendered' => 'Parish Notice'], 'content' => ['rendered' => '<p>Vespers moved.</p>'], 'excerpt' => ['rendered' => '']],
+            ], ['x-wp-total' => '2', 'x-wp-totalpages' => '1']);
+        }
+        if ($url === $base . '/feed/podcast/' || $url === $base . '/feed/') {
+            $rss = '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Feed</title><item><title>Sunday Homily</title><link>' . $base . '/homily/</link><enclosure url="' . $base . '/podcast/ep1.m4a" length="9" type="audio/mp4"/></item></channel></rss>';
+            return ['status' => 200, 'headers' => ['content-type' => 'application/rss+xml'], 'body' => $rss];
+        }
+        if ($url === $base . '/') {
+            $home = '<!DOCTYPE html><html><body><header><nav id="site-navigation" class="main-navigation"><ul id="top-menu" class="menu">'
+                . '<li class="menu-item"><a href="' . $base . '" aria-current="page">Home</a></li>'
+                . '<li class="menu-item"><a href="' . $base . '/our-parish/">Our Parish</a></li>'
+                . '<li class="menu-item"><a href="https://calendar.example/embed?src=a&amp;ctz=b">Calendar</a></li>'
+                . '<li class="menu-item menu-item-has-children"><a href="https://sermons.example/">Homilies<svg aria-hidden="true"><use href="#down"></use></svg></a>'
+                . '<ul class="sub-menu"><li><a href="https://sermons.example/">Translating the Tradition</a></li></ul></li>'
+                . '</ul></nav></header><main><nav class="navigation pagination"><a href="' . $base . '/page/2/">2</a><a href="' . $base . '/page/3/">3</a></nav></main></body></html>';
+            return ['status' => 200, 'headers' => ['content-type' => 'text/html'], 'body' => $home];
+        }
+        if ($url === $base . '/podcast/ep1.m4a') {
+            $audioRequests++;
+            usleep(250000); // longer than a tick: the image after it can only come in the next tick
+            return ['status' => 200, 'headers' => ['content-type' => 'audio/mp4'], 'body' => 'M4AAUDIO1'];
+        }
+        if ($url === $base . '/wp-content/uploads/icon.png') {
+            return ['status' => 200, 'headers' => ['content-type' => 'image/png'], 'body' => $png];
+        }
+        return ['status' => 404, 'headers' => [], 'body' => ''];
+    });
+
+    try {
+        $job = $app->jobs()->create('wp-api', 'WP Import', ['url' => $base, 'overwrite' => false, 'import_enclosures' => true], 'admin');
+        [$done] = $tickToEnd($app, $job['id'], 0.1);
+        TestRunner::assertSame('completed', $done['status'], 'WP import failed: ' . ($done['error'] ?? ''));
+        $log = implode("\n", array_map(static fn($l): string => is_array($l) ? (string) ($l['msg'] ?? json_encode($l)) : (string) $l, (array) ($done['log'] ?? [])));
+        $root = $box['root'];
+
+        // Categories and tags by taxonomy: #podcast and #feast on the homily, nothing on the uncategorized notice.
+        $homily = (string) file_get_contents($root . '/homily/index.html');
+        $notice = (string) file_get_contents($root . '/notice/index.html');
+        TestRunner::assertMatches('/hashtags="[^"]*#podcast/', $homily);
+        TestRunner::assertMatches('/hashtags="[^"]*#feast/', $homily);
+        TestRunner::assertNotContains('#calendar', $homily);
+        TestRunner::assertNotMatches('/hashtags="/', $notice, 'an uncategorized post gets no tag (it got #podcast when ids were renumbered)');
+        TestRunner::assertTrue(is_file($root . '/podcast/index.html'), '#podcast listing');
+
+        // Media cut off by the tick deadline came in the next tick instead of staying remote.
+        TestRunner::assertContains('assets/media/podcast/ep1.m4a', $homily);
+        TestRunner::assertNotContains($base . '/podcast/ep1.m4a', $homily);
+        TestRunner::assertNotContains($base . '/wp-content/uploads/icon.png', $homily, 'the image after the slow audio was mirrored on a later tick');
+        TestRunner::assertSame(1, $audioRequests, 'a finished download is reused, not fetched again');
+        TestRunner::assertSame(0, (int) ($done['stats']['media_kept_remote'] ?? -1));
+
+        // The empty WordPress "Blog" page did not block the generated listing and the /feed/ mirror.
+        $blog = (string) file_get_contents($root . '/blog/index.html');
+        TestRunner::assertContains('generated="tag-index"', $blog);
+        TestRunner::assertContains('Sunday Homily', $blog);
+        TestRunner::assertTrue(is_file($root . '/feed/index.xml'), '/feed/ mirror');
+        TestRunner::assertContains('Skipped WordPress', $log);
+
+        // WordPress showed its latest posts on the front page: so does the home page, so / is never a 403.
+        TestRunner::assertTrue((bool) $app->settings()->get('home_shows_posts', false));
+        $home = (string) file_get_contents($root . '/index.html');
+        TestRunner::assertContains('generated="tag-index"', $home);
+        TestRunner::assertContains('Sunday Homily', $home);
+        TestRunner::assertContains('An Orthodox parish', $home, 'the tagline is the editable intro');
+
+        // The theme's menu became the shared menu, site links made relative, external ones kept.
+        $menu = $app->navigation()->parseMenuItems();
+        TestRunner::assertSame(['Home', 'Our Parish', 'Calendar', 'Homilies'], array_column($menu, 'label'));
+        TestRunner::assertSame('./', $menu[0]['href']);
+        TestRunner::assertSame('our-parish/', $menu[1]['href']);
+        TestRunner::assertSame('https://calendar.example/embed?src=a&ctz=b', $menu[2]['href']);
+        TestRunner::assertSame('Translating the Tradition', $menu[3]['children'][0]['label'] ?? '');
+        TestRunner::assertContains('Our Parish</a>', (string) file_get_contents($root . '/notice/index.html'));
+
+        // Old WordPress addresses: /category/podcast/ redirects to /podcast/, and the old audio URL is a 301.
+        $catStub = (string) @file_get_contents($root . '/category/podcast/index.html');
+        TestRunner::assertContains('WYSITE:REDIRECT', $catStub);
+        $ht = (string) @file_get_contents($root . '/.htaccess');
+        TestRunner::assertContains('RewriteRule ^podcast/ep1\\.m4a$ %1assets/media/podcast/ep1.m4a [R=301,L]', $ht);
+        TestRunner::assertContains('RewriteRule ^category/podcast(?:/(?:index\\.html)?)?$', $ht, 'the category stub is published as a 301');
+        TestRunner::assertFalse(is_dir($root . '/edit/storage/tmp-dl') && glob($root . '/edit/storage/tmp-dl/wp-api-*') !== [], 'the items cache is removed');
+
+        // A Home page of the owner's own replaces the generated list and turns the setting off.
+        $app->pages()->createPage(['kind' => 'home', 'title' => 'Welcome', 'body' => '<p>Welcome to the parish.</p>']);
+        TestRunner::assertFalse((bool) $app->settings()->get('home_shows_posts', true));
+        $home = (string) file_get_contents($root . '/index.html');
+        TestRunner::assertContains('Welcome to the parish.', $home);
+        TestRunner::assertNotContains('generated="tag-index"', $home);
+        $app->blog()->rebuildAll();
+        TestRunner::assertContains('Welcome to the parish.', (string) file_get_contents($root . '/index.html'), 'a rebuild leaves the owner\'s home page alone');
+    } finally {
+        HttpClient::setTestTransport(null);
+    }
+});
+
 // Cleanup all temporary sandboxes
 foreach ($sandboxes as $dir) {
     rrmdir($dir);

@@ -88,6 +88,11 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         </label>
       </div>
 
+      <label class="ws-check">
+        <input type="checkbox" name="home_shows_posts" value="1" <?= !empty($s['home_shows_posts']) ? 'checked' : '' ?>>
+        <span>Home page lists the latest posts (like a WordPress front page showing "Your latest posts"). A Home page you create in Pages replaces the list.</span>
+      </label>
+
       <label class="ws-field">
         <span>Footer HTML</span>
         <textarea name="footer_html" rows="3"><?= h((string) ($s['footer_html'] ?? '')) ?></textarea>

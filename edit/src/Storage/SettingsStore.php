@@ -50,6 +50,7 @@ final class SettingsStore
             'permalink_pattern' => '{slug}',
             'posts_per_page' => 10,
             'tag_prefix' => '',
+            'home_shows_posts' => false,
             'live_banner' => true,
             'public_csp' => true,
             'import_image_variants' => 'largest',

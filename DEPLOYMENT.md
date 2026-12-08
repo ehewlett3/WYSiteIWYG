@@ -55,6 +55,8 @@ When a page is moved or renamed (or "Convert to folder URLs" runs), WYSite leave
 - Chains are collapsed (A to B to C becomes A to C), loops are ignored, and a rule is dropped when its final page no longer exists. A new page created at an old address removes that address's rule at once, so a rule can never hide a real page.
 - Each rule first captures the site's URL path from the request (a `RewriteCond %{REQUEST_URI}` whose `%1` prefixes the target), so the rules work at any install depth without a `RewriteBase`, and WordPress's own `RewriteBase` keeps working.
 - Paths with anything other than letters, digits, `.`, `_`, `~` and `-` (spaces, quotes, non-ASCII) get no rule and keep the meta-refresh fallback.
+- After a WordPress import WYSite also writes such stubs at the old `/category/<tag>/` and `/tag/<tag>/` archive addresses (pointing at the `/<tag>/` listing), and the WordPress posts page, when it was somewhere other than `/blog/`, becomes a stub to `/blog/`.
+- Imported podcast audio is gathered in `assets/media/podcast/`. Old feed items and podcast apps keep asking for the old address (e.g. `/podcast/episode.m4a`), so an import also publishes a `# BEGIN WYSite legacy-media` block of 301s from each old audio address on the imported site to its new file. It is rewritten when an import finishes; same character rules as above.
 
 ### Nginx / Caddy
 

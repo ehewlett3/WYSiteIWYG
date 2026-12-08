@@ -19,6 +19,7 @@ use WYSite\Import\HttpClient;
 use WYSite\Import\SiteCrawler;
 use WYSite\Import\StructureAnalyzer;
 use WYSite\Import\WordPressApiImporter;
+use WYSite\Import\WordPressMirror;
 use WYSite\Import\WxrImporter;
 use WYSite\Jobs\CoreJobs;
 use WYSite\Jobs\JobRunner;
@@ -360,7 +361,18 @@ final class App
             $this->http(),
             $this->assetMirror(),
             $this->siteUrl,
-            $this->storageDir
+            $this->storageDir,
+            $this->wordpressMirror()
+        ));
+    }
+
+    public function wordpressMirror(): WordPressMirror
+    {
+        return $this->get('wordpressMirror', fn(): WordPressMirror => new WordPressMirror(
+            $this->http(),
+            $this->jsonStore(),
+            $this->wpApiImporter(),
+            rtrim($this->storageDir, '/') . '/tmp-dl'
         ));
     }
 

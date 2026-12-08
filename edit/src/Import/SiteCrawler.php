@@ -11,6 +11,8 @@ use WYSite\Html\HtmlParser;
 use WYSite\Html\UrlCanonicalizer;
 use WYSite\Html\UrlLocalizer;
 use WYSite\Jobs\JobRunner;
+use WYSite\Security\AssetPolicy;
+use WYSite\Security\CspBuilder;
 use WYSite\Security\Sanitizer;
 use WYSite\Storage\Filesystem;
 use WYSite\Storage\JsonStore;
@@ -29,13 +31,17 @@ use WYSite\Storage\SitePath;
  * - Single DOM parse per page, collapses WordPress `-WxH` image variants to 1 file, skips unused scripts
  * - Never writes junk `index-p-123-hash.html` files for query-string aliases (records them in redirect map!)
  * - Adopting crawled pages into a WYSite theme is 100% optional!
+ * - WordPress sites (detected through the REST API, see WordPressMirror): every archive address is seeded,
+ *   the theme's scripts are kept, its own files keep their addresses (wp-content/…), feeds are saved as
+ *   feed/index.xml, and each page gets WYSITE markers so it can be edited and, later, adopted into a theme
+ * - A page whose media download is cut off by the tick deadline is fetched again in the next tick
  */
 final class SiteCrawler
 {
     private const SKIP_PATH_PATTERNS = [
         '#^/wp-json(/|$)#i', '#^/wp-admin(/|$)#i', '#^/wp-login\.php#i',
         '#^/xmlrpc\.php#i', '#^/wp-cron\.php#i', '#^/cgi-bin(/|$)#i',
-        '#/trackback/?$#i', '#^/comments/feed#i',
+        '#/trackback/?$#i',
     ];
 
     private const ASSET_EXTS = [
@@ -44,6 +50,9 @@ final class SiteCrawler
         'pdf', 'mp3', 'm4a', 'ogg', 'oga', 'wav', 'flac', 'mp4', 'webm',
         'zip', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'txt',
     ];
+
+    /** Ticks in a row a page may start with nothing downloaded before it is written with remote media. */
+    private const MAX_PAGE_STRIKES = 2;
 
     private readonly string $redirectsFile;
 
@@ -56,6 +65,7 @@ final class SiteCrawler
         private readonly AssetMirror $assets,
         private readonly string $siteBaseUrl,
         string $storageDir,
+        private readonly ?WordPressMirror $wordpress = null,
     ) {
         $this->redirectsFile = rtrim($storageDir, '/') . '/migration-redirects.local.json';
     }
@@ -106,6 +116,14 @@ final class SiteCrawler
                 'assets_reused' => 0,
                 'assets_missing' => [],
                 'bytes_downloaded' => 0,
+                'wp' => WordPressMirror::initialState(
+                    $this->wordpress !== null && $sampleOnlyDir === null && ($params['wordpress'] ?? true) !== false
+                ),
+                'optional' => [],
+                'page_strikes' => [],
+                'feeds_saved' => 0,
+                'alias_stubs' => 0,
+                'optional_missing' => 0,
             ];
             foreach ($extraUrls as $u) {
                 $u = trim((string) $u);
@@ -118,6 +136,30 @@ final class SiteCrawler
                 }
             }
             $job = JobRunner::appendLog($job, 'Starting full-site mirror of ' . $startUrl . ($maxPages > 0 ? " (cap: {$maxPages})" : ' (unlimited)'));
+        }
+
+        $st += ['wp' => ['stage' => 'off'], 'optional' => [], 'page_strikes' => [], 'feeds_saved' => 0, 'alias_stubs' => 0, 'optional_missing' => 0];
+
+        // Phase 0: WordPress? Read posts, dates, categories and archive addresses from the REST API first.
+        if (WordPressMirror::isPending($st['wp']) && $this->wordpress !== null) {
+            $job['phase'] = 'Reading the WordPress REST API…';
+            $log = [];
+            $st['wp'] = $this->wordpress->step($st['wp'], $startUrl, (string) ($job['id'] ?? 'job'), $deadline, fn(string $u): ?string => $this->urlToRelativePath($u), $log);
+            foreach ($log as $line) {
+                $job = JobRunner::appendLog($job, $line);
+            }
+            if (WordPressMirror::isActive($st['wp'])) {
+                $this->seedFromWordPress($st, $sourceApex);
+            }
+            $job['state'] = $st;
+            if (WordPressMirror::isPending($st['wp'])) {
+                return $job;
+            }
+        }
+        $wpOn = WordPressMirror::isActive($st['wp']);
+        if ($wpOn) {
+            // The theme's look depends on its scripts (menus, audio players); WordPress noise is dropped.
+            $keepScripts = true;
         }
 
         // Phase 1: Incremental, time-budgeted sitemap seeding (never hangs tick 1!)
@@ -133,6 +175,8 @@ final class SiteCrawler
 
         // Phase 2: Parallel page crawling & immediate folder writing
         $job['phase'] = 'Mirroring pages & media…';
+        $this->assets->preserveSitePaths($wpOn ? $sourceApex : null);
+        $pagesThisTick = 0;
 
         try {
             while ($st['queue'] !== [] && microtime(true) < $deadline) {
@@ -167,28 +211,38 @@ final class SiteCrawler
                 }
 
                 $responses = $this->http->fetchBatch($batchUrls, 15, 8 * 1024 * 1024, $deadline);
+                $requeue = [];
+                $stopProcessing = false;
 
                 foreach ($batchUrls as $reqUrl) {
-                    if (!isset($responses[$reqUrl])) {
+                    if (!isset($responses[$reqUrl]) || $stopProcessing) {
                         // Deadline cut off before this URL finished -> re-queue cleanly for next tick!
-                        array_unshift($st['queue'], $reqUrl);
+                        $requeue[] = $reqUrl;
                         continue;
                     }
 
                     $res = $responses[$reqUrl];
+                    $reqKey = UrlCanonicalizer::key($reqUrl, $sourceApex);
                     if (!$res['ok']) {
+                        if (isset($st['optional'][$reqKey]) && in_array((int) ($res['status'] ?? 0), [404, 410], true)) {
+                            $st['optional_missing']++; // e.g. a guessed date archive this site does not have
+                            continue;
+                        }
                         $st['pages_failed']++;
                         $job = JobRunner::appendLog($job, 'Skipped ' . $reqUrl . ' (' . $res['error'] . ')');
                         continue;
                     }
 
                     $finalUrl = (string) ($res['final_url'] ?: $reqUrl);
-                    $reqKey = UrlCanonicalizer::key($reqUrl, $sourceApex);
                     $finalKey = UrlCanonicalizer::key($finalUrl, $sourceApex);
 
                     // Record query-string redirect (e.g. ?p=123 -> /my-post/) instead of saving duplicate file!
                     if ($finalKey !== $reqKey) {
                         $this->recordPossibleQueryRedirect($st, $reqUrl, $finalUrl);
+                        // An old address that redirects (e.g. /contact -> /contact-us/) keeps working.
+                        if ($sampleOnlyDir === null && $this->writeAliasStub($reqUrl, $finalUrl)) {
+                            $st['alias_stubs']++;
+                        }
                         if (isset($st['seen'][$finalKey]) && $finalKey !== $reqKey) {
                             $st['pages_redirected']++;
                             continue;
@@ -196,8 +250,18 @@ final class SiteCrawler
                         $st['seen'][$finalKey] = true;
                     }
 
-                    // Skip non-HTML documents (RSS XML, JSON, binary downloads linked as <a>)
+                    // RSS / Atom feeds (any rss+xml / atom+xml answer, or XML at a /feed/ address such as a podcast
+                    // plugin's /feed/podcast/) are kept as they are, served as <folder>/index.xml.
                     $ct = strtolower((string) ($res['content_type'] ?? ''));
+                    if ($sampleOnlyDir === null && preg_match('/(?:rss|atom|xml)/', $ct)
+                        && (preg_match('#/feed(?:/[\w-]+)?/?$#i', (string) parse_url($finalUrl, PHP_URL_PATH)) || preg_match('/(?:rss|atom)\+xml/', $ct))) {
+                        if ($this->saveFeed($finalUrl, (string) $res['body'])) {
+                            $st['feeds_saved']++;
+                        }
+                        continue;
+                    }
+
+                    // Skip non-HTML documents (RSS XML, JSON, binary downloads linked as <a>)
                     if ($ct !== '' && !str_contains($ct, 'text/html') && !str_contains($ct, 'application/xhtml')) {
                         continue;
                     }
@@ -217,8 +281,30 @@ final class SiteCrawler
                         $keepScripts,
                         $deadline,
                         $st,
-                        $sampleOnlyDir === null
+                        $sampleOnlyDir === null,
+                        $wpOn
                     );
+                    $pagesThisTick++;
+
+                    // Media cut off by the deadline: fetch the page again first thing next tick rather than
+                    // write it with remote links. A page that twice starts a tick and gets nothing is written.
+                    // (Retried at its final address: the address it was asked for may redirect to an already-seen one.)
+                    if ($processed['deferred'] !== [] && $sampleOnlyDir === null) {
+                        $strikes = (int) ($st['page_strikes'][$finalKey] ?? 0);
+                        if ($pagesThisTick === 1 && $processed['assets_downloaded'] === 0 && $processed['partial_bytes'] === 0) {
+                            $strikes++;
+                        }
+                        if ($strikes < self::MAX_PAGE_STRIKES) {
+                            $st['page_strikes'][$finalKey] = $strikes;
+                            $st['assets_downloaded'] += $processed['assets_downloaded'];
+                            $st['bytes_downloaded'] += $processed['bytes'];
+                            $requeue[] = $finalUrl;
+                            $stopProcessing = true;
+                            continue;
+                        }
+                        $job = JobRunner::appendLog($job, 'Kept ' . count($processed['deferred']) . ' file(s) remote on ' . $targetRel . ' (downloads kept timing out), e.g. ' . $processed['deferred'][0]);
+                    }
+                    unset($st['page_strikes'][$finalKey]);
 
                     if ($processed['canonical_redirect_to'] !== null && $sampleOnlyDir === null) {
                         $canonTarget = $processed['canonical_redirect_to'];
@@ -232,6 +318,15 @@ final class SiteCrawler
                             continue;
                         }
                     }
+
+                    if ($wpOn && $this->wordpress !== null) {
+                        $processed['html'] = $this->wordpress->markPage($st['wp'], $processed['html'], $targetRel, $finalUrl);
+                    }
+                    if ($keepScripts && $this->settings->get('public_csp', true)) {
+                        // Only the scripts the page came with may run (hashes of its inline scripts).
+                        $processed['html'] = CspBuilder::applyPublicMetaCsp($processed['html']);
+                    }
+                    $processed['html'] = self::charsetFirst($processed['html']);
 
                     // Write directly to live site folder (or sample dir if sampling for WP API theme derivation)
                     if ($sampleOnlyDir !== null) {
@@ -274,10 +369,14 @@ final class SiteCrawler
                         break 2;
                     }
                 }
+                if ($requeue !== []) {
+                    array_splice($st['queue'], 0, 0, $requeue);
+                }
             }
         } finally {
             // Single atomic flush of AssetIndex per tick!
             $this->assets->flush();
+            $this->assets->preserveSitePaths(null);
         }
 
         // Persist query-string redirect map if any discovered
@@ -301,8 +400,22 @@ final class SiteCrawler
             'assets_missing_404' => count($st['assets_missing']),
             'bytes_mb' => round($st['bytes_downloaded'] / 1048576, 2),
         ];
+        if ($wpOn) {
+            $job['stats'] += [
+                'wordpress_items' => (int) ($st['wp']['item_count'] ?? 0),
+                'feeds_saved' => $st['feeds_saved'],
+                'old_address_redirects' => $st['alias_stubs'],
+            ];
+        }
 
         if ($st['queue'] === []) {
+            if ($wpOn && $this->wordpress !== null) {
+                $this->wordpress->cleanup($st['wp']);
+            }
+            // Downloads left half-way (e.g. by the page cap) will not be resumed by this job.
+            foreach (glob($this->paths->editPath() . '/storage/tmp-dl/dl-*.part*') ?: [] as $part) {
+                @unlink($part);
+            }
             $job['status'] = 'completed';
             $job['phase'] = 'Completed';
             $job['summary'] = sprintf(
@@ -413,7 +526,7 @@ final class SiteCrawler
      * 5. Sanitize (unless keepScripts=true) & localize <base href> immediately!
      *
      * @param array<string, mixed> $st
-     * @return array{html: string, discovered_links: list<string>, canonical_redirect_to: ?string, assets_downloaded: int, assets_reused: int, assets_missing: list<string>, bytes: int, budget_exhausted: bool}
+     * @return array{html: string, discovered_links: list<string>, canonical_redirect_to: ?string, assets_downloaded: int, assets_reused: int, assets_missing: list<string>, bytes: int, budget_exhausted: bool, deferred: list<string>, partial_bytes: int}
      */
     private function processHtmlPage(
         string $rawHtml,
@@ -423,9 +536,13 @@ final class SiteCrawler
         bool $keepScripts,
         float $deadline,
         array &$st,
-        bool $discoverLinks
+        bool $discoverLinks,
+        bool $wordpress = false
     ): array {
         $dom = HtmlParser::parseDocument($rawHtml);
+        if ($wordpress) {
+            WordPressMirror::stripNoise($dom);
+        }
         $canonicalRedirect = null;
 
         // Check <link rel="canonical">
@@ -448,7 +565,9 @@ final class SiteCrawler
         $discoveredLinks = [];
         $assetUrls = [];
         $aliasGroups = [];
-        $largestOnly = $this->settings->get('import_image_variants', 'largest') === 'largest';
+        // A WordPress mirror keeps every image size at its own address (srcset as it was), so the browser picks
+        // the same file as on the original site; otherwise only the largest size is kept.
+        $largestOnly = !$wordpress && $this->settings->get('import_image_variants', 'largest') === 'largest';
 
         // 1. Collect stylesheets & icons from <link>
         foreach ($dom->getElementsByTagName('link') as $link) {
@@ -469,15 +588,27 @@ final class SiteCrawler
                 if ($abs !== null && preg_match('/^https?:\/\//i', $abs)) {
                     $assetUrls[] = $abs;
                 }
+            } elseif ($discoverLinks && self::isPageLinkElement($link)) {
+                // Feeds named only in <head> (a post's comments feed, a tag's or author's feed), other-language
+                // versions, rel=next/prev: addresses of the site that should exist in the mirror as well.
+                $abs = UrlLocalizer::resolveUrl($pageUrl, $href);
+                if ($abs !== null && preg_match('/^https?:\/\//i', $abs) && UrlCanonicalizer::sameSite($pageUrl, $abs)) {
+                    $discoveredLinks[] = $abs;
+                }
             }
         }
 
         // 2. Collect images (with WordPress srcset collapsing!)
-        $imgBestMap = []; // spl_object_id => bestUrl
+        // Held in a list (index => element) for the rewrite below: PHP's DOM wrapper objects are not kept between
+        // two walks of the tree, so spl_object_id() values get reused and would pair an <img> with another's file.
+        $imgEls = [];
         foreach ($dom->getElementsByTagName('img') as $img) {
-            if (!$img instanceof DOMElement) {
-                continue;
+            if ($img instanceof DOMElement) {
+                $imgEls[] = $img;
             }
+        }
+        $imgBestMap = []; // index in $imgEls => bestUrl
+        foreach ($imgEls as $imgIdx => $img) {
             $src = trim($img->getAttribute('src') ?: $img->getAttribute('data-src'));
             $srcset = trim($img->getAttribute('srcset') ?: $img->getAttribute('data-srcset'));
             $candidates = [];
@@ -518,7 +649,7 @@ final class SiteCrawler
                     }
                 }
                 $assetUrls[] = $best;
-                $imgBestMap[spl_object_id($img)] = $best;
+                $imgBestMap[$imgIdx] = $best;
                 $siblings = array_values(array_unique(array_column($candidates, 'url')));
                 $aliasGroups[$best] = array_values(array_unique(array_merge($aliasGroups[$best] ?? [], $siblings)));
             } else {
@@ -601,13 +732,9 @@ final class SiteCrawler
                 $link->setAttribute('href', '/' . ltrim($mapped[$abs], '/'));
             }
         }
-        foreach ($dom->getElementsByTagName('img') as $img) {
-            if (!$img instanceof DOMElement) {
-                continue;
-            }
-            $oid = spl_object_id($img);
-            if ($largestOnly && isset($imgBestMap[$oid]) && isset($mapped[$imgBestMap[$oid]])) {
-                $img->setAttribute('src', '/' . ltrim($mapped[$imgBestMap[$oid]], '/'));
+        foreach ($imgEls as $imgIdx => $img) {
+            if ($largestOnly && isset($imgBestMap[$imgIdx]) && isset($mapped[$imgBestMap[$imgIdx]])) {
+                $img->setAttribute('src', '/' . ltrim($mapped[$imgBestMap[$imgIdx]], '/'));
                 $img->removeAttribute('srcset');
                 $img->removeAttribute('sizes');
                 $img->removeAttribute('data-src');
@@ -646,12 +773,20 @@ final class SiteCrawler
                 }
             }
         }
+        $ownUrl = '/' . ltrim($this->paths->publicUrlForRelative($targetRel, 'folder'), '/');
         foreach ($dom->getElementsByTagName('a') as $a) {
             if (!$a instanceof DOMElement) {
                 continue;
             }
             $href = trim($a->getAttribute('href'));
-            if ($href === '' || str_starts_with($href, '#')) {
+            if ($href === '' || $href === '#') {
+                continue;
+            }
+            if (str_starts_with($href, '#')) {
+                // The page gets a <base href>, against which a bare "#id" would point at the site root.
+                if ($ownUrl !== '/') {
+                    $a->setAttribute('href', $ownUrl . $href);
+                }
                 continue;
             }
             $abs = UrlLocalizer::resolveUrl($pageUrl, $href);
@@ -661,14 +796,45 @@ final class SiteCrawler
             if (isset($mapped[$abs])) {
                 $a->setAttribute('href', '/' . ltrim($mapped[$abs], '/'));
             } elseif (UrlCanonicalizer::sameSite($pageUrl, $abs)) {
-                $localRel = $this->urlToRelativePath($abs);
-                if ($localRel !== null) {
+                $localUrl = $this->localPageUrl($abs, $st);
+                if ($localUrl !== null) {
                     $frag = parse_url($href, PHP_URL_FRAGMENT);
-                    $localUrl = '/' . ltrim($this->paths->publicUrlForRelative($localRel, 'folder'), '/');
                     if (is_string($frag) && $frag !== '') {
                         $localUrl .= '#' . $frag;
                     }
                     $a->setAttribute('href', $localUrl);
+                }
+            }
+        }
+
+        // Same-site <link> addresses (canonical, feeds, shortlink) and form actions (e.g. a search box).
+        foreach ($dom->getElementsByTagName('link') as $link) {
+            if (!$link instanceof DOMElement || isset($mapped[UrlLocalizer::resolveUrl($pageUrl, trim($link->getAttribute('href'))) ?? ''])) {
+                continue;
+            }
+            $abs = UrlLocalizer::resolveUrl($pageUrl, trim($link->getAttribute('href')));
+            $ext = strtolower(pathinfo((string) parse_url((string) $abs, PHP_URL_PATH), PATHINFO_EXTENSION));
+            if ($abs !== null && preg_match('/^https?:\/\//i', $abs) && UrlCanonicalizer::sameSite($pageUrl, $abs)
+                && in_array($ext, ['', 'html', 'htm', 'php'], true)
+                && (self::isPageLinkElement($link) || preg_match('/\b(?:canonical|shortlink|home)\b/i', $link->getAttribute('rel')))) {
+                $localUrl = $this->localPageUrl($abs, $st);
+                if ($localUrl !== null) {
+                    $link->setAttribute('href', $localUrl);
+                }
+            }
+        }
+        foreach ($dom->getElementsByTagName('form') as $form) {
+            if (!$form instanceof DOMElement || !$form->hasAttribute('action')) {
+                continue;
+            }
+            $abs = UrlLocalizer::resolveUrl($pageUrl, trim($form->getAttribute('action')));
+            // A form posting to a server script (e.g. wp-comments-post.php) keeps its address: there is no page
+            // for it here. Forms that just load a page (a search box: "/?s=…") follow the site.
+            if ($abs !== null && preg_match('/^https?:\/\//i', $abs) && UrlCanonicalizer::sameSite($pageUrl, $abs)
+                && !preg_match('/\.(?:php\d?|aspx?|jsp|cgi|pl)$/i', (string) parse_url($abs, PHP_URL_PATH))) {
+                $localUrl = $this->localPageUrl($abs, $st);
+                if ($localUrl !== null) {
+                    $form->setAttribute('action', $localUrl);
                 }
             }
         }
@@ -693,7 +859,136 @@ final class SiteCrawler
             'assets_missing' => $mirrorRes['missing_permanent'],
             'bytes' => $mirrorRes['bytes'],
             'budget_exhausted' => $mirrorRes['budget_exhausted'],
+            'deferred' => $mirrorRes['deferred'],
+            'partial_bytes' => $mirrorRes['partial_bytes'],
         ];
+    }
+
+    /** A <link> naming another page or feed of the site: rel=next/prev, or rel=alternate for a feed or a language. */
+    private static function isPageLinkElement(DOMElement $link): bool
+    {
+        $rel = strtolower($link->getAttribute('rel'));
+        if (preg_match('/\b(?:next|prev)\b/', $rel)) {
+            return true;
+        }
+        $type = strtolower(trim($link->getAttribute('type')));
+        return (bool) preg_match('/\balternate\b/', $rel) && ($type === '' || preg_match('/^application\/(?:rss|atom)\+xml$/', $type));
+    }
+
+    /**
+     * Move <meta charset> to the top of <head>: browsers only look for it in the first 1024 bytes, which a long
+     * CSP meta or WYSITE:META comment could otherwise push it past (and the page would read as Windows-1252).
+     */
+    private static function charsetFirst(string $html): string
+    {
+        if (!preg_match('/<head\b[^>]*>/i', $html, $head, PREG_OFFSET_CAPTURE)
+            || !preg_match('/\s*<meta\s+charset\s*=\s*["\']?[\w-]+["\']?\s*\/?>/i', $html, $cs, PREG_OFFSET_CAPTURE)
+        ) {
+            return $html;
+        }
+        $headEnd = $head[0][1] + strlen($head[0][0]);
+        if ($cs[0][1] < $headEnd) {
+            return $html;
+        }
+        $without = substr_replace($html, '', $cs[0][1], strlen($cs[0][0]));
+        return substr($without, 0, $headEnd) . "\n" . trim($cs[0][0]) . substr($without, $headEnd);
+    }
+
+    /**
+     * Site-root local URL ("/about/") of a same-site page address, including WordPress ?p= / ?page_id=
+     * shortlinks whose permalink is known; null when the address is not a page here.
+     *
+     * @param array<string, mixed> $st
+     */
+    private function localPageUrl(string $absUrl, array $st): ?string
+    {
+        $query = (string) parse_url($absUrl, PHP_URL_QUERY);
+        if ($query !== '') {
+            parse_str($query, $q);
+            foreach (['p', 'page_id'] as $k) {
+                if (isset($q[$k]) && is_string($q[$k]) && isset($st['query_redirects'][$k . '=' . $q[$k]])) {
+                    return '/' . ltrim((string) $st['query_redirects'][$k . '=' . $q[$k]], '/');
+                }
+            }
+        }
+        $localRel = $this->urlToRelativePath($absUrl);
+        if ($localRel === null) {
+            return null;
+        }
+        $url = '/' . ltrim($this->paths->publicUrlForRelative($localRel, 'folder'), '/');
+        return $url === '/index.html' ? '/' : $url;
+    }
+
+    /**
+     * Seed the crawl with what the WordPress REST API listed, and publish its ?p= / ?page_id= permalinks
+     * directly (those addresses are then never fetched one by one).
+     *
+     * @param array<string, mixed> $st
+     */
+    private function seedFromWordPress(array &$st, string $sourceApex): void
+    {
+        $wp = $st['wp'];
+        $add = function (string $url, bool $optional) use (&$st, $sourceApex): void {
+            $k = UrlCanonicalizer::key($url, $sourceApex);
+            if ($optional) {
+                $st['optional'][$k] = true;
+            }
+            if (!isset($st['seen'][$k])) {
+                $st['seen'][$k] = true;
+                $st['queue'][] = $url;
+            }
+        };
+        foreach ((array) ($wp['seeds'] ?? []) as $u) {
+            $add((string) $u, false);
+        }
+        foreach ((array) ($wp['optional_seeds'] ?? []) as $u) {
+            $add((string) $u, true);
+        }
+        $origin = rtrim((string) ($wp['origin'] ?? ''), '/');
+        foreach ((array) ($wp['query_redirects'] ?? []) as $q => $rel) {
+            $st['query_redirects'][(string) $q] = $this->paths->publicUrlForRelative((string) $rel, 'folder');
+            $st['seen'][UrlCanonicalizer::key($origin . '/?' . $q, $sourceApex)] = true;
+        }
+        unset($st['wp']['seeds'], $st['wp']['optional_seeds'], $st['wp']['query_redirects'], $st['wp']['months']);
+    }
+
+    /**
+     * When an old page address redirects elsewhere on the site (e.g. /contact -> /contact-us/), leave a
+     * redirect stub at the old address (published as a 301 after the import). Never replaces a page.
+     */
+    private function writeAliasStub(string $fromUrl, string $toUrl): bool
+    {
+        if ((string) parse_url($fromUrl, PHP_URL_QUERY) !== '' || !UrlCanonicalizer::sameSite($fromUrl, $toUrl)) {
+            return false;
+        }
+        $fromRel = $this->urlToRelativePath($fromUrl);
+        $toRel = $this->urlToRelativePath($toUrl);
+        if ($fromRel === null || $toRel === null || $fromRel === $toRel || $fromRel === 'index.html') {
+            return false;
+        }
+        $abs = $this->paths->resolvePage($fromRel, false);
+        if (is_file($abs)) {
+            return false;
+        }
+        $stub = PageService::redirectStubHtml($fromRel, $toRel, $this->paths->publicUrlForRelative($toRel, 'folder'), 'folder');
+        $this->fs->withoutRevisions(function () use ($abs, $stub): void {
+            $this->fs->atomicWrite($abs, $stub);
+        });
+        return true;
+    }
+
+    /** Save an RSS / Atom feed served at a /feed/ address as <folder>/index.xml, as the site served it. */
+    private function saveFeed(string $feedUrl, string $xml): bool
+    {
+        $rel = $this->urlToRelativePath($feedUrl);
+        if ($rel === null || !str_ends_with($rel, '/index.html') || trim($xml) === '') {
+            return false;
+        }
+        $xmlRel = substr($rel, 0, -strlen('index.html')) . 'index.xml';
+        $abs = $this->paths->resolveAsset($xmlRel, false);
+        $this->fs->ensureDirectory(dirname($abs));
+        $this->fs->atomicWrite($abs, AssetPolicy::sanitizeXml($xml));
+        return true;
     }
 
     /**

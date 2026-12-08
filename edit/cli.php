@@ -34,19 +34,15 @@ try {
         case 'import':
             $url = $args[1] ?? '';
             if ($url === '') {
-                fwrite(STDERR, "Usage: php edit/cli.php import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]\n");
+                fwrite(STDERR, "Usage: php edit/cli.php import <url> [--api] [--overwrite] [--keep-scripts] [--max-pages=0]\n"
+                    . "  Default: an exact mirror (every page, archive and feed at its old address; WordPress sites also get\n"
+                    . "  their posts, dates and categories as editing markers). --api rebuilds a WordPress site in a WYSite theme.\n");
                 exit(1);
             }
-            $forceApi = $flag('api') !== null;
-            $forceCrawl = $flag('crawl') !== null;
-            $useApi = $forceApi;
-            if (!$forceApi && !$forceCrawl) {
-                $probe = $app->wpApiImporter()->detect($url);
-                $useApi = $probe['is_wordpress'];
-                echo $useApi
-                    ? "Detected WordPress REST API ({$probe['posts_count']} posts, {$probe['pages_count']} pages).\n"
-                    : "Using full-site HTML mirror.\n";
-            }
+            $useApi = $flag('api') !== null;
+            echo $useApi
+                ? "Rebuilding the WordPress posts and pages in the active WYSite theme.\n"
+                : "Mirroring the site exactly (WordPress is detected and read automatically).\n";
             $jobType = $useApi ? 'wp-api' : 'crawl';
             $job = $app->jobs()->create($jobType, 'CLI Import ' . $url, [
                 'url' => $url,

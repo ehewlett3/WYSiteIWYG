@@ -45,7 +45,11 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
         <button type="button" class="ws-filter-pill is-active" data-ws-page-filter="all">All (<?= (int) $counts['all'] ?>)</button>
         <button type="button" class="ws-filter-pill" data-ws-page-filter="adopted">Adopted (<?= (int) $counts['adopted'] ?>)</button>
         <button type="button" class="ws-filter-pill" data-ws-page-filter="standalone">Standalone (<?= (int) $counts['standalone'] ?>)</button>
+        <button type="button" class="ws-filter-pill" data-ws-page-filter="pages">Pages (<?= (int) $counts['pages'] ?>)</button>
         <button type="button" class="ws-filter-pill" data-ws-page-filter="posts">Posts (<?= (int) $counts['posts'] ?>)</button>
+        <?php if ((int) $counts['archives'] > 0): ?>
+          <button type="button" class="ws-filter-pill" data-ws-page-filter="archives" title="Listing pages kept from the imported site: page/2/, months, categories, authors">Archives (<?= (int) $counts['archives'] ?>)</button>
+        <?php endif; ?>
         <button type="button" class="ws-filter-pill" data-ws-page-filter="drafts">Drafts (<?= (int) $counts['drafts'] ?>)</button>
         <?php if ((int) $counts['unlisted'] > 0): ?>
           <button type="button" class="ws-filter-pill" data-ws-page-filter="unlisted">Unlisted (<?= (int) $counts['unlisted'] ?>)</button>
@@ -106,6 +110,7 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
                 data-page-row="1"
                 data-mode="<?= h($mode) ?>"
                 data-kind="<?= h($kind) ?>"
+                data-archive="<?= ($p['meta']['wp_archive'] ?? '') !== '' ? '1' : '0' ?>"
                 data-draft="<?= $isDraft ? '1' : '0' ?>"
                 data-unlisted="<?= $isUnlisted ? '1' : '0' ?>"
                 data-search="<?= h($searchHay) ?>"

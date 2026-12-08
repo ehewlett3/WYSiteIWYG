@@ -228,7 +228,8 @@ final class Sanitizer
                     return 'none';
                 }
                 if (str_starts_with($collapsed, 'data:')) {
-                    return preg_match('#^data:image/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=]+$#i', $collapsed) ? $m[0] : 'none';
+                    // Images (an SVG used as a CSS image never runs script) and fonts; nothing else.
+                    return preg_match('#^data:(?:image/(?:png|jpe?g|gif|webp|avif|svg\+xml)|font/[a-z0-9.+-]+|application/(?:font-woff2?|x-font-[a-z0-9]+|vnd\.ms-fontobject|font-sfnt))[;,]#', $collapsed) ? $m[0] : 'none';
                 }
                 foreach ($allowedUrlPrefixes as $prefix) {
                     if ($prefix === '*' || str_starts_with($decoded, $prefix)) {
@@ -459,8 +460,11 @@ final class Sanitizer
                 continue;
             }
 
-            // <style> is kept (1.x rule): only markup inside it (which parsers may read differently)
-            // removes it, and legacy script vectors are neutralized. External url()/@import stay.
+            // <style> is kept (1.x rule) and legacy script vectors are neutralized; external url()/@import stay.
+            // Here it is never inside <svg>/<math> (not on their allowlists: there its text would be markup) nor
+            // inside an element browsers read as text (dropped, or emptied/flattened below), so a browser reads
+            // its text as raw text up to "</style". Markup-like text is therefore inert (WordPress's own block
+            // CSS has url('data:image/svg+xml;utf8,<svg …>')); only parsed child elements or a "</style" remove it.
             if ($tag === 'style') {
                 $text = $node->textContent;
                 $hasChildElements = false;
@@ -470,7 +474,7 @@ final class Sanitizer
                         break;
                     }
                 }
-                if ($hasChildElements || preg_match('/<[\/!?a-z]/i', $text) === 1) {
+                if ($hasChildElements || preg_match('/<\/style/i', $text) === 1) {
                     $parent->removeChild($node);
                     $removals++;
                     continue;

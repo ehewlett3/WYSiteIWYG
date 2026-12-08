@@ -46,3 +46,17 @@
 <body onload=alert(1)>
 <input autofocus onfocus=alert(1)>
 <video><source onerror=alert(1)></video>
+<style>.a{-webkit-mask-image:url('data:image/svg+xml;utf8,<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="50"/></svg>')}</style><p>ok</p>
+<style>.a{content:"<img src=x onerror=alert(1)>"}</style>
+<style>.a{content:"</p><img src=x onerror=alert(1)>"}</style>
+<div><style>.a{content:"</div><img src=x onerror=alert(1)>"}</style></div>
+<iframe src="https://example.org/"><style>.a{content:"</iframe><img src=x onerror=alert(1)>"}</style></iframe>
+<title><style>.a{content:"</title><img src=x onerror=alert(1)>"}</style></title>
+<textarea><style>.a{content:"</textarea><img src=x onerror=alert(1)>"}</style></textarea>
+<select><option><style>.a{content:"</select><img src=x onerror=alert(1)>"}</style></option></select>
+<svg><g><style>.a{content:"<img src=x onerror=alert(1)>"}</style></g></svg>
+<math><mi><style>.a{content:"</math><img src=x onerror=alert(1)>"}</style></mi></math>
+<svg><desc><style>.a{content:"<img src=x onerror=alert(1)>"}</style></desc></svg>
+<noscript><style>.a{content:"</noscript><img src=x onerror=alert(1)>"}</style></noscript>
+<table><tr><td><style>.a{content:"</td></tr></table><img src=x onerror=alert(1)>"}</style></td></tr></table>
+<style>.a{b:"\3c /style\3e \3c img src=x onerror=alert(1)\3e";c:url(javascript:alert(1))}</style>

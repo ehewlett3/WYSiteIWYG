@@ -88,6 +88,15 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         </label>
       </div>
 
+      <label class="ws-field">
+        <span>Blog listings</span>
+        <select name="blog_listings">
+          <option value="generated" <?= ($s['blog_listings'] ?? 'generated') !== 'mirror' ? 'selected' : '' ?>>Generate them: /blog/, a page per #tag, RSS feeds (in the active theme)</option>
+          <option value="mirror" <?= ($s['blog_listings'] ?? '') === 'mirror' ? 'selected' : '' ?>>Keep the imported site's own listing pages as they are (nothing generated)</option>
+        </select>
+        <small>After a WordPress import the mirrored home page, page/2/, category, month and author pages are the listings. New posts do not appear in them until you switch to generated listings.</small>
+      </label>
+
       <label class="ws-check">
         <input type="checkbox" name="home_shows_posts" value="1" <?= !empty($s['home_shows_posts']) ? 'checked' : '' ?>>
         <span>Home page lists the latest posts (like a WordPress front page showing "Your latest posts"). A Home page you create in Pages replaces the list.</span>

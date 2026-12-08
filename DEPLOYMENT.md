@@ -58,6 +58,18 @@ When a page is moved or renamed (or "Convert to folder URLs" runs), WYSite leave
 - After a WordPress import WYSite also writes such stubs at the old `/category/<tag>/` and `/tag/<tag>/` archive addresses (pointing at the `/<tag>/` listing), and the WordPress posts page, when it was somewhere other than `/blog/`, becomes a stub to `/blog/`.
 - Imported podcast audio is gathered in `assets/media/podcast/`. Old feed items and podcast apps keep asking for the old address (e.g. `/podcast/episode.m4a`), so an import also publishes a `# BEGIN WYSite legacy-media` block of 301s from each old audio address on the imported site to its new file. It is rewritten when an import finishes; same character rules as above.
 
+### Mirroring a WordPress site
+
+The Full HTML Mirror reads a WordPress site's REST API before it crawls, so the copy keeps every address the site had:
+
+- Every post and page, the front page and its `page/2/`… pages, each monthly (`2025/02/`) and yearly archive, every category, tag and author archive, all as `<address>/index.html`. An old address that redirected (e.g. `/contact` to `/contact-us/`) gets a moved-page stub and a 301.
+- Old `?p=123` and `?page_id=45` links: a `# BEGIN WYSite redirects` block of 301s to each permalink.
+- Feeds (`feed/`, `category/<name>/feed/`, a post's comments feed, a podcast plugin's `feed/podcast/`: every feed the site links to) are saved as `<address>/index.xml`, unchanged. A `# BEGIN WYSite directory-index` block (`DirectoryIndex index.html index.htm index.php index.xml`) lets Apache serve them at the old address. On Nginx add `index.xml` to the `index` directive.
+- The theme's CSS, fonts, scripts and the site's uploads (every image size, `srcset` as it was) and audio keep their original paths (`wp-content/…`, `wp-includes/…`, `podcast/…`), so the pages look the same and old links to files keep working. WordPress's emoji, embed, tracking and security-plugin scripts are left out, and the kept inline scripts are allowed by hash in the page's Content-Security-Policy.
+- Every page carries `WYSITE:META` (title, kind, date, author, categories as hashtags, the original address). On posts and pages the article body is wrapped as an editable region; the theme around it is left alone (`exclude_template="1"`), so menu changes and template rebuilds do not touch the mirrored pages.
+- **Settings → Blog listings** is set to *Keep the imported site's own listing pages*: WYSite leaves the mirrored home page, archives and feeds as they are, and new posts do not appear in them. Switching it to *Generate them* adds WYSite's `/blog/`, `#tag` pages and feeds; an existing page is never overwritten (that tag is skipped and reported).
+- Comment forms still post to the original `wp-comments-post.php`, and the search box has nothing to search on a static site.
+
 ### Nginx / Caddy
 
 These servers ignore `.htaccess`, so only the meta-refresh stubs apply. To get real 301s, translate each `RewriteRule` of the block by hand (its `RewriteCond` only supplies the install path, as `%1`). A rule pair such as:

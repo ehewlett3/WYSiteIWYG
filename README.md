@@ -11,8 +11,8 @@ Drop the `edit/` folder into any web root, visit `/edit/` to create your admin a
 - **Automatic Navigation Propagation** — Editing the shared navigation menu on any theme-adopted page (or in Settings → Navigation) immediately propagates to all adopted pages and templates with per-page `aria-current="page"`, while leaving standalone and `exclude_template="1"` pages untouched.
 - **100% Optional Page Adoption & Retheming** — Imported or hand-written HTML pages work and edit immediately in place via byte-range splicing. Adopt selected pages into a shared theme (or derive a theme from your existing site) only if and when you choose to.
 - **Unlimited Resumable Website Importer** — No batch caps. Powered by a unified locked resumable job runner (`curl_multi`, SSRF + DNS pinning, real `final_url` redirect deduplication, WordPress `-WxH` image variant collapsing, podcast enclosure mirroring):
-  - **Full HTML Mirror** (keeps original look, CSS, images, and optional JS in folder URLs)
-  - **WordPress REST API** (posts, pages, tags, authors, featured media, RSS podcast enclosures)
+  - **Full HTML Mirror** (recommended): an exact copy in folder URLs with the original look, CSS, images and optional JS. For a WordPress site it also reads the REST API, so every address is kept (posts, pages, `page/2/`, monthly, category and author archives, feeds, old `?p=` links as 301s), the theme's scripts and files stay at their original paths, and each page is marked for editing with its title, date, author and categories, ready to adopt into a theme later
+  - **Rebuild in a WYSite theme** (WordPress REST API: posts, pages, tags, authors, featured media, RSS podcast enclosures, in a new look)
   - **WordPress WXR `.xml` Export** (streaming `XMLReader` with parallel asset mirroring)
 - **Bundled Themes, 4-Up Preview, Look Copier & Optional AI Studio** — Four AAA-contrast bundled themes (`editorial`, `atelier`, `nocturne`, `heritage`), live CSS custom property customizer, clean read-only 4-up preview modal, one-step site look copier, theme ZIP import/export, and optional Anthropic/OpenAI theme studio.
 - **Zero-Database Extensible Plugin API (v1)** — Drop plugin folders into `edit/plugins/<id>/` to register embeds, admin pages, actions, media references, scheduled tasks, and public endpoints. Ships with a bundled zero-DB **Masonry Gallery** plugin.
@@ -30,9 +30,8 @@ Drop the `edit/` folder into any web root, visit `/edit/` to create your admin a
 Run any long-running import, scheduled publishing, rebuild, or maintenance task from the command line:
 
 ```bash
-php edit/cli.php import --url=https://example.org --method=crawl
-php edit/cli.php import --url=https://example.org --method=wp-api
-php edit/cli.php import --wxr=/path/to/export.xml
+php edit/cli.php import https://example.org          # exact mirror (WordPress-aware)
+php edit/cli.php import https://example.org --api    # rebuild a WordPress site in the active theme
 php edit/cli.php publish-due
 php edit/cli.php cron
 php edit/cli.php rebuild

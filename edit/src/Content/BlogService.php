@@ -64,6 +64,16 @@ final class BlogService
      */
     public function rebuildAll(?string $blogTemplateHtml = null): array
     {
+        // A mirrored site (e.g. a WordPress import) keeps the listing pages it came with: nothing is generated
+        // over or beside them. Only the sitemap and robots.txt follow the pages.
+        if ($this->settings->get('blog_listings', 'generated') === 'mirror') {
+            $this->fs->withoutRevisions(function (): void {
+                $this->writeSitemap();
+                $this->writeRobotsTxt();
+            });
+            return ['pages_written' => 0, 'feeds_written' => 0, 'conflicts' => []];
+        }
+
         $blogTemplate = $blogTemplateHtml ?? $this->loadActiveBlogTemplate();
         $allPosts = $this->index->listedBlogPosts();
         $tagsMap = $this->index->allTags();

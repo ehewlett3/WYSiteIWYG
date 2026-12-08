@@ -760,7 +760,7 @@ final class WordPressApiImporter
      * @param array<string, mixed> $job
      * @return array<string, mixed>
      */
-    private function importMenu(array $job, string $startUrl): array
+    public function importMenu(array $job, string $startUrl): array
     {
         $default = $this->navigation->parseMenuItems(NavigationService::DEFAULT_MENU_HTML);
         if ($this->navigation->parseMenuItems($this->navigation->currentMenuHtml()) != $default) {

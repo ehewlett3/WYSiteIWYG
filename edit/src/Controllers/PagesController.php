@@ -28,6 +28,8 @@ final class PagesController
                 'adopted' => 0,
                 'standalone' => 0,
                 'posts' => 0,
+                'pages' => 0,
+                'archives' => 0,
                 'drafts' => 0,
                 'unlisted' => 0,
             ];
@@ -35,6 +37,9 @@ final class PagesController
                 if (($p['mode'] ?? '') === 'adopted') $counts['adopted']++;
                 else $counts['standalone']++;
                 if (($p['kind'] ?? '') === 'blog-post') $counts['posts']++;
+                $isArchive = ($p['meta']['wp_archive'] ?? '') !== '';
+                if ($isArchive) $counts['archives']++;
+                elseif (in_array($p['kind'] ?? '', ['page', 'home'], true)) $counts['pages']++;
                 if (!empty($p['is_draft'])) $counts['drafts']++;
                 if (!empty($p['is_unlisted'])) $counts['unlisted']++;
             }

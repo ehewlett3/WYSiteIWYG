@@ -99,6 +99,8 @@
         if (activeFilter === "adopted") matchFilter = mode === "adopted";
         else if (activeFilter === "standalone") matchFilter = mode !== "adopted";
         else if (activeFilter === "posts") matchFilter = kind === "blog-post";
+        else if (activeFilter === "pages") matchFilter = (kind === "page" || kind === "home") && tr.dataset.archive !== "1";
+        else if (activeFilter === "archives") matchFilter = tr.dataset.archive === "1";
         else if (activeFilter === "drafts") matchFilter = isDraft;
         else if (activeFilter === "unlisted") matchFilter = isUnlisted;
 
@@ -296,7 +298,7 @@
         const info = data.info;
         if (info.is_wordpress) {
           detectStatus.className = "ws-flash ws-flash--success";
-          detectStatus.textContent = `WordPress REST API detected (${info.site_name || url}): ${info.posts_count} posts, ${info.pages_count} pages. Choose REST API for structured blog/pages, or Full HTML Mirror to preserve exact original look.`;
+          detectStatus.textContent = `WordPress detected (${info.site_name || url}): ${info.posts_count} posts, ${info.pages_count} pages. Full HTML Mirror copies it exactly (every page, archive and feed at its old address, the theme's look) and marks posts and pages for editing. Choose "Rebuild in a WYSite theme" for a new look instead.`;
         } else {
           detectStatus.className = "ws-flash ws-flash--info";
           detectStatus.textContent = "Standard website detected (no WordPress REST API). Full HTML Mirror will copy every page into folder URLs ready for immediate editing.";

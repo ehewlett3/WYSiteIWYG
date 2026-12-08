@@ -273,6 +273,13 @@ $t->test('Sanitizer neutralizes mXSS, script/event XSS, SVG-in-PDF object, CSS s
     TestRunner::assertContains('href="//example.org/x"', $fidelity);
     TestRunner::assertContains('url(https://cdn.example.com/bg.jpg)', $fidelity);
     TestRunner::assertContains('calendar.google.com/calendar/embed', $fidelity);
+    // WordPress's block CSS carries an SVG as a data: URL ("<svg …>" inside a CSS string): the <style> stays whole.
+    $wpBlockCss = '.wp-block-image.is-style-circle-mask img{-webkit-mask-image:url(\'data:image/svg+xml;utf8,<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="50"/></svg>\')}';
+    $wpDoc = Sanitizer::document('<!DOCTYPE html><html><head><style id="wp-block-image-inline-css">' . $wpBlockCss . '</style></head><body><p>x</p></body></html>');
+    TestRunner::assertContains('<style id="wp-block-image-inline-css">' . $wpBlockCss . '</style>', $wpDoc, 'a stylesheet with an SVG data: URL is kept byte for byte');
+    TestRunner::assertSame($wpBlockCss, Sanitizer::css($wpBlockCss, ['*']), 'a downloaded stylesheet keeps its SVG data: URL');
+    TestRunner::assertSame('.f{src:url(data:font/woff2;base64,d09GMgAB)}', Sanitizer::css('.f{src:url(data:font/woff2;base64,d09GMgAB)}', ['*']), '…and an embedded font');
+    TestRunner::assertSame('.x{background:none}', Sanitizer::css('.x{background:url(data:text/html;base64,PHNjcmlwdD4=)}', ['*']), 'other data: URLs still go');
     TestRunner::assertSame($fidelity, Sanitizer::html($fidelity), 'Fidelity output must be stable');
 
     // 1.x fidelity rules: styling and structure are never removed. <style> (byte-for-byte, external url() and
@@ -741,7 +748,9 @@ $t->test('SiteCrawler mirrors unlimited pages into folder URLs, deduplicates red
             $base . '/about/' => [
                 'status' => 200,
                 'headers' => ['content-type' => 'text/html; charset=utf-8'],
-                'body' => '<!doctype html><html lang="en"><head><title>About — St. John</title><link rel="stylesheet" href="/css/main.css"></head><body><header><nav><a href="/">Home</a><a href="/about/">About</a></nav></header><main><h1>About Our Parish</h1><p>Founded in 1995.</p></main><footer><p>Copyright St. John</p></footer></body></html>',
+                'body' => '<!doctype html><html lang="en"><head><title>About — St. John</title><link rel="stylesheet" href="/css/main.css"></head><body><header><nav><a href="/">Home</a><a href="/about/">About</a></nav></header><main><h1>About Our Parish</h1><p>Founded in 1995.</p>'
+                    . '<img src="/uploads/plan-300x209.png" srcset="/uploads/plan-300x209.png 300w, /uploads/plan.png 400w" alt="plan"><img src="/uploads/donate.gif" alt="donate"><img src="/uploads/lion.png" alt="lion">'
+                    . '</main><footer><p>Copyright St. John</p></footer></body></html>',
             ],
             $base . '/?p=42' => [
                 'status' => 301,
@@ -773,6 +782,8 @@ $t->test('SiteCrawler mirrors unlimited pages into folder URLs, deduplicates red
                 'headers' => ['content-type' => 'image/png'],
                 'body' => $png,
             ],
+            $base . '/uploads/plan.png', $base . '/uploads/plan-300x209.png', $base . '/uploads/lion.png' => ['status' => 200, 'headers' => ['content-type' => 'image/png'], 'body' => $png . $url],
+            $base . '/uploads/donate.gif' => ['status' => 200, 'headers' => ['content-type' => 'image/gif'], 'body' => "GIF89a\x01\x00\x01\x00\x00\x00\x00;"],
             default => ['status' => 404, 'headers' => [], 'body' => 'Not found'],
         };
     });
@@ -792,6 +803,14 @@ $t->test('SiteCrawler mirrors unlimited pages into folder URLs, deduplicates red
         TestRunner::assertTrue(is_file($box['root'] . '/about/index.html'), 'about/index.html missing');
         TestRunner::assertTrue(is_file($box['root'] . '/2024/05/sermon/index.html'), '2024/05/sermon/index.html missing');
         TestRunner::assertTrue(is_file($box['root'] . '/legacy.html'), 'legacy.html missing');
+
+        // Each image keeps its own file (the largest size of its srcset), however many images a page has.
+        preg_match_all('/<img\b[^>]*\balt="(plan|donate|lion)"[^>]*>/', (string) file_get_contents($box['root'] . '/about/index.html'), $imgs, PREG_SET_ORDER);
+        TestRunner::assertSame(3, count($imgs), 'three images on the about page');
+        foreach ($imgs as [$tag, $alt]) {
+            preg_match('/\bsrc="([^"]*)"/', $tag, $srcM);
+            TestRunner::assertTrue(str_contains($srcM[1] ?? '', $alt === 'plan' ? 'plan.png' : ($alt === 'donate' ? 'donate.gif' : 'lion.png')), "img alt=\"{$alt}\" shows its own file, not another image's: " . ($srcM[1] ?? ''));
+        }
 
         // ZERO junk index-p-* files created!
         TestRunner::assertSame([], glob($box['root'] . '/index-p-*') ?: [], 'Must NOT create index-p-* junk files');
@@ -1713,6 +1732,201 @@ $t->test('WordPressApiImporter: categories by taxonomy, WP menu, latest-posts ho
         TestRunner::assertNotContains('generated="tag-index"', $home);
         $app->blog()->rebuildAll();
         TestRunner::assertContains('Welcome to the parish.', (string) file_get_contents($root . '/index.html'), 'a rebuild leaves the owner\'s home page alone');
+    } finally {
+        HttpClient::setTestTransport(null);
+    }
+});
+
+$t->test('WordPress mirror: every address as a folder, theme look kept (scripts, preserved file paths, feeds), markers for editing', static function () use ($newBox, $tickToEnd): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $base = 'http://127.0.0.1:18996';
+    SsrfGuard::allowTestLoopbackPorts([18996]);
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    $json = static fn($body, array $headers = []): array => ['status' => 200, 'headers' => ['content-type' => 'application/json'] + $headers, 'body' => json_encode($body)];
+    $html = static fn(string $body): array => ['status' => 200, 'headers' => ['content-type' => 'text/html; charset=UTF-8'], 'body' => $body];
+    $requests = [];
+
+    // A Twenty Seventeen-like page: theme CSS and scripts, WordPress noise, header image, menu, sidebar widgets.
+    $page = static function (string $bodyClass, string $title, string $main, string $head = '') use ($base): string {
+        return '<!DOCTYPE html><html lang="en-US" class="no-js no-svg"><head><meta charset="UTF-8">' . $head
+            . '<script>(function(html){html.className = html.className.replace(/\bno-js\b/,\'js\')})(document.documentElement);</script>'
+            . '<title>' . $title . ' – Parish</title>'
+            . "<link rel='stylesheet' id='theme-css' href='" . $base . "/wp-content/themes/t17/style.css?ver=1' media='all' />"
+            . "<script src='" . $base . "/wp-includes/js/jquery/jquery.min.js?ver=3.7.1' id='jquery-core-js'></script>"
+            . "<script src='" . $base . "/wp-includes/js/wp-emoji-release.min.js?ver=6' id='wp-emoji-js'></script>"
+            . '<script type="speculationrules">{"prefetch":[]}</script>'
+            . '<script>(function(url){var s=document.createElement("script");s.src=url;})("//' . substr($base, 7) . '/?wordfence_lh=1&hid=X");</script>'
+            . '<link rel="https://api.w.org/" href="' . $base . '/wp-json/" />'
+            . '<link rel="EditURI" type="application/rsd+xml" href="' . $base . '/xmlrpc.php?rsd" />'
+            . '<link rel="alternate" type="application/rss+xml" title="Parish » Feed" href="' . $base . '/feed/" />'
+            . "<link rel='shortlink' href='" . $base . "/?p=10' />"
+            . '</head><body class="' . $bodyClass . '"><div id="page" class="site">'
+            . '<a class="skip-link screen-reader-text" href="#content">Skip to content</a>'
+            . '<header id="masthead"><div class="custom-header-media"><img src="' . $base . '/wp-content/uploads/2022/08/ICXC.png" srcset="' . $base . '/wp-content/uploads/2022/08/ICXC.png 2000w, ' . $base . '/wp-content/uploads/2022/08/ICXC-300x180.png 300w" alt=""></div>'
+            . '<nav id="site-navigation" class="main-navigation"><ul id="top-menu" class="menu">'
+            . '<li class="menu-item"><a href="' . $base . '">Home</a></li>'
+            . '<li class="menu-item"><a href="' . $base . '/contact">Contact</a></li></ul></nav></header>'
+            . '<div id="content" class="site-content"><main id="main">' . $main . '</main>'
+            . '<aside id="secondary"><section class="widget widget_search"><form role="search" method="get" action="' . $base . '/"><input type="search" name="s"></form></section>'
+            . '<section class="widget widget_block"><iframe src="https://www.google.com/maps/embed?pb=!1m18" width="600" height="450"></iframe></section>'
+            . "<section class=\"widget widget_archive\"><ul><li><a href='" . $base . "/2025/03/'>March 2025</a></li></ul></section>"
+            . '<section class="widget"><a href="' . $base . '/feed/podcast/">Podcast feed</a></section></aside></div>'
+            . '<footer id="colophon"><a href="https://wordpress.org/">Proudly powered by WordPress</a></footer></div>'
+            . '<svg style="position:absolute;width:0;height:0"><defs><symbol id="icon-bars" viewBox="0 0 27 32"><path d="M27 24v2.5H0V24z"></path></symbol></defs></svg>'
+            . '</body></html>';
+    };
+    $listing = '<article><h2 class="entry-title"><a href="' . $base . '/homily/">Sunday Homily</a></h2></article>'
+        . '<nav class="navigation pagination"><a class="page-numbers" href="' . $base . '/page/2/">2</a></nav>';
+    $homily = '<article class="post"><header class="entry-header"><div class="entry-meta"><span class="byline"> by <span class="author vcard"><a class="url fn n" href="' . $base . '/author/fr/">Fr. John</a></span></span></div>'
+        . '<h1 class="entry-title">Sunday Homily</h1></header><div class="entry-content"><p>Listen.</p>'
+        . '<div class="powerpress_player"><audio class="wp-audio-shortcode" preload="none" controls="controls"><source type="audio/mpeg" src="' . $base . '/podcast/ep1.m4a?_=1" /><a href="' . $base . '/podcast/ep1.m4a">' . $base . '/podcast/ep1.m4a</a></audio></div>'
+        . '<p><img src="' . $base . '/wp-content/uploads/2025/03/stjohn.png" alt="St John"></p>'
+        . '<p><a href="' . $base . '/wp-content/uploads/2025/03/bulletin.pdf">Bulletin</a></p>'
+        . '<p><a href="' . $base . '/?p=11">Earlier notice</a></p></div></article>'
+        . '<div id="comments"><form action="' . $base . '/wp-comments-post.php" method="post" id="commentform"><textarea name="comment"></textarea></form></div>';
+
+    HttpClient::setTestTransport(static function (string $url) use ($base, $png, $json, $html, $page, $listing, $homily, &$requests): array {
+        $requests[] = $url;
+        $api = $base . '/wp-json/wp/v2';
+        $rss = static fn(string $title): array => ['status' => 200, 'headers' => ['content-type' => 'application/rss+xml; charset=UTF-8'], 'body' => '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>' . $title . '</title><item><title>Sunday Homily</title><link>' . $base . '/homily/</link><enclosure url="' . $base . '/podcast/ep1.m4a" length="9" type="audio/mp4"/></item></channel></rss>'];
+        return match (true) {
+            $url === $base . '/wp-json/' => $json(['name' => 'Parish', 'description' => 'An Orthodox parish', 'namespaces' => ['wp/v2'], 'show_on_front' => 'posts']),
+            (bool) preg_match('#/wp/v2/(posts|pages)\?per_page=1(?:&|$)#', $url) => $json([['id' => 1]], ['x-wp-total' => '3']),
+            str_starts_with($url, $api . '/categories?') => $json([
+                ['id' => 8, 'slug' => 'podcast', 'link' => $base . '/category/podcast/', 'count' => 1],
+                ['id' => 1, 'slug' => 'uncategorized', 'link' => $base . '/category/uncategorized/', 'count' => 0],
+            ]),
+            str_starts_with($url, $api . '/tags?') => $json([['id' => 12, 'slug' => 'feast', 'link' => $base . '/tag/feast/', 'count' => 1]]),
+            str_starts_with($url, $api . '/users?') => ['status' => 401, 'headers' => [], 'body' => '{"code":"rest_user_cannot_view"}'],
+            str_starts_with($url, $api . '/posts?') => $json([
+                ['id' => 10, 'link' => $base . '/homily/', 'date' => '2025-03-09T10:00:00', 'categories' => [8], 'tags' => [12], 'author' => 2, 'type' => 'post',
+                 'title' => ['rendered' => 'Sunday &#8220;Homily&#8221;'], 'excerpt' => ['rendered' => '<p>Listen to the homily.</p>']],
+                ['id' => 11, 'link' => $base . '/notice/', 'date' => '2024-12-25T10:00:00', 'categories' => [1], 'tags' => [], 'author' => 2, 'type' => 'post',
+                 'title' => ['rendered' => 'Parish Notice'], 'excerpt' => ['rendered' => '']],
+            ]),
+            str_starts_with($url, $api . '/pages?') => $json([
+                ['id' => 2, 'link' => $base . '/contact-us/', 'date' => '2020-01-01T00:00:00', 'type' => 'page', 'title' => ['rendered' => 'Contact Us'], 'excerpt' => ['rendered' => '']],
+            ]),
+            in_array($url, [$base . '/robots.txt', $base . '/wp-sitemap.xml', $base . '/sitemap_index.xml', $base . '/sitemap.xml'], true) => ['status' => 404, 'headers' => [], 'body' => ''],
+            $url === $base . '/' => $html($page('home blog', 'Parish', $listing)),
+            $url === $base . '/page/2/' => $html($page('home blog paged paged-2', 'Parish – Page 2', $listing)),
+            $url === $base . '/homily/' => $html($page('post-template-default single single-post', 'Sunday “Homily”', $homily,
+                '<link rel="alternate" type="application/rss+xml" title="Parish » Sunday Homily Comments Feed" href="' . $base . '/homily/feed/" />')),
+            $url === $base . '/homily/feed/' => $rss('Comments on: Sunday Homily'),
+            $url === $base . '/notice/' => $html($page('single single-post', 'Parish Notice', '<article><div class="entry-content"><p>Vespers moved.</p></div></article>')),
+            $url === $base . '/contact-us/' => $html($page('page-template-default page', 'Contact Us', '<article><div class="entry-content"><p>Find us here.</p><iframe src="https://www.google.com/maps/embed?pb=contact"></iframe></div></article>')),
+            $url === $base . '/contact' => ['status' => 301, 'headers' => ['location' => $base . '/contact-us/'], 'body' => ''],
+            $url === $base . '/2025/03/', $url === $base . '/2025/' => $html($page('archive date', 'March 2025', $listing)),
+            $url === $base . '/category/podcast/' => $html($page('archive category category-podcast', 'Podcast', $listing)),
+            $url === $base . '/tag/feast/' => $html($page('archive tag tag-feast', 'Feast', $listing)),
+            $url === $base . '/author/fr/' => $html($page('archive author author-fr', 'Fr. John', $listing)),
+            $url === $base . '/feed/' => $rss('Parish'),
+            $url === $base . '/category/podcast/feed/' => $rss('Parish » Podcast'),
+            $url === $base . '/feed/podcast/' => $rss('Parish Podcast (PowerPress)'),
+            str_starts_with($url, $base . '/wp-content/themes/t17/style.css') => ['status' => 200, 'headers' => ['content-type' => 'text/css'], 'body' => '@font-face{font-family:LF;src:url(fonts/lf.woff2) format("woff2")} body{font-family:LF}'],
+            $url === $base . '/wp-content/themes/t17/fonts/lf.woff2' => ['status' => 200, 'headers' => ['content-type' => 'font/woff2'], 'body' => 'wOF2FONT'],
+            str_starts_with($url, $base . '/wp-includes/js/jquery/jquery.min.js') => ['status' => 200, 'headers' => ['content-type' => 'application/javascript'], 'body' => 'window.jQuery=1;'],
+            $url === $base . '/wp-content/uploads/2025/03/bulletin.pdf' => ['status' => 200, 'headers' => ['content-type' => 'application/pdf'], 'body' => '%PDF-1.4 bulletin'],
+            str_starts_with($url, $base . '/wp-content/uploads/') => ['status' => 200, 'headers' => ['content-type' => 'image/png'], 'body' => $png . substr($url, -12)],
+            str_starts_with($url, $base . '/podcast/ep1.m4a') => (static function (): array {
+                usleep(250000); // longer than a tick: the files after it can only come in the next tick
+                return ['status' => 200, 'headers' => ['content-type' => 'audio/mp4'], 'body' => 'M4AAUDIO1'];
+            })(),
+            default => ['status' => 404, 'headers' => [], 'body' => ''],
+        };
+    });
+
+    try {
+        $job = $app->jobs()->create('crawl', 'Mirror', ['url' => $base . '/', 'overwrite' => false, 'keep_scripts' => false, 'max_pages' => 0], 'admin');
+        [$done] = $tickToEnd($app, $job['id'], 0.1);
+        TestRunner::assertSame('completed', $done['status'], 'mirror failed: ' . ($done['error'] ?? ''));
+        $root = $box['root'];
+        $read = static fn(string $rel): string => (string) @file_get_contents($root . '/' . $rel);
+
+        // Every WordPress address is a folder with its own page, as WordPress served it.
+        foreach (['index.html', 'page/2/index.html', 'homily/index.html', 'notice/index.html', 'contact-us/index.html', '2025/03/index.html', '2025/index.html', 'category/podcast/index.html', 'tag/feast/index.html', 'author/fr/index.html'] as $rel) {
+            TestRunner::assertTrue(is_file($root . '/' . $rel), $rel . ' missing');
+        }
+        TestRunner::assertContains('WYSITE:REDIRECT', $read('contact/index.html'), 'the old /contact address redirects to /contact-us/');
+        TestRunner::assertSame(0, (int) $done['stats']['pages_failed'], 'a guessed archive WordPress does not have (2024/12/) is not a failure');
+        TestRunner::assertSame([], array_values(array_filter($requests, static fn(string $u): bool => str_contains($u, '?p='))), '?p= shortlinks come from the REST API, never fetched');
+
+        // The theme's own files keep their addresses; feeds stay where they were.
+        foreach (['wp-content/themes/t17/style.css', 'wp-content/themes/t17/fonts/lf.woff2', 'wp-includes/js/jquery/jquery.min.js', 'wp-content/uploads/2022/08/ICXC.png', 'wp-content/uploads/2025/03/stjohn.png', 'podcast/ep1.m4a'] as $rel) {
+            TestRunner::assertTrue(is_file($root . '/' . $rel), $rel . ' not at its original address');
+        }
+        TestRunner::assertFalse(is_dir($root . '/assets/imported'), 'no same-site file moved under assets/');
+        TestRunner::assertContains('<title>Parish</title>', $read('feed/index.xml'));
+        TestRunner::assertContains('Parish » Podcast', $read('category/podcast/feed/index.xml'));
+        TestRunner::assertContains('Parish Podcast (PowerPress)', $read('feed/podcast/index.xml'), 'a podcast plugin\'s /feed/podcast/ is a feed too');
+        TestRunner::assertContains('Comments on: Sunday Homily', $read('homily/feed/index.xml'), 'a feed named only in <head> is mirrored');
+        TestRunner::assertContains('href="homily/feed/"', $read('homily/index.html'), '…and its <link> follows it');
+        TestRunner::assertContains('DirectoryIndex index.html index.htm index.php index.xml', $read('.htaccess'));
+        TestRunner::assertContains('RewriteCond %{QUERY_STRING} ^p\\=10$', $read('.htaccess'), 'old ?p= links are 301s');
+
+        // The look: theme scripts kept locally, WordPress noise gone, only the page's own scripts may run.
+        $home = $read('index.html');
+        TestRunner::assertContains('src="wp-includes/js/jquery/jquery.min.js', $home);
+        TestRunner::assertContains('html.className.replace', $home);
+        $homeWithoutMeta = (string) preg_replace('/<!-- WYSITE:META.*?-->/s', '', $home); // META keeps source="<old URL>"
+        foreach (['wp-emoji', 'speculationrules', 'wordfence', 'api.w.org', 'xmlrpc.php', $base] as $gone) {
+            TestRunner::assertNotContains($gone, $homeWithoutMeta, $gone . ' left in the page');
+        }
+        TestRunner::assertContains('source="' . $base . '/"', $home, 'the page records where it came from');
+        TestRunner::assertMatches('/<head>\s*<meta charset="UTF-8">/', $home, 'charset first in <head>');
+        TestRunner::assertMatches('/Content-Security-Policy" content="script-src \'self\' \'sha256-/', html_entity_decode($home, ENT_QUOTES));
+        TestRunner::assertContains('srcset="wp-content/uploads/2022/08/ICXC.png 2000w, wp-content/uploads/2022/08/ICXC-300x180.png 300w"', $home, 'every image size kept at its own address (the browser picks the same file as on the original)');
+        TestRunner::assertTrue(is_file($root . '/wp-content/uploads/2022/08/ICXC-300x180.png'), 'the 300px size mirrored');
+        TestRunner::assertContains('maps/embed?pb=!1m18', $home, 'embedded map kept');
+        TestRunner::assertContains('href="homily/"', $home);
+        TestRunner::assertContains('href="page/2/"', $home);
+        TestRunner::assertContains("href=\"2025/03/\"", $home);
+        TestRunner::assertContains('href="contact/"', $home);
+        TestRunner::assertContains('href="feed/"', $home);
+        TestRunner::assertMatches('/rel="shortlink" href="homily\/"/', $home);
+        TestRunner::assertMatches('/<form[^>]*action="\.\/"/', $home);
+
+        // Links inside a post: ?p= to its permalink, a bare "#id" kept on this page despite <base href="../">.
+        $post = $read('homily/index.html');
+        TestRunner::assertContains('<base href="../">', $post);
+        TestRunner::assertContains('href="homily/#content"', $post);
+        TestRunner::assertContains('href="notice/"', $post, '?p=11 points straight at the permalink');
+        TestRunner::assertContains('src="podcast/ep1.m4a"', $post);
+        TestRunner::assertContains('href="wp-content/uploads/2025/03/bulletin.pdf"', $post, 'the file cut off behind the slow audio came on a later tick');
+        TestRunner::assertContains('src="wp-content/uploads/2025/03/stjohn.png"', $post);
+        TestRunner::assertContains('action="' . $base . '/wp-comments-post.php"', $post, 'a form posting to a server script keeps its address');
+        TestRunner::assertSame(1, count(array_filter($requests, static fn(string $u): bool => str_contains($u, 'ep1.m4a'))), 'a finished download is reused');
+
+        // Markers: each page says what it is; a post's body is an editable region; the look stays its own.
+        TestRunner::assertMatches('/WYSITE:META title="Sunday “Homily”" kind="blog-post" date="2025-03-09" excerpt="Listen to the homily\." hashtags="#podcast #feast" exclude_template="1" author="Fr\. John"/', $post);
+        TestRunner::assertMatches('/<div class="entry-content">\s*<!-- WYSITE:BEGIN name="blog-post-content" type="blog-post"/', $post);
+        TestRunner::assertMatches('/kind="page"/', $read('contact-us/index.html'));
+        TestRunner::assertContains('name="page-content"', $read('contact-us/index.html'));
+        TestRunner::assertMatches('/title="Home" kind="home" exclude_template="1" wp_archive="home"/', $home);
+        TestRunner::assertContains('wp_archive="home-paged"', $read('page/2/index.html'));
+        TestRunner::assertMatches('/title="March 2025" kind="blog" exclude_template="1" wp_archive="date"/', $read('2025/03/index.html'));
+        TestRunner::assertSame('standalone_marked', $app->pages()->readPage('homily/index.html')['mode']);
+        TestRunner::assertSame(['Sunday “Homily”', 'Parish Notice'], array_column($app->pageIndex()->listedBlogPosts(), 'title'));
+
+        // Nothing generated over or beside the mirrored listings, now or on a later rebuild.
+        TestRunner::assertSame('mirror', $app->settings()->get('blog_listings'));
+        $feedBefore = $read('feed/index.xml');
+        $app->blog()->rebuildAll();
+        TestRunner::assertFalse(is_file($root . '/blog/index.html'), 'no generated /blog/');
+        TestRunner::assertFalse(is_file($root . '/podcast/index.html'), 'no generated #podcast page');
+        TestRunner::assertSame($feedBefore, $read('feed/index.xml'), 'the mirrored feed is left alone');
+        TestRunner::assertContains('wp_archive="home"', $read('index.html'));
+        TestRunner::assertSame(['Home', 'Contact'], array_column($app->navigation()->parseMenuItems(), 'label'), 'WordPress menu kept for adoption later');
+
+        // Editing a post's body changes only that region; theme chrome and its scripts stay, CSP re-hashed.
+        $app->pages()->saveBlock('homily/index.html', 'blog-post-content', '<p>Listen again.</p>', null, true);
+        $edited = $read('homily/index.html');
+        TestRunner::assertContains('<p>Listen again.</p>', $edited);
+        TestRunner::assertContains('id="site-navigation"', $edited);
+        TestRunner::assertContains('wp-includes/js/jquery/jquery.min.js', $edited);
+        TestRunner::assertContains('html.className.replace', $edited);
+        TestRunner::assertSame([], glob($root . '/edit/storage/tmp-dl/wp-mirror-*') ?: [], 'REST metadata file removed');
     } finally {
         HttpClient::setTestTransport(null);
     }

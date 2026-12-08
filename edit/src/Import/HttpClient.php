@@ -234,15 +234,27 @@ final class HttpClient
                 $overflow = false;
                 $fp = null;
                 $tmpPath = null;
+                $resumeFrom = 0;
+                $reqHeaders = [];
+                $respStatus = 0;
+                $bodyStarted = false;
 
                 if ($destMap !== null) {
+                    // "<dest>.part" survives a deadline cut-off: the next attempt asks only for the rest (Range),
+                    // guarded by If-Range so a file that changed meanwhile is downloaded whole again.
                     $dest = $destMap[$job['orig']];
                     $dir = dirname($dest);
                     if (!is_dir($dir)) {
                         @mkdir($dir, 0755, true);
                     }
-                    $tmpPath = $dest . '.part-' . bin2hex(random_bytes(4));
-                    $fp = @fopen($tmpPath, 'wb');
+                    $tmpPath = $dest . '.part';
+                    clearstatcache(true, $tmpPath);
+                    $partMeta = is_file($tmpPath) ? json_decode((string) @file_get_contents($tmpPath . '.meta'), true) : null;
+                    if (is_array($partMeta) && ($partMeta['validator'] ?? '') !== '' && (int) @filesize($tmpPath) > 0) {
+                        $resumeFrom = (int) filesize($tmpPath);
+                        $reqHeaders = ['Range: bytes=' . $resumeFrom . '-', 'If-Range: ' . $partMeta['validator']];
+                    }
+                    $fp = @fopen($tmpPath, $resumeFrom > 0 ? 'ab' : 'wb');
                     if ($fp === false) {
                         $results[$job['orig']] = $this->makeMultiResult(true, $job['orig'], $job['cur'], 0, '', [], '', 0, 'Unable to open temp download file.');
                         curl_close($ch);
@@ -273,20 +285,46 @@ final class HttpClient
                     CURLOPT_LOW_SPEED_LIMIT => 1024,
                     CURLOPT_LOW_SPEED_TIME => min(15, $remTimeout),
                     CURLOPT_USERAGENT => self::USER_AGENT,
-                    CURLOPT_ENCODING => '',
+                    // Files are fetched unencoded so a cut-off download can be resumed byte for byte.
+                    CURLOPT_ENCODING => $fp !== null ? null : '',
+                    CURLOPT_HTTPHEADER => $reqHeaders,
                     CURLOPT_SSL_VERIFYPEER => true,
                     CURLOPT_SSL_VERIFYHOST => 2,
-                    CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$respHeaders): int {
+                    CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$respHeaders, &$respStatus): int {
                         $trimmed = trim($line);
-                        if (str_contains($trimmed, ':')) {
+                        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $trimmed, $sm)) {
+                            $respStatus = (int) $sm[1];
+                            $respHeaders = [];
+                        } elseif (str_contains($trimmed, ':')) {
                             [$k, $v] = explode(':', $trimmed, 2);
                             $respHeaders[strtolower(trim($k))] = trim($v);
                         }
                         return strlen($line);
                     },
-                    CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use ($fp, &$bodyBuf, &$bytesRead, &$overflow, $maxBytes): int {
+                    CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use ($fp, $tmpPath, &$bodyBuf, &$bytesRead, &$overflow, &$resumeFrom, &$respStatus, &$respHeaders, &$bodyStarted, $maxBytes): int {
                         $len = strlen($chunk);
-                        if ($bytesRead + $len > $maxBytes) {
+                        if ($fp !== null) {
+                            if ($respStatus < 200 || $respStatus >= 300) {
+                                return $len; // a redirect or error body never goes into the file
+                            }
+                            if (!$bodyStarted) {
+                                $bodyStarted = true;
+                                if ($respStatus !== 206 && $resumeFrom > 0) {
+                                    // The server sent the whole file (it changed, or ignores Range): start over.
+                                    @ftruncate($fp, 0);
+                                    @rewind($fp);
+                                    $resumeFrom = 0;
+                                }
+                                if ($resumeFrom === 0 && is_string($tmpPath)) {
+                                    $etag = (string) ($respHeaders['etag'] ?? '');
+                                    $validator = $etag !== '' && !str_starts_with($etag, 'W/') ? $etag : (string) ($respHeaders['last-modified'] ?? '');
+                                    $resumable = $validator !== '' && stripos((string) ($respHeaders['accept-ranges'] ?? ''), 'bytes') !== false
+                                        && trim((string) ($respHeaders['content-encoding'] ?? 'identity')) === 'identity';
+                                    @file_put_contents($tmpPath . '.meta', json_encode(['validator' => $resumable ? $validator : '']));
+                                }
+                            }
+                        }
+                        if ($resumeFrom + $bytesRead + $len > $maxBytes) {
                             $overflow = true;
                             return 0; // Abort transfer cleanly
                         }
@@ -301,7 +339,7 @@ final class HttpClient
                 ]);
 
                 curl_multi_add_handle($mh, $ch);
-                unset($respHeaders, $bodyBuf, $bytesRead, $overflow);
+                unset($respHeaders, $bodyBuf, $bytesRead, $overflow, $resumeFrom, $respStatus, $bodyStarted);
             }
         };
 
@@ -330,9 +368,7 @@ final class HttpClient
 
                     $loc = $headers['location'] ?? '';
                     if (!$entry['overflow'] && in_array($status, [301, 302, 303, 307, 308], true) && $loc !== '' && $job['hop'] < self::MAX_REDIRECTS) {
-                        if (is_string($entry['tmp']) && is_file($entry['tmp'])) {
-                            @unlink($entry['tmp']);
-                        }
+                        // The partial file (if any) belongs to the original address: the next hop resumes it.
                         $nextUrl = UrlLocalizer::resolveUrl($job['cur'], $loc);
                         if ($nextUrl !== null) {
                             $queue[] = ['orig' => $job['orig'], 'cur' => $nextUrl, 'hop' => $job['hop'] + 1];
@@ -340,13 +376,15 @@ final class HttpClient
                             $results[$job['orig']] = $this->makeMultiResult($destMap !== null, $job['orig'], $job['cur'], $status, '', $headers, '', 0, 'Invalid redirect URL.');
                         }
                     } elseif ($entry['overflow']) {
-                        if (is_string($entry['tmp']) && is_file($entry['tmp'])) {
-                            @unlink($entry['tmp']);
-                        }
+                        self::discardPart($entry['tmp']);
                         $results[$job['orig']] = $this->makeMultiResult($destMap !== null, $job['orig'], $job['cur'], $status, '', $headers, '', 0, 'Response exceeded maximum allowed size.');
-                    } elseif ($status >= 200 && $status < 400) {
+                    } elseif ($status >= 200 && $status < 400 && $curlErr === '') {
+                        $total = $entry['bytes'];
                         if ($destMap !== null && is_string($entry['tmp']) && is_string($entry['dest'])) {
+                            clearstatcache(true, $entry['tmp']);
+                            $total = (int) @filesize($entry['tmp']);
                             @rename($entry['tmp'], $entry['dest']);
+                            @unlink($entry['tmp'] . '.meta');
                         }
                         $results[$job['orig']] = $this->makeMultiResult(
                             $destMap !== null,
@@ -356,14 +394,21 @@ final class HttpClient
                             $headers['content-type'] ?? '',
                             $headers,
                             $entry['body'],
-                            $entry['bytes'],
+                            $total,
                             ''
                         );
                     } else {
-                        if (is_string($entry['tmp']) && is_file($entry['tmp'])) {
-                            @unlink($entry['tmp']);
+                        // A transfer error or 5xx keeps a resumable partial file; a missing file drops it.
+                        $cutOff = $curlErr !== '' && $status >= 200 && $status < 300;
+                        if ($status === 0 || $status >= 500 || $cutOff) {
+                            self::keepPartIfResumable($entry['tmp']);
+                        } else {
+                            self::discardPart($entry['tmp']);
                         }
-                        $err = $status > 0 ? ('HTTP ' . $status) : ($curlErr !== '' ? $curlErr : 'Network error');
+                        $err = $status > 0 && !$cutOff ? ('HTTP ' . $status) : ($curlErr !== '' ? $curlErr : 'Network error');
+                        if ($cutOff) {
+                            $status = 0; // an incomplete transfer is a transient failure, not a response
+                        }
                         $results[$job['orig']] = $this->makeMultiResult($destMap !== null, $job['orig'], $job['cur'], $status, $headers['content-type'] ?? '', $headers, '', 0, $err);
                     }
                 }
@@ -378,10 +423,14 @@ final class HttpClient
                     curl_multi_remove_handle($mh, $entry['ch']);
                     curl_close($entry['ch']);
                     if (is_resource($entry['fp'])) {
+                        @fflush($entry['fp']);
                         @fclose($entry['fp']);
                     }
-                    if (is_string($entry['tmp']) && is_file($entry['tmp'])) {
-                        @unlink($entry['tmp']);
+                    if ($destMap !== null) {
+                        // Report the cut-off (with the bytes kept for next time) instead of leaving it unlisted.
+                        $kept = self::keepPartIfResumable($entry['tmp']);
+                        $results[$entry['job']['orig']] = $this->makeMultiResult(true, $entry['job']['orig'], $entry['job']['cur'], 0, '', [], '', 0, 'Deadline reached.')
+                            + ['partial_bytes' => $kept ? $entry['bytes'] : 0];
                     }
                 }
                 $active = [];
@@ -545,6 +594,30 @@ final class HttpClient
      * @param array<string, string> $headers
      * @return array<string, mixed>
      */
+    /** Delete a partial download and its resume data. */
+    private static function discardPart(?string $tmp): void
+    {
+        if (is_string($tmp)) {
+            @unlink($tmp);
+            @unlink($tmp . '.meta');
+        }
+    }
+
+    /** Keep a partial download for the next attempt when it can be resumed; delete it otherwise. */
+    private static function keepPartIfResumable(?string $tmp): bool
+    {
+        if (!is_string($tmp)) {
+            return false;
+        }
+        $meta = json_decode((string) @file_get_contents($tmp . '.meta'), true);
+        clearstatcache(true, $tmp);
+        if (is_array($meta) && ($meta['validator'] ?? '') !== '' && (int) @filesize($tmp) > 0) {
+            return true;
+        }
+        self::discardPart($tmp);
+        return false;
+    }
+
     private function makeMultiResult(bool $isFile, string $orig, string $final, int $status, string $ct, array $headers, string $body, int $bytes, string $error): array
     {
         $ok = $error === '' && $status >= 200 && $status < 400;

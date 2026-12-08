@@ -54,12 +54,17 @@ final class UrlLocalizer
         $baseHref = self::relativePrefix($relativeFilePath, $urlStyle);
         $siteBase = rtrim(trim($siteBaseUrl), '/');
 
-        // Protect <pre>, <code>, <script>, and HTML comments from attribute regex rewrites
+        // Protect <pre>, <code>, <textarea>, script bodies, and HTML comments from attribute regex rewrites.
+        // A <script> start tag itself is rewritten like any other: its src="/…" must follow the page too.
         $protected = [];
         $masked = preg_replace_callback(
-            '/<!--.*?-->|<(pre|code|script|textarea)\b[^>]*>.*?<\/\1>/si',
+            '/<!--.*?-->|<(pre|code|textarea)\b[^>]*>.*?<\/\1>|(<script\b[^>]*>)(.*?)(<\/script>)/si',
             static function (array $m) use (&$protected): string {
                 $key = '__WYSITE_PROTECT_' . count($protected) . '__';
+                if (($m[2] ?? '') !== '') {
+                    $protected[$key] = $m[3];
+                    return $m[2] . $key . $m[4];
+                }
                 $protected[$key] = $m[0];
                 return $key;
             },

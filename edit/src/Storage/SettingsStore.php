@@ -51,6 +51,9 @@ final class SettingsStore
             'posts_per_page' => 10,
             'tag_prefix' => '',
             'home_shows_posts' => false,
+            // 'generated': WYSite writes /blog/, tag pages and feeds; 'mirror': an imported site's own listing
+            // pages (WordPress home, page/2/, categories, months) stay as they are.
+            'blog_listings' => 'generated',
             'live_banner' => true,
             'public_csp' => true,
             'import_image_variants' => 'largest',

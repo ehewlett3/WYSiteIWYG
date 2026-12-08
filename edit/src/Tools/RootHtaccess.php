@@ -92,6 +92,14 @@ APACHE;
         return $this->setBlock('core', $rules, $probeUrl);
     }
 
+    /**
+     * index.html answers each folder; index.xml serves feeds kept at their old addresses (e.g. /feed/).
+     */
+    public function writeDirectoryIndex(?string $probeUrl = null): bool
+    {
+        return $this->setBlock('directory-index', 'DirectoryIndex index.html index.htm index.php index.xml', $probeUrl);
+    }
+
     /** @param list<string> $unlistedPublicUrls */
     public function syncUnlistedHeaders(array $unlistedPublicUrls, ?string $probeUrl = null): bool
     {

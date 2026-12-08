@@ -30,6 +30,8 @@ final class AssetMirror
     private bool $dirty = false;
     private readonly string $indexFile;
     private int $runBytesDownloaded = 0;
+    /** Apex of the site whose own files keep their original address (e.g. wp-content/uploads/…), or null. */
+    private ?string $preserveApex = null;
 
     public function __construct(
         private readonly Filesystem $fs,
@@ -46,6 +48,17 @@ final class AssetMirror
             'hashes' => is_array($raw['hashes'] ?? null) ? $raw['hashes'] : [],
             'legacy_redirects' => is_array($raw['legacy_redirects'] ?? null) ? $raw['legacy_redirects'] : [],
         ];
+    }
+
+    /**
+     * Keep the original address of files on $apex (e.g. wp-content/uploads/2024/05/photo.jpg, podcast/x.m4a)
+     * instead of placing them under assets/: every old link to a file keeps working without redirects.
+     * Files from other hosts still go under assets/. null turns it off.
+     */
+    public function preserveSitePaths(?string $apex): void
+    {
+        $apex = $apex !== null ? UrlCanonicalizer::stripWww(strtolower(trim($apex))) : '';
+        $this->preserveApex = $apex !== '' ? $apex : null;
     }
 
     public function resetRunBudget(): void
@@ -135,10 +148,12 @@ final class AssetMirror
      *   reused: int,
      *   bytes: int,
      *   budget_exhausted: bool,
-     *   deferred: list<string>
+     *   deferred: list<string>,
+     *   partial_bytes: int
      * }
      * `deferred` lists URLs that were not fetched (or were cut off) because $deadline passed: a caller that
-     * keeps its own cursor can retry them in a later tick instead of keeping the remote URL for good.
+     * keeps its own cursor can retry them in a later tick instead of keeping the remote URL for good; a cut-off
+     * download resumes where it stopped (`partial_bytes` is what this call added to such partial files).
      */
     public function mirrorBatch(
         array $urls,
@@ -173,7 +188,8 @@ final class AssetMirror
                 continue;
             }
 
-            $existing = $this->lookup($url, $sourceApex);
+            $preserved = $this->preservedPath($url);
+            $existing = $preserved === null ? $this->lookup($url, $sourceApex) : $this->lookupPreserved($url, $preserved, $sourceApex);
             if ($existing !== null) {
                 $mapped[$rawUrl] = $existing;
                 $mapped[$url] = $existing;
@@ -197,12 +213,14 @@ final class AssetMirror
 
             $tmpDir = $this->paths->editPath() . '/storage/tmp-dl';
             $this->fs->ensureDirectory($tmpDir, true);
-            $tmpFile = $tmpDir . '/dl-' . bin2hex(random_bytes(8));
+            // One temp name per address, so a download cut off by a deadline resumes next time (".part").
+            $tmpFile = $tmpDir . '/dl-' . sha1($url);
             $toDownload[$url] = $rawUrl;
             $tmpDestMap[$url] = $tmpFile;
         }
 
         $deferred = [];
+        $partialBytes = 0;
         if ($tmpDestMap !== []) {
             $results = $this->http->downloadBatchToFiles($tmpDestMap, 25, 512 * 1024 * 1024, $deadline);
             $deadlinePassed = $deadline !== null && microtime(true) >= $deadline;
@@ -220,6 +238,7 @@ final class AssetMirror
                     if (is_file($tmpFile)) {
                         @unlink($tmpFile);
                     }
+                    $partialBytes += (int) ($res['partial_bytes'] ?? 0);
                     $status = (int) ($res['status'] ?? 0);
                     if (in_array($status, [404, 410], true)) {
                         $missingPermanent[] = $rawUrl;
@@ -260,9 +279,11 @@ final class AssetMirror
                 $sha = @hash_file('sha256', $tmpFile);
                 $keyOrig = UrlCanonicalizer::key($url, $sourceApex, true);
                 $keyFinal = UrlCanonicalizer::key($finalUrl, $sourceApex, true);
+                $preserved = $this->preservedPath($url);
 
-                // Content-hash deduplication: if an identical file already exists on disk, reuse it!
-                if (is_string($sha) && isset($this->index['hashes'][$sha])) {
+                // Content-hash deduplication: if an identical file already exists on disk, reuse it! (Not for a
+                // file that keeps its original address: that address must exist.)
+                if ($preserved === null && is_string($sha) && isset($this->index['hashes'][$sha])) {
                     $dupRel = $this->index['hashes'][$sha];
                     if (is_file($this->paths->rootPath() . '/' . $dupRel)) {
                         @unlink($tmpFile);
@@ -280,12 +301,12 @@ final class AssetMirror
                     }
                 }
 
-                $targetRel = $this->chooseTargetRelativePath($finalUrl, $ext, $sha ?: bin2hex(random_bytes(4)));
+                $targetRel = $preserved ?? $this->chooseTargetRelativePath($finalUrl, $ext, $sha ?: bin2hex(random_bytes(4)));
                 $targetAbs = $this->paths->resolveAsset($targetRel, false);
                 $this->fs->ensureDirectory(dirname($targetAbs));
 
-                // Avoid overwriting a different file at the same path
-                if (is_file($targetAbs) && is_string($sha)) {
+                // Avoid overwriting a different file at the same path (a preserved address is this URL's own)
+                if ($preserved === null && is_file($targetAbs) && is_string($sha)) {
                     $existingSha = @hash_file('sha256', $targetAbs);
                     if ($existingSha !== $sha) {
                         $info = pathinfo($targetRel);
@@ -354,6 +375,7 @@ final class AssetMirror
             'bytes' => $bytesAdded,
             'budget_exhausted' => $budgetExhausted,
             'deferred' => $deferred,
+            'partial_bytes' => $partialBytes,
         ];
     }
 
@@ -384,7 +406,9 @@ final class AssetMirror
         }
 
         // Only mirror fonts/images (avoid infinite CSS-on-CSS recursion)
-        $subRes = $this->mirrorBatch(array_slice(array_unique($subUrls), 0, 40), $sourceApex, [], $deadline, false);
+        // No deadline: fonts and background images are small, and a stylesheet is rewritten only once (pages
+        // that use it later reuse it as is), so a reference cut off here would stay remote for good.
+        $subRes = $this->mirrorBatch(array_slice(array_unique($subUrls), 0, 200), $sourceApex, [], null, false);
         $prefix = UrlLocalizer::relativePrefix($cssRel, 'folder');
 
         $rewritten = preg_replace_callback('/url\(\s*(["\']?)([^)\'"]+)\1\s*\)/i', static function (array $hit) use ($refToAbs, $subRes, $prefix): string {
@@ -401,6 +425,50 @@ final class AssetMirror
         if ($rewritten !== $cssRaw) {
             $this->fs->atomicWrite($cssAbs, $rewritten);
         }
+    }
+
+    /** The original address of a file on the preserved site, as a site-relative path; null otherwise. */
+    private function preservedPath(string $url): ?string
+    {
+        if ($this->preserveApex === null) {
+            return null;
+        }
+        $host = UrlCanonicalizer::stripWww(strtolower((string) parse_url($url, PHP_URL_HOST)));
+        if ($host !== $this->preserveApex) {
+            return null;
+        }
+        $segs = [];
+        foreach (explode('/', trim(rawurldecode((string) parse_url($url, PHP_URL_PATH)), '/')) as $seg) {
+            $seg = trim($seg);
+            if ($seg === '' || $seg === '.' || $seg === '..' || str_starts_with($seg, '.') || str_contains($seg, "\0")) {
+                return null;
+            }
+            $segs[] = preg_replace('/[^A-Za-z0-9._~@+-]+/', '-', $seg) ?? $seg;
+        }
+        if ($segs === [] || in_array(strtolower($segs[0]), ['edit', 'assets'], true)) {
+            return null;
+        }
+        // Only plainly named files: "x.php.png" (which some servers would run) goes under assets/ renamed.
+        $parts = explode('.', strtolower((string) end($segs)));
+        $ext = count($parts) > 1 ? (string) array_pop($parts) : '';
+        if (!AssetPolicy::isAllowedExtension($ext) || array_intersect($parts, AssetPolicy::FORBIDDEN_EXTENSIONS) !== []) {
+            return null;
+        }
+        return implode('/', $segs);
+    }
+
+    /** Reuse a file already at its preserved address; a mapping to anywhere else is not reused. */
+    private function lookupPreserved(string $url, string $preserved, ?string $sourceApex): ?string
+    {
+        if (!is_file($this->paths->rootPath() . '/' . $preserved)) {
+            return null;
+        }
+        $key = UrlCanonicalizer::key($url, $sourceApex, true);
+        if (($this->index['urls'][$key] ?? '') !== $preserved) {
+            $this->index['urls'][$key] = $preserved;
+            $this->dirty = true;
+        }
+        return $preserved;
     }
 
     private function detectLocalWordPressUpload(string $url, ?string $sourceApex): ?string

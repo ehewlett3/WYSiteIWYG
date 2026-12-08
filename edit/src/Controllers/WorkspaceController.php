@@ -332,6 +332,7 @@ final class WorkspaceController
                 'posts_per_page' => max(1, min(100, $req->inputInt('posts_per_page', 10))),
                 'tag_prefix' => trim(preg_replace('/[^a-z0-9-]/', '', strtolower($req->inputString('tag_prefix'))) ?? ''),
                 'home_shows_posts' => $req->inputBool('home_shows_posts', false),
+                'blog_listings' => $req->inputString('blog_listings', 'generated') === 'mirror' ? 'mirror' : 'generated',
                 'live_banner' => $req->inputBool('live_banner', false),
                 'public_csp' => $req->inputBool('public_csp', false),
                 'import_image_variants' => $req->inputString('import_image_variants', 'largest') === 'all' ? 'all' : 'largest',

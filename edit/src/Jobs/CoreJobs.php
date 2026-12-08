@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WYSite\Jobs;
 
 use WYSite\App;
+use WYSite\Import\WordPressMirror;
 
 /**
  * Registers all built-in resumable job handlers onto the unified JobRunner:
@@ -23,6 +24,9 @@ final class CoreJobs
      */
     private static function publishImportRedirects(App $app, array $job): array
     {
+        if (is_file($app->paths()->rootPath() . '/feed/index.xml') && !$app->rootHtaccess()->writeDirectoryIndex(($p = $app->absoluteSiteUrl()) !== '' ? $p . '/' : null)) {
+            $job = JobRunner::appendLog($job, 'Could not add the DirectoryIndex rule for /feed/ to .htaccess (rolled back).');
+        }
         $job = JobRunner::appendLog($job, $app->movedPages()->sync()
             ? 'Synced moved-page 301 redirects in .htaccess.'
             : 'Could not write the moved-page 301s to .htaccess (rolled back); the meta-refresh stubs still work.');
@@ -36,12 +40,50 @@ final class CoreJobs
         return $job;
     }
 
+    /**
+     * After mirroring a WordPress site: its name and tagline, its main menu as the shared menu (used by pages
+     * adopted into a theme later; the mirrored pages keep their own), blog listings left as mirrored (the
+     * WordPress archive pages are the listings: nothing generated over or beside them), and feeds served
+     * from <folder>/index.xml.
+     *
+     * @param array<string, mixed> $job
+     * @return array<string, mixed>
+     */
+    private static function finishWordPressMirror(App $app, array $job): array
+    {
+        $wp = (array) $job['state']['wp'];
+        $app->settings()->applyDiscoveredIdentity([
+            'site_name' => (string) ($wp['site_name'] ?? ''),
+            'tagline' => (string) ($wp['tagline'] ?? ''),
+        ]);
+        if ($app->settings()->get('blog_listings', 'generated') !== 'mirror') {
+            $app->settings()->save(['blog_listings' => 'mirror'], false);
+        }
+        $job = JobRunner::appendLog($job, 'Blog listings: the mirrored WordPress pages (home, page/2/, categories, months, authors) are kept as they are; WYSite generates none beside them (Settings → Site to change).');
+        $app->settings()->stateSave(['has_migrated_wp' => true]);
+        $job = $app->wpApiImporter()->importMenu($job, rtrim((string) ($job['params']['url'] ?? ''), '/'));
+        if ((int) ($job['state']['feeds_saved'] ?? 0) > 0) {
+            $probe = $app->absoluteSiteUrl();
+            $job = JobRunner::appendLog($job, $app->rootHtaccess()->writeDirectoryIndex($probe !== '' ? $probe . '/' : null)
+                ? 'Feeds are served from their old addresses (e.g. /feed/).'
+                : 'Could not add the DirectoryIndex rule for feeds to .htaccess (rolled back).');
+        }
+        $res = $app->blog()->rebuildAll();
+        foreach ($res['conflicts'] as $c) {
+            $job = JobRunner::appendLog($job, $c);
+        }
+        return $job;
+    }
+
     public static function registerAll(JobRunner $runner, App $app): void
     {
         // 1. Unlimited full-site HTML mirror / crawler
         $runner->registerHandler('crawl', static function (array $job, float $deadline) use ($app): array {
             $job = $app->crawler()->tick($job, $deadline);
             if (($job['status'] ?? '') === 'completed') {
+                if (WordPressMirror::isActive((array) ($job['state']['wp'] ?? []))) {
+                    $job = self::finishWordPressMirror($app, $job);
+                }
                 // Publish recorded WordPress ?p= / ?page_id= permalinks as 301s in the root .htaccess
                 // (RootHtaccess probes the site afterwards and rolls back on HTTP 500).
                 $redirects = $app->crawler()->queryRedirects();

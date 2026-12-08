@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a blank 500
+
 /**
  * WYSite 2.0 Thin Front Controller (< 45 lines!).
  * All auth, CSRF, HTTP method, and Fetch Metadata enforcement runs declaratively inside Router.

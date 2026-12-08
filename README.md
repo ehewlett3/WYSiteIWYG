@@ -44,12 +44,33 @@ php edit/cli.php update check
 
 ## Updates
 
-Administrators update from **Settings → System → Updates**: **Check for updates** shows the latest version, build and date; **Install update** downloads the release, verifies its SHA-256 checksum and installs it; **Roll back last update** restores the previous program files and removes any files the update added. Pages, uploads, templates, themes' customizations and user data are never touched, and the last three rollback archives are kept in `edit/storage/updates/backups/`.
+Administrators update from **Settings → System → Updates**: **Check for updates** shows the latest version, build and date; **Install update** downloads the release, verifies its SHA-256 checksum and installs it; **Roll back last update** restores the previous program files and removes any files the update added. Pages, uploads, templates, theme customizations and user data are never touched, and the last three rollback archives are kept in `edit/storage/updates/backups/`.
 
 - Safety checks: a release with a different major version than the installed one (for example a 1.x release), or a zip without `edit/src/App.php`, is refused before anything is changed.
 - A Git checkout (a `.git` folder in the site root) is never overwritten; the screen says to `git pull` instead.
 - The CLI does the same: `php edit/cli.php update check|apply|rollback`.
 - The update source defaults to `ehewlett3/WYSiteIWYG`, branch `v2`. Override it with `update_repository` / `update_branch` in `edit/storage/config.local.php` (create it as `<?php return ['update_branch' => 'main'];`; updates never touch it), or the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables (which win).
+
+## Running the tests
+
+Needs PHP 8.2+ (with `dom`, `mbstring`, `zip`, `gd`) and, for the editor and browser suites, Node 20+.
+
+```bash
+php edit/tests/run.php                  # PHP suite, in a throwaway web root under /tmp
+
+cd edit/tests/js && npm install --no-save jsdom@24 && node run.mjs     # editor round-trip (jsdom)
+
+cd edit/tests/browser && npm install --no-save playwright@1 && npx playwright install chromium
+node run.mjs [name-filter]              # real Chromium against a throwaway installed site served by php -S
+
+php tools/build-release.php --check --head   # dist/wysite.zip matches the committed code
+```
+
+The browser runner builds a fresh site per `*.check.mjs`, signs in, and removes it afterwards. It finds Playwright
+through `$WYSITE_PLAYWRIGHT`, then a local `playwright` / `playwright-core`; set `WYSITE_BROWSER_PORT_BASE` to pick
+the first port to try and `WYSITE_BROWSER_KEEP=1` to keep the sites. After changing anything under `edit/` (except
+`edit/tests/`), run `php tools/build-release.php` to refresh `dist/`; `git config core.hooksPath tools/git-hooks`
+does it on every commit.
 
 ## Documentation
 

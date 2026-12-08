@@ -21,11 +21,11 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: dom, fileinfo, curl, zip
+          extensions: dom, mbstring, fileinfo, curl, zip, gd
           coverage: none
 
       - name: Lint every PHP file
-        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
+        run: find . -name '*.php' -not -path './.git/*' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 php -l
 
       - name: Run the test suite
         run: php edit/tests/run.php
@@ -39,11 +39,12 @@ jobs:
         with:
           node-version: '20'
 
+      # run.mjs resolves jsdom from $WYSITE_JSDOM, then a local install (this one), then a dev machine path.
       - name: Editor round-trip (jsdom)
         working-directory: edit/tests/js
         run: |
           npm install --no-save jsdom@24
-          node run-node.mjs
+          node run.mjs
 
   browser:
     runs-on: ubuntu-latest
@@ -53,7 +54,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: dom, fileinfo, curl, zip
+          extensions: dom, mbstring, fileinfo, curl, zip, gd
           coverage: none
 
       - uses: actions/setup-node@v4
@@ -78,7 +79,7 @@ jobs:
           extensions: zip
           coverage: none
 
-      - name: dist/wysiteiwyg.zip matches the committed code
+      - name: dist/wysite.zip matches the committed code
         run: php tools/build-release.php --check --head
 
   old-php:

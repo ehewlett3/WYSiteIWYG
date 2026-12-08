@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rebuild the installer zip (dist/wysiteiwyg.zip) from what is being committed,
-# and stage it with the commit. It does nothing when no shipped file changed.
+# Rebuild the installer zip (dist/wysite.zip) and its manifest (dist/latest.json) from what is being
+# committed, and stage them with the commit. It does nothing when no shipped file changed.
 # Enable once per clone:  git config core.hooksPath tools/git-hooks
 exec php tools/build-release.php --add

@@ -1839,6 +1839,15 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
     });
 
     try {
+        // One download per file, however many spellings a page uses ("x.m4a?_=1" for the player, "x.m4a" for the link).
+        $before = count($requests);
+        $app->assetMirror()->preserveSitePaths('127.0.0.1');
+        $dl = $app->assetMirror()->mirrorBatch([$base . '/wp-content/uploads/2020/01/a.png?_=1', $base . '/wp-content/uploads/2020/01/a.png', 'https://' . substr($base, 7) . '/wp-content/uploads/2020/01/a.png?ver=2'], '127.0.0.1');
+        $app->assetMirror()->preserveSitePaths(null);
+        TestRunner::assertSame(1, count($requests) - $before, 'one request for three spellings of one file: ' . json_encode(array_slice($requests, $before)));
+        TestRunner::assertSame(1, count(array_unique(array_values($dl['mapped']))), 'all spellings point at the one local file');
+        TestRunner::assertSame(3, count(array_intersect_key($dl['mapped'], array_flip([$base . '/wp-content/uploads/2020/01/a.png?_=1', $base . '/wp-content/uploads/2020/01/a.png', 'https://' . substr($base, 7) . '/wp-content/uploads/2020/01/a.png?ver=2']))), 'each spelling is mapped');
+
         // Left by an earlier "rebuild in a theme" import, whose files are gone: the mirror's finish removes it.
         $app->rootHtaccess()->syncLegacyMedia(['podcast/ep1.m4a' => 'assets/media/podcast/ep1.m4a']);
         $job = $app->jobs()->create('crawl', 'Mirror', ['url' => $base . '/', 'overwrite' => false, 'keep_scripts' => false, 'max_pages' => 0], 'admin');

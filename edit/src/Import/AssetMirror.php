@@ -177,6 +177,8 @@ final class AssetMirror
 
         $toDownload = [];
         $tmpDestMap = [];
+        $queuedByKey = []; // canonical key => URL queued for download
+        $sameAs = [];      // [rawUrl, url, URL queued under the same key]
 
         foreach (array_unique($urls) as $rawUrl) {
             $url = UrlCanonicalizer::unproxyCdn(trim($rawUrl));
@@ -210,6 +212,14 @@ final class AssetMirror
                 $budgetExhausted = true;
                 break;
             }
+
+            // One download per file: "x.m4a?_=1" (a player's source) and "x.m4a" (its download link) are the same.
+            $dlKey = UrlCanonicalizer::key($url, $sourceApex, true);
+            if (isset($queuedByKey[$dlKey])) {
+                $sameAs[] = [$rawUrl, $url, $queuedByKey[$dlKey]];
+                continue;
+            }
+            $queuedByKey[$dlKey] = $url;
 
             $tmpDir = $this->paths->editPath() . '/storage/tmp-dl';
             $this->fs->ensureDirectory($tmpDir, true);
@@ -363,6 +373,27 @@ final class AssetMirror
                 $downloaded++;
                 $bytesAdded += $size;
                 $this->runBytesDownloaded += $size;
+            }
+        }
+
+        // Other spellings of a file downloaded above share its outcome.
+        foreach ($sameAs as [$rawUrl, $url, $firstUrl]) {
+            $firstRaw = $toDownload[$firstUrl] ?? $firstUrl;
+            $local = $mapped[$firstUrl] ?? null;
+            if ($local !== null) {
+                $mapped[$rawUrl] = $local;
+                $mapped[$url] = $local;
+                foreach ($aliasGroups[$rawUrl] ?? [] as $alias) {
+                    $this->registerAlias($alias, $local, $sourceApex);
+                    $mapped[$alias] = $local;
+                }
+                $reused++;
+            } elseif (in_array($firstRaw, $deferred, true)) {
+                $deferred[] = $rawUrl;
+            } elseif (in_array($firstRaw, $missingPermanent, true)) {
+                $missingPermanent[] = $rawUrl;
+            } elseif (in_array($firstRaw, $failedTransient, true)) {
+                $failedTransient[] = $rawUrl;
             }
         }
 

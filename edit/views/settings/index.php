@@ -27,6 +27,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
 </nav>
 
 <?php if ($tab === 'site' && $isAdmin): ?>
+  <?= $app->view()->renderPartial('partials/job-monitor', ['active_job_id' => (string) ($data['active_job_id'] ?? '')]) ?>
   <section class="ws-card">
     <form method="post" action="<?= h($appUrl . '/index.php?action=settings-save-site') ?>" class="ws-stack">
       <?= $csrfField ?>

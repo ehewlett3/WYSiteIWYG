@@ -83,7 +83,8 @@ final class WorkspaceController
         // ==================== TOOLS ====================
         $router->add('tools', static function (Request $req, ?array $user) use ($app): Response {
             $report = $req->queryString('run_report') === '1' ? $app->siteReport()->scan() : null;
-            $rescan = $req->queryString('run_rescan') === '1' ? $app->securityRescan()->run(false, $app->plugins()->enabledIds()) : null;
+            // Dry-run is time-bounded so a huge site can't time out this page; applying is a job.
+            $rescan = $req->queryString('run_rescan') === '1' ? $app->securityRescan()->run(false, $app->plugins()->enabledIds(), microtime(true) + 8.0) : null;
             $flatCount = 0;
             foreach ($app->pageIndex()->allPublicPages(false) as $p) {
                 $rel = (string) $p['path'];
@@ -113,12 +114,15 @@ final class WorkspaceController
                 'apply' => $apply,
             ];
             try {
-                $result = $app->searchReplace()->run($opts);
                 if ($apply) {
-                    $app->audit()->record($user['username'], 'search-replace', $opts['find'], ['matches' => $result['total_matches'], 'pages' => $result['pages_affected']], $req->clientIp());
-                    Flash::success('Replaced ' . $result['total_matches'] . ' match(es) across ' . $result['pages_affected'] . ' page(s). Backup: ' . $result['backup_id']);
-                    return Response::redirect($app->appUrl() . '/index.php?action=tools');
+                    // Validate now so a bad pattern is a form error, not a failed job. The counts that
+                    // used to go into the flash message are now the job's summary.
+                    $app->searchReplace()->validate($opts);
+                    $job = $app->jobs()->create('search-replace', 'Search & replace "' . mb_substr($opts['find'], 0, 40) . '"', $opts, $user['username']);
+                    $app->audit()->record($user['username'], 'search-replace', $opts['find'], ['job_id' => $job['id']], $req->clientIp());
+                    return Response::redirect($app->appUrl() . '/index.php?action=tools&job=' . rawurlencode($job['id']));
                 }
+                $result = $app->searchReplace()->run($opts, microtime(true) + 8.0);
                 return Response::html($app->view()->render('tools/index', [
                     'report' => null,
                     'rescan' => null,
@@ -145,14 +149,13 @@ final class WorkspaceController
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('tools-rescan-apply', static function (Request $req, ?array $user) use ($app): Response {
-            $res = $app->securityRescan()->run(true, $app->plugins()->enabledIds());
-            $app->audit()->record($user['username'], 'security-rescan', 'site', ['fixed' => $res['fixed']], $req->clientIp());
-            Flash::success('Security re-scan cleaned ' . $res['fixed'] . ' target(s) (backup ' . $res['backup_id'] . ').');
-            return Response::redirect($app->appUrl() . '/index.php?action=tools&run_rescan=1');
+            $job = $app->jobs()->create('security-rescan', 'Security re-scan & cleanup', ['apply' => true], $user['username']);
+            $app->audit()->record($user['username'], 'security-rescan', 'site', ['job_id' => $job['id']], $req->clientIp());
+            return Response::redirect($app->appUrl() . '/index.php?action=tools&job=' . rawurlencode($job['id']));
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('tools-rebuild', static function (Request $req, ?array $user) use ($app): Response {
-            $job = $app->jobs()->create('rebuild-all', 'Rebuild adopted pages & feeds', [], $user['username']);
+            $job = $app->jobs()->startReplacing('rebuild-all', 'Rebuild adopted pages & feeds', ['backup' => 1], $user['username']);
             return Response::redirect($app->appUrl() . '/index.php?action=tools&job=' . rawurlencode($job['id']));
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
@@ -231,6 +234,7 @@ final class WorkspaceController
             }
             $data = [
                 'tab' => $tab,
+                'active_job_id' => trim($req->queryString('job')),
                 'settings' => $app->settings()->all(),
                 'menu_items' => $tab === 'nav' ? $app->navigation()->parseMenuItems() : [],
                 'menu_html' => $tab === 'nav' ? $app->navigation()->currentMenuHtml() : '',
@@ -268,10 +272,13 @@ final class WorkspaceController
                 'exclude_paths' => $excludes,
             ], true);
 
-            $rebuilt = $app->pages()->rebuildAdoptedPages();
-            $app->audit()->record($user['username'], 'settings-save-site', 'site', ['rebuilt' => $rebuilt], $req->clientIp());
-            Flash::success('Saved site settings and refreshed ' . $rebuilt . ' adopted page(s).');
-            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=site');
+            // Settings are saved; re-rendering every adopted page happens in a resumable job. If a rebuild
+            // is already queued or running it is cancelled and restarted: it may have rendered some pages
+            // with the previous settings, and only a run from the first page covers them all.
+            $job = $app->jobs()->startReplacing('rebuild-all', 'Refresh adopted pages after settings change', ['backup' => 0], $user['username']);
+            $app->audit()->record($user['username'], 'settings-save-site', 'site', ['rebuild_job' => $job['id']], $req->clientIp());
+            Flash::success('Saved site settings. Refreshing adopted pages…');
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=site&job=' . rawurlencode($job['id']));
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('settings-save-nav', static function (Request $req, ?array $user) use ($app): Response {

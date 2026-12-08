@@ -165,14 +165,14 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
       <div class="ws-row">
         <button type="submit" name="apply" value="0" class="ws-btn">Preview Matches</button>
         <?php if ($srPreview !== null && (int) ($srPreview['total_matches'] ?? 0) > 0): ?>
-          <button type="submit" name="apply" value="1" class="ws-btn ws-btn--primary">Apply to <?= (int) $srPreview['pages_affected'] ?> Page(s)</button>
+          <button type="submit" name="apply" value="1" class="ws-btn ws-btn--primary"><?= !empty($srPreview['truncated']) ? 'Apply to all pages' : 'Apply to ' . (int) $srPreview['pages_affected'] . ' Page(s)' ?></button>
         <?php endif; ?>
       </div>
     </form>
 
     <?php if ($srPreview !== null): ?>
       <div class="ws-flash ws-flash--info">
-        <span>Found <strong><?= (int) $srPreview['total_matches'] ?></strong> match(es) across <strong><?= (int) $srPreview['pages_affected'] ?></strong> page(s).</span>
+        <span>Found <strong><?= (int) $srPreview['total_matches'] ?></strong> match(es) across <strong><?= (int) $srPreview['pages_affected'] ?></strong> page(s).<?= !empty($srPreview['truncated']) ? ' The preview stopped after ' . (int) $srPreview['pages_scanned'] . ' page(s) to stay within the time limit; applying covers every page.' : '' ?></span>
       </div>
       <?php if (!empty($srPreview['matches'])): ?>
         <ul class="ws-list ws-small">
@@ -209,9 +209,9 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
     <?php if ($rescan !== null): ?>
       <?php $findings = (array) ($rescan['findings'] ?? []); ?>
       <div class="ws-flash <?= $findings === [] ? 'ws-flash--success' : 'ws-flash--warning' ?>">
-        <span>Scanned <?= (int) $rescan['scanned'] ?> target(s) · <?= count($findings) ?> item(s) would be normalized.</span>
+        <span>Scanned <?= (int) $rescan['scanned'] ?> target(s) · <?= count($findings) ?> item(s) would be normalized.<?= !empty($rescan['truncated']) ? ' The scan stopped early to stay within the time limit; the cleanup below covers every page.' : '' ?></span>
       </div>
-      <?php if ($findings !== []): ?>
+      <?php if ($findings !== [] || !empty($rescan['truncated'])): ?>
         <ul class="ws-list ws-small">
           <?php foreach (array_slice($findings, 0, 15) as $fn): ?>
             <li class="ws-list__row">

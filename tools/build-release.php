@@ -29,8 +29,6 @@ if (PHP_SAPI !== 'cli') {
 
 const ZIP_PATH = 'dist/wysite.zip';
 const MANIFEST_PATH = 'dist/latest.json';
-/** Every zip entry gets this timestamp (the DOS-date epoch) so rebuilding never changes the bytes. */
-const ZIP_MTIME = 315532800; // 1980-01-01T00:00:00Z
 
 /** Run a command (no shell) and return its stdout; throws on a non-zero exit. */
 function run(array $command, ?string $stdin = null): string
@@ -251,6 +249,10 @@ try {
     $config = $files['edit/storage/config.php'][0] ?? '';
     $version = preg_match("/'version'\\s*=>\\s*'([^']+)'/", $config, $vm) === 1 ? $vm[1] : '2.0.0';
 
+    // Every entry carries the release date: deterministic (a HEAD build uses its commit date), and unpacked files
+    // get a real Last-Modified. A fixed old date (it was 1980) makes browsers treat unversioned assets as fresh
+    // for years (heuristic freshness is 10% of their age), so they would keep old CSS/JS after an update.
+    $entryMtime = (int) strtotime($date);
     $release = ['version' => $version, 'build' => $build, 'date' => $date, 'files' => $sums];
     $releaseJson = json_encode($release, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
 
@@ -261,9 +263,9 @@ try {
         if ($zip->open($tmp, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new RuntimeException('Could not create ' . $tmp . '.');
         }
-        $add = static function (string $name, string $contents, bool $executable = false) use ($zip): void {
+        $add = static function (string $name, string $contents, bool $executable = false) use ($zip, $entryMtime): void {
             $zip->addFromString($name, $contents);
-            $zip->setMtimeName($name, ZIP_MTIME);
+            $zip->setMtimeName($name, $entryMtime);
             $zip->setExternalAttributesName($name, ZipArchive::OPSYS_UNIX, ($executable ? 0100755 : 0100644) << 16);
         };
         foreach ($files as $name => [$contents, $executable]) {
@@ -271,7 +273,7 @@ try {
         }
         $add('edit/src/release.json', $releaseJson);
         $zip->addEmptyDir('edit/templates');
-        $zip->setMtimeName('edit/templates/', ZIP_MTIME);
+        $zip->setMtimeName('edit/templates/', $entryMtime);
         $zip->setExternalAttributesName('edit/templates/', ZipArchive::OPSYS_UNIX, 040755 << 16);
         if (!$zip->close()) {
             throw new RuntimeException('Could not write ' . $tmp . '.');

@@ -30,12 +30,15 @@ final class CoreJobs
         $job = JobRunner::appendLog($job, $app->movedPages()->sync()
             ? 'Synced moved-page 301 redirects in .htaccess.'
             : 'Could not write the moved-page 301s to .htaccess (rolled back); the meta-refresh stubs still work.');
+        // Always in step with the asset index: rules left by an earlier import whose files the index no
+        // longer knows (e.g. the site was re-imported from scratch) are removed.
         $legacy = $app->assetMirror()->legacyRedirects();
-        if ($legacy !== []) {
-            $probe = $app->absoluteSiteUrl();
-            $job = JobRunner::appendLog($job, $app->rootHtaccess()->syncLegacyMedia($legacy, $probe !== '' ? $probe . '/' : null)
-                ? 'Published 301 redirects from ' . count($legacy) . ' old audio address(es) to the imported files.'
-                : 'Could not write the old audio-address 301s to .htaccess (rolled back).');
+        $probe = $app->absoluteSiteUrl();
+        $synced = $app->rootHtaccess()->syncLegacyMedia($legacy, $probe !== '' ? $probe . '/' : null);
+        if (!$synced) {
+            $job = JobRunner::appendLog($job, 'Could not write the old audio-address 301s to .htaccess (rolled back).');
+        } elseif ($legacy !== []) {
+            $job = JobRunner::appendLog($job, 'Published 301 redirects from ' . count($legacy) . ' old audio address(es) to the imported files.');
         }
         return $job;
     }

@@ -216,6 +216,8 @@ APACHE;
                 continue;
             }
             $pattern = '^' . str_replace('.', '\.', $from) . '$';
+            // A real file at the old address (e.g. a later exact mirror put it back) always wins.
+            $lines[] = '  RewriteCond %{REQUEST_FILENAME} !-f';
             $lines[] = '  ' . self::siteBaseCondition($pattern);
             $lines[] = '  RewriteRule ' . $pattern . ' %1' . $to . ' [R=301,L]';
         }

@@ -1721,6 +1721,7 @@ $t->test('WordPressApiImporter: categories by taxonomy, WP menu, latest-posts ho
         TestRunner::assertContains('WYSITE:REDIRECT', $catStub);
         $ht = (string) @file_get_contents($root . '/.htaccess');
         TestRunner::assertContains('RewriteRule ^podcast/ep1\\.m4a$ %1assets/media/podcast/ep1.m4a [R=301,L]', $ht);
+        TestRunner::assertContains("RewriteCond %{REQUEST_FILENAME} !-f\n  RewriteCond %{REQUEST_URI} ^(.*/)podcast/ep1\\.m4a$", $ht, 'a real file at the old address wins over the 301');
         TestRunner::assertContains('RewriteRule ^category/podcast(?:/(?:index\\.html)?)?$', $ht, 'the category stub is published as a 301');
         TestRunner::assertFalse(is_dir($root . '/edit/storage/tmp-dl') && glob($root . '/edit/storage/tmp-dl/wp-api-*') !== [], 'the items cache is removed');
 
@@ -1838,6 +1839,8 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
     });
 
     try {
+        // Left by an earlier "rebuild in a theme" import, whose files are gone: the mirror's finish removes it.
+        $app->rootHtaccess()->syncLegacyMedia(['podcast/ep1.m4a' => 'assets/media/podcast/ep1.m4a']);
         $job = $app->jobs()->create('crawl', 'Mirror', ['url' => $base . '/', 'overwrite' => false, 'keep_scripts' => false, 'max_pages' => 0], 'admin');
         [$done] = $tickToEnd($app, $job['id'], 0.1);
         TestRunner::assertSame('completed', $done['status'], 'mirror failed: ' . ($done['error'] ?? ''));
@@ -1863,6 +1866,7 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
         TestRunner::assertContains('Comments on: Sunday Homily', $read('homily/feed/index.xml'), 'a feed named only in <head> is mirrored');
         TestRunner::assertContains('href="homily/feed/"', $read('homily/index.html'), '…and its <link> follows it');
         TestRunner::assertContains('DirectoryIndex index.html index.htm index.php index.xml', $read('.htaccess'));
+        TestRunner::assertNotContains('BEGIN WYSite legacy-media', $read('.htaccess'), 'an earlier import\'s audio 301s (to files no longer known) are removed');
         TestRunner::assertContains('RewriteCond %{QUERY_STRING} ^p\\=10$', $read('.htaccess'), 'old ?p= links are 301s');
 
         // The look: theme scripts kept locally, WordPress noise gone, only the page's own scripts may run.

@@ -140,8 +140,10 @@ final class WorkspaceController
 
         $router->add('tools-report-fix', static function (Request $req, ?array $user) use ($app): Response {
             try {
-                $res = $app->siteReport()->applyFix($req->inputString('fix_type'), $req->inputString('param'));
-                Flash::success('Applied quick fix: ' . $res['fixed'] . ' element(s) updated across ' . $res['pages'] . ' page(s).');
+                $fix = $req->inputString('fix_type');
+                $res = $app->siteReport()->applyFix($fix, $req->inputString('param'));
+                $app->audit()->record($user['username'], 'report-fix', $fix, ['fixed' => $res['fixed'], 'pages' => $res['pages'], 'backup_id' => $res['backup_id']], $req->clientIp());
+                Flash::success(\WYSite\Tools\SiteReport::fixSummary($fix, $res));
             } catch (\Throwable $e) {
                 Flash::error($e->getMessage());
             }

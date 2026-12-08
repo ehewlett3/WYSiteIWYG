@@ -98,6 +98,18 @@ try {
             echo "Scanned {$res['scanned']} target(s): " . count($res['findings']) . " finding(s), {$res['fixed']} fixed.\n";
             break;
 
+        case 'fix':
+            $fix = $args[1] ?? '';
+            if (!in_array($fix, \WYSite\Tools\SiteReport::FIXES, true)) {
+                fwrite(STDERR, "Usage: php edit/cli.php fix <remove-comment-forms | remove-search-forms | replace-search-forms --param=example.org | retarget-forms --param=https://…>\n"
+                    . "  The Site Health quick fixes for forms a static site can't serve, on every page (a backup is taken first).\n");
+                exit(1);
+            }
+            $res = $app->siteReport()->applyFix($fix, (string) ($flag('param', '') ?? ''));
+            $app->audit()->record('cli', 'report-fix', $fix, ['fixed' => $res['fixed'], 'pages' => $res['pages'], 'backup_id' => $res['backup_id']]);
+            echo \WYSite\Tools\SiteReport::fixSummary($fix, $res) . "\n";
+            break;
+
         case 'dedupe':
             if ($flag('apply') !== null) {
                 $res = $app->media()->deduplicate();
@@ -175,6 +187,7 @@ Commands:
   publish-due
   cron
   rescan [--apply]
+  fix remove-comment-forms | remove-search-forms | replace-search-forms --param=<domain> | retarget-forms --param=<url>
   dedupe [--apply]
   job list | job run <id>
   plugins list | enable <id> | disable <id>

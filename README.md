@@ -14,6 +14,7 @@ Drop the `edit/` folder into any web root, visit `/edit/` to create your admin a
   - **Full HTML Mirror** (recommended): an exact copy in folder URLs with the original look, CSS, images and optional JS. For a WordPress site it also reads the REST API, so every address is kept (posts, pages, `page/2/`, monthly, category and author archives, feeds, old `?p=` links as 301s), the theme's scripts and files stay at their original paths, and each page is marked for editing with its title, date, author and categories, ready to adopt into a theme later
   - **Rebuild in a WYSite theme** (WordPress REST API: posts, pages, tags, authors, featured media, RSS podcast enclosures, in a new look)
   - **WordPress WXR `.xml` Export** (streaming `XMLReader` with parallel asset mirroring)
+- **Site Health & static cleanup** — Tools → Site Health finds broken links, missing files, accessibility issues and forms a static site can't serve, and fixes the forms on every page at once: remove comment forms (the whole "Leave a Reply" block) or search boxes (with a widget that held only them), point search at DuckDuckGo, or retarget other forms. Removals cut only those elements' bytes, after a backup.
 - **Bundled Themes, 4-Up Preview, Look Copier & Optional AI Studio** — Four AAA-contrast bundled themes (`editorial`, `atelier`, `nocturne`, `heritage`), live CSS custom property customizer, clean read-only 4-up preview modal, one-step site look copier, theme ZIP import/export, and optional Anthropic/OpenAI theme studio.
 - **Zero-Database Extensible Plugin API (v1)** — Drop plugin folders into `edit/plugins/<id>/` to register embeds, admin pages, actions, media references, scheduled tasks, and public endpoints. Ships with a bundled zero-DB **Masonry Gallery** plugin.
 - **Hardened Security Architecture** — Argon2id passwords, dual-bucket login throttling, time-window + token install gate, declarative Router with Method/`Sec-Fetch-Site`/Auth/CSRF enforcement, mXSS-stabilized HTML5 sanitizer, strict SVG sanitization, SSRF guard with IPv4-mapped IPv6/NAT64 blocking and DNS pinning, strict Dashboard CSP (zero inline `<script>`), nonced Preview CSP, and `0600` private storage.
@@ -37,6 +38,7 @@ php edit/cli.php cron
 php edit/cli.php rebuild
 php edit/cli.php dedupe
 php edit/cli.php rescan --apply
+php edit/cli.php fix remove-comment-forms             # also: remove-search-forms, replace-search-forms --param=example.org
 php edit/cli.php plugins list
 php edit/cli.php update check
 ```

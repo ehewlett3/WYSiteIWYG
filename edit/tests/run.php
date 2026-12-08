@@ -689,6 +689,81 @@ $t->test('Drafts, scheduled publishing, metadata immediate re-render, move redir
     TestRunner::assertContains('Do not overwrite me', (string) file_get_contents($box['root'] . '/index.html'));
 });
 
+$t->test('Site Health form fixes: comment forms and search boxes go byte-exactly, with only their own wrappers', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $root = $box['root'];
+    $head = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>T</title></head>\n<body>\n";
+    $respond = "<div id=\"respond\" class=\"comment-respond\">\n\t\t<h3 id=\"reply-title\" class=\"comment-reply-title\">Leave a Reply</h3>"
+        . "<form action=\"https://old.example/wp-comments-post.php\" method=\"post\" id=\"commentform\" class=\"comment-form\"><p class=\"comment-notes\">Your email address will not be published.</p>"
+        . "<textarea name=\"comment\"></textarea><input type=\"submit\" value=\"Post Comment\"></form>\t</div><!-- #respond -->\n";
+    $search = "<form role=\"search\" method=\"get\" class=\"search-form\" action=\"./\"><input type=\"search\" name=\"s\"><button type=\"submit\">Search</button></form>";
+    $sidebar = "<aside id=\"secondary\" class=\"widget-area\">\n\t<section id=\"search-2\" class=\"widget widget_search\">\n" . $search . "\n</section><section id=\"block-3\" class=\"widget\"><h2>Location</h2><p>195 East Windsor Road</p></section>\n</aside>\n";
+    $files = [
+        // No comments yet: the whole comments area goes (with WordPress's closing label comment and its line).
+        'a-post' => $head . "<main id=\"main\">\n<article><p>Body text.</p></article>\n\n<div id=\"comments\" class=\"comments-area\">\n\n\t\t" . $respond . "\t\n</div><!-- #comments -->\n</main>\n" . $sidebar . "</body></html>\n",
+        // Real comments: only the reply block goes.
+        'with-comments' => $head . "<main>\n<div id=\"comments\" class=\"comments-area\">\n<h2 class=\"comments-title\">One reply</h2>\n<ol class=\"comment-list\"><li>Thank you!</li></ol>\n" . $respond . "</div>\n</main>\n</body></html>\n",
+        // An emptied box that isn't the form's own wrapper (a grid cell) stays; an editable region keeps its markers.
+        'grid' => $head . "<div class=\"row\"><div class=\"col\">" . $search . "</div><div class=\"col\">Hours</div></div>\n"
+            . "<div class=\"entry-content\">\n<!-- WYSITE:BEGIN name=\"page-content\" type=\"page\" label=\"Page Content\" -->\n" . $search . "\n<!-- WYSITE:END name=\"page-content\" -->\n</div>\n</body></html>\n",
+    ];
+    foreach ($files as $dir => $html) {
+        mkdir($root . '/' . $dir);
+        file_put_contents($root . '/' . $dir . '/index.html', $html);
+    }
+    $report = $app->siteReport();
+
+    $r = $report->applyFix('remove-comment-forms');
+    TestRunner::assertSame(2, $r['fixed'], 'two comment forms removed');
+    TestRunner::assertSame(0, $r['skipped']);
+    TestRunner::assertTrue($r['backup_id'] !== '', 'a backup is taken first');
+    TestRunner::assertSame(
+        $head . "<main id=\"main\">\n<article><p>Body text.</p></article>\n\n</main>\n" . $sidebar . "</body></html>\n",
+        (string) file_get_contents($root . '/a-post/index.html'),
+        'the empty comments area went with its reply block; every other byte is as it was'
+    );
+    TestRunner::assertSame(
+        $head . "<main>\n<div id=\"comments\" class=\"comments-area\">\n<h2 class=\"comments-title\">One reply</h2>\n<ol class=\"comment-list\"><li>Thank you!</li></ol>\n</div>\n</main>\n</body></html>\n",
+        (string) file_get_contents($root . '/with-comments/index.html'),
+        'existing comments stay; only "Leave a Reply" and its form go'
+    );
+
+    $r = $report->applyFix('remove-search-forms');
+    TestRunner::assertSame(3, $r['fixed'], 'three search boxes removed');
+    TestRunner::assertSame(
+        $head . "<main id=\"main\">\n<article><p>Body text.</p></article>\n\n</main>\n<aside id=\"secondary\" class=\"widget-area\">\n\t<section id=\"block-3\" class=\"widget\"><h2>Location</h2><p>195 East Windsor Road</p></section>\n</aside>\n</body></html>\n",
+        (string) file_get_contents($root . '/a-post/index.html'),
+        'the search widget went whole; the sidebar and its other widgets stay'
+    );
+    TestRunner::assertSame(
+        $head . "<div class=\"row\"><div class=\"col\"></div><div class=\"col\">Hours</div></div>\n"
+            . "<div class=\"entry-content\">\n<!-- WYSITE:BEGIN name=\"page-content\" type=\"page\" label=\"Page Content\" -->\n<!-- WYSITE:END name=\"page-content\" -->\n</div>\n</body></html>\n",
+        (string) file_get_contents($root . '/grid/index.html'),
+        'a grid cell and an editable region keep their boxes and markers'
+    );
+    TestRunner::assertSame(0, $report->applyFix('remove-search-forms')['fixed'], 'running it again changes nothing');
+
+    // Never cuts out an editable region, nor <body>.
+    $html = (string) file_get_contents($root . '/grid/index.html');
+    $dom = \WYSite\Html\HtmlParser::parseDocument($html);
+    $res = \WYSite\Html\ElementRemoval::remove($html, $dom, [
+        \WYSite\Html\RegionSelector::queryOne($dom, '.entry-content'),
+        $dom->getElementsByTagName('body')->item(0),
+    ]);
+    TestRunner::assertSame(['html' => $html, 'removed' => 0, 'skipped' => 2], $res);
+
+    foreach ([['nonsense', ''], ['replace-search-forms', ''], ['retarget-forms', 'not-a-url']] as [$fix, $param]) {
+        $threw = false;
+        try {
+            $report->applyFix($fix, $param);
+        } catch (\InvalidArgumentException) {
+            $threw = true;
+        }
+        TestRunner::assertTrue($threw, "applyFix('{$fix}', '{$param}') must be refused");
+    }
+});
+
 $t->test('SearchReplace ($0.99 literal & regex \~), Revisions diff/restore, and Backups ZIP create/restore', static function () use ($newBox): void {
     $box = $newBox();
     $app = $box['app'];

@@ -90,10 +90,15 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
             <?php endforeach; ?>
           </ul>
           <div class="ws-row">
-            <form method="post" action="<?= h($appUrl . '/index.php?action=tools-report-fix') ?>" data-ws-confirm="Remove all WordPress/legacy comment forms across your site?">
+            <form method="post" action="<?= h($appUrl . '/index.php?action=tools-report-fix') ?>" data-ws-confirm="Remove every comment form (with its “Leave a Reply” heading) from your site? Existing comments stay. A backup is taken first.">
               <?= $csrfField ?>
               <input type="hidden" name="fix_type" value="remove-comment-forms">
               <button type="submit" class="ws-btn ws-btn--sm">Remove Comment Forms</button>
+            </form>
+            <form method="post" action="<?= h($appUrl . '/index.php?action=tools-report-fix') ?>" data-ws-confirm="Remove every search box from your site (with a sidebar widget that holds only the search box)? A backup is taken first.">
+              <?= $csrfField ?>
+              <input type="hidden" name="fix_type" value="remove-search-forms">
+              <button type="submit" class="ws-btn ws-btn--sm">Remove Search Boxes</button>
             </form>
             <form method="post" action="<?= h($appUrl . '/index.php?action=tools-report-fix') ?>" class="ws-row">
               <?= $csrfField ?>

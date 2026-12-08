@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace WYSite\Tools;
 
 use DOMElement;
+use InvalidArgumentException;
 use WYSite\Content\PageIndex;
+use WYSite\Html\ElementRemoval;
 use WYSite\Html\HtmlParser;
 use WYSite\Html\HtmlSplicer;
 use WYSite\Storage\Backups;
@@ -17,10 +19,12 @@ use function WYSite\h;
  * - Broken internal links & missing local assets
  * - Accessibility checks (missing lang, missing img alt, empty links/buttons, skipped heading levels)
  * - Migration diagnostics (comment forms, search forms, dynamic forms, external embeds)
- * - One-click byte-splicing quick fixes (remove comment forms, replace search forms, retarget form action)
+ * - One-click byte-splicing quick fixes (remove comment forms, remove or replace search forms, retarget form action)
  */
 final class SiteReport
 {
+    public const FIXES = ['remove-comment-forms', 'remove-search-forms', 'replace-search-forms', 'retarget-forms'];
+
     public function __construct(
         private readonly Filesystem $fs,
         private readonly SitePath $paths,
@@ -146,17 +150,33 @@ final class SiteReport
     }
 
     /**
-     * One-click quick fix for static migration form issues (comment form removal, search replacement, form retargeting).
+     * One-click quick fix for forms a static site can't serve, on every page:
+     * - remove-comment-forms: the whole reply block (heading, notes, form; WordPress's #respond) goes, and the
+     *   comments area with it when it held nothing else. Existing comments stay.
+     * - remove-search-forms: search forms go, with a widget that held only the search box.
+     * - replace-search-forms: a DuckDuckGo search of $param (the site's domain) instead.
+     * - retarget-forms: other forms send to $param (an absolute URL) instead.
+     * Removals are byte-exact: the rest of each page stays as it was. One backup is taken first.
      *
-     * @return array{fixed: int, pages: int, backup_id: string}
+     * @return array{fixed: int, pages: int, skipped: int, backup_id: string}
      */
     public function applyFix(string $fixType, string $param = ''): array
     {
+        if (!in_array($fixType, self::FIXES, true)) {
+            throw new InvalidArgumentException('Unknown fix: ' . $fixType);
+        }
+        if ($fixType === 'replace-search-forms' && trim($param) === '') {
+            throw new InvalidArgumentException('Give the domain the search should cover.');
+        }
+        if ($fixType === 'retarget-forms' && preg_match('/^https?:\/\//i', trim($param)) !== 1) {
+            throw new InvalidArgumentException('Give the absolute URL the forms should send to.');
+        }
         $backupId = $this->backups->create('report-fix-' . $fixType);
         $fixed = 0;
         $pagesChanged = 0;
+        $skipped = 0;
 
-        $this->fs->withoutRevisions(function () use ($fixType, $param, &$fixed, &$pagesChanged): void {
+        $this->fs->withoutRevisions(function () use ($fixType, $param, &$fixed, &$pagesChanged, &$skipped): void {
             foreach ($this->index->allPublicPages(false) as $page) {
                 $abs = (string) $page['abs_path'];
                 $raw = @file_get_contents($abs);
@@ -166,6 +186,7 @@ final class SiteReport
 
                 $dom = HtmlParser::parseDocument($raw);
                 $pathsToEdit = [];
+                $toRemove = [];
                 foreach ($dom->getElementsByTagName('form') as $form) {
                     if (!$form instanceof DOMElement) {
                         continue;
@@ -177,7 +198,9 @@ final class SiteReport
                     $isSearch = str_contains($cls, 'search') || str_contains($id, 'search') || strtolower($form->getAttribute('role')) === 'search';
 
                     if ($fixType === 'remove-comment-forms' && $isComment) {
-                        $pathsToEdit[] = ['path' => HtmlParser::domPath($form), 'replacement' => '', 'outer' => true];
+                        $toRemove[] = self::replyBlock($form);
+                    } elseif ($fixType === 'remove-search-forms' && $isSearch && !$isComment) {
+                        $toRemove[] = $form;
                     } elseif ($fixType === 'replace-search-forms' && $isSearch && trim($param) !== '') {
                         $domain = trim(preg_replace('#^https?://#i', '', trim($param)), '/');
                         $rep = '<form class="wysite-search-form" action="https://duckduckgo.com/" method="get" target="_blank" rel="noopener">'
@@ -191,6 +214,16 @@ final class SiteReport
                     }
                 }
 
+                if ($toRemove !== []) {
+                    $r = ElementRemoval::remove($raw, $dom, $toRemove);
+                    $skipped += $r['skipped'];
+                    if ($r['removed'] > 0) {
+                        $this->fs->writeSitePage($abs, $r['html'], false);
+                        $fixed += $r['removed'];
+                        $pagesChanged++;
+                    }
+                    continue;
+                }
                 if ($pathsToEdit === []) {
                     continue;
                 }
@@ -211,7 +244,36 @@ final class SiteReport
             }
         });
 
-        return ['fixed' => $fixed, 'pages' => $pagesChanged, 'backup_id' => $backupId];
+        return ['fixed' => $fixed, 'pages' => $pagesChanged, 'skipped' => $skipped, 'backup_id' => $backupId];
+    }
+
+    /**
+     * One line for the dashboard and the CLI.
+     *
+     * @param array{fixed: int, pages: int, skipped: int, backup_id: string} $res
+     */
+    public static function fixSummary(string $fixType, array $res): string
+    {
+        $what = match ($fixType) {
+            'remove-comment-forms' => sprintf('Removed %d comment form(s) from %d page(s).', $res['fixed'], $res['pages']),
+            'remove-search-forms' => sprintf('Removed %d search box(es) from %d page(s).', $res['fixed'], $res['pages']),
+            default => sprintf('Updated %d form(s) on %d page(s).', $res['fixed'], $res['pages']),
+        };
+        if ($res['skipped'] > 0) {
+            $what .= sprintf(' %d could not be located exactly in their page and were left as they were.', $res['skipped']);
+        }
+        return $what . ' Backup: ' . $res['backup_id'] . '.';
+    }
+
+    /** A comment form's reply block (WordPress: div#respond.comment-respond, with its heading and notes), else the form. */
+    private static function replyBlock(DOMElement $form): DOMElement
+    {
+        for ($a = $form->parentNode; $a instanceof DOMElement && strtolower($a->tagName) !== 'body'; $a = $a->parentNode) {
+            if ($a->getAttribute('id') === 'respond' || preg_match('/(?:^|\s)comment-respond(?:\s|$)/', $a->getAttribute('class')) === 1) {
+                return $a;
+            }
+        }
+        return $form;
     }
 
     private function localTargetExists(string $root, string $cleanRel): bool

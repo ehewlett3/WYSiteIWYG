@@ -121,19 +121,37 @@ APACHE;
             if (!preg_match('/^(?:p|page_id)=\d+$/', $qs)) {
                 continue;
             }
+            $target = ltrim($dest, '/');
+            if (!preg_match('#^[A-Za-z0-9._~/-]*$#D', $target) || str_contains($target, '..')) {
+                continue; // never write characters that could break (or inject into) the .htaccess
+            }
+            // The last RewriteCond captures this site's URL base (see siteBaseCondition()) for %1.
             $lines[] = '  RewriteCond %{QUERY_STRING} ^' . preg_quote($qs, '') . '$';
-            $lines[] = '  RewriteRule ^$ ' . ltrim($dest, '/') . '? [R=301,L]';
+            $lines[] = '  ' . self::siteBaseCondition('^(?:index\.php)?$');
+            $lines[] = '  RewriteRule ^(?:index\.php)?$ %1' . $target . '? [R=301,L]';
         }
         $lines[] = '</IfModule>';
         return $this->setBlock('redirects', implode("\n", $lines), $probeUrl);
     }
 
     /**
+     * A RewriteCond that captures, as %1, the URL path of the folder holding this .htaccess (e.g. "/" or
+     * "/church/"), given the per-directory RewriteRule pattern of the same rule. Without it a relative
+     * substitution in an .htaccess redirect gets the *filesystem* path prefixed (Apache's per-directory
+     * prefix), e.g. Location: /var/www/html/site/new/; RewriteBase would fix that but needs the install's
+     * URL path, which is unknown from the CLI and would also override WordPress's own RewriteBase.
+     */
+    private static function siteBaseCondition(string $rulePattern): string
+    {
+        return 'RewriteCond %{REQUEST_URI} ^(.*/)' . substr($rulePattern, 1);
+    }
+
+    /**
      * Real 301s for moved pages. `$redirects` maps a stub's file path to its final destination file path
      * (both site-relative, e.g. ['old/index.html' => 'new/index.html', 'legacy.html' => 'about/index.html']).
      *
-     * Relative substitutions with no RewriteBase, exactly like syncQueryRedirects(): this works for installs in a
-     * subdirectory of DocumentRoot and leaves WordPress's own RewriteBase alone. Paths outside a conservative
+     * Targets are prefixed with the site's URL base captured from the request (siteBaseCondition()), so this works
+     * at any install depth with no RewriteBase, leaving WordPress's own RewriteBase alone. Paths outside a conservative
      * character set are skipped, so an odd filename can never break the whole .htaccess; those pages keep
      * working through their meta-refresh stub.
      *
@@ -156,7 +174,8 @@ APACHE;
             if ($pattern === null || $target === null) {
                 continue;
             }
-            $lines[] = '  RewriteRule ' . $pattern . ' ' . $target . ' [R=301,L]';
+            $lines[] = '  ' . self::siteBaseCondition($pattern);
+            $lines[] = '  RewriteRule ' . $pattern . ' %1' . $target . ' [R=301,L]';
         }
         if ($lines === []) {
             return '';

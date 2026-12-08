@@ -152,15 +152,15 @@ final class WorkspaceController
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('tools-rebuild', static function (Request $req, ?array $user) use ($app): Response {
+            $app->movedPages()->sync(); // refresh the 301 block from the stubs on disk
             $job = $app->jobs()->create('rebuild-all', 'Rebuild adopted pages & feeds', [], $user['username']);
             return Response::redirect($app->appUrl() . '/index.php?action=tools&job=' . rawurlencode($job['id']));
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('tools-convert-folders', static function (Request $req, ?array $user) use ($app): Response {
-            $res = $app->pages()->convertFlatToFolders();
-            $app->audit()->record($user['username'], 'convert-folders', 'site', ['moved' => $res['moved']], $req->clientIp());
-            Flash::success('Converted ' . $res['moved'] . ' flat .html page(s) into folder URLs (old URLs redirect automatically).');
-            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+            $job = $app->jobs()->create('convert-folders', 'Convert to folder URLs', [], $user['username']);
+            $app->audit()->record($user['username'], 'convert-folders', 'site', ['job' => $job['id']], $req->clientIp());
+            return Response::redirect($app->appUrl() . '/index.php?action=tools&job=' . rawurlencode($job['id']));
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('tools-export-site', static function (Request $req, ?array $user) use ($app): Response {

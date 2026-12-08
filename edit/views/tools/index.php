@@ -254,7 +254,7 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
         <div class="ws-row ws-row--between">
           <div>
             <strong>Convert Flat <code>.html</code> to Folders (<?= $flatCount ?>)</strong>
-            <div class="ws-small ws-muted">Moves <code>about.html</code> → <code>about/index.html</code> with automatic redirects.</div>
+            <div class="ws-small ws-muted">Moves <code>about.html</code> → <code>about/index.html</code> as a background job, with automatic redirects (real 301s on Apache).</div>
           </div>
           <form method="post" action="<?= h($appUrl . '/index.php?action=tools-convert-folders') ?>" data-ws-confirm="Convert <?= $flatCount ?> flat .html file(s) into folder/index.html URLs? Automatic redirects will be left at the old URLs.">
             <?= $csrfField ?>

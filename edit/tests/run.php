@@ -1114,6 +1114,164 @@ $t->test('Settings updater routes are POST + admin + CSRF', static function () u
     }
 });
 
+// -------------------------------------------------------------------------
+// 5. MOVED-PAGE 301s & RESUMABLE FOLDER CONVERSION
+// -------------------------------------------------------------------------
+echo "\n[5] Moved-page 301s & Convert to Folder URLs\n";
+
+$t->test('Moved-page rules: folder and flat stubs, subfolders, chains collapse, loops/missing targets dropped, unsafe paths skipped', static function (): void {
+    $stubs = [
+        'old/index.html' => 'mid/index.html',          // chain old -> mid -> new
+        'mid/index.html' => 'new/index.html',
+        'legacy.html' => 'about/index.html',           // flat stub
+        'docs/old.html' => 'docs/guide/index.html',    // subfolder
+        'loop-a/index.html' => 'loop-b/index.html',    // loop
+        'loop-b/index.html' => 'loop-a/index.html',
+        'gone/index.html' => 'deleted/index.html',     // destination missing
+        'bad name/index.html' => 'new/index.html',     // whitespace: skipped
+        'q"uote.html' => 'new/index.html',             // quote: skipped
+        'ünï/index.html' => 'new/index.html',          // non-ASCII: skipped (keeps meta-refresh)
+        'up/index.html' => '../etc/index.html',        // hostile destination
+    ];
+    $real = array_fill_keys(['new/index.html', 'about/index.html', 'docs/guide/index.html'], true);
+    $map = \WYSite\Tools\MovedPages::resolve($stubs, $real);
+    TestRunner::assertSame('new/index.html', $map['old/index.html'], 'chain collapses A->C');
+    TestRunner::assertSame('new/index.html', $map['mid/index.html']);
+    TestRunner::assertFalse(isset($map['loop-a/index.html']) || isset($map['loop-b/index.html']), 'loops get no rule');
+    TestRunner::assertFalse(isset($map['gone/index.html']), 'missing final target dropped');
+
+    $rules = \WYSite\Tools\RootHtaccess::movedPagesRules($map);
+    TestRunner::assertContains('RewriteRule ^old(?:/(?:index\.html)?)?$ new/ [R=301,L]', $rules);
+    TestRunner::assertContains('RewriteRule ^mid(?:/(?:index\.html)?)?$ new/ [R=301,L]', $rules);
+    TestRunner::assertContains('RewriteRule ^legacy\.html$ about/ [R=301,L]', $rules);
+    TestRunner::assertContains('RewriteRule ^docs/old\.html$ docs/guide/ [R=301,L]', $rules);
+    foreach (['loop-', 'gone', 'bad', 'uote', 'ünï', 'etc', '"', ' /'] as $absent) {
+        TestRunner::assertNotContains($absent, $rules, 'must not emit ' . $absent);
+    }
+    TestRunner::assertSame('', \WYSite\Tools\RootHtaccess::movedPagesRules([]));
+});
+
+$t->test('Moved pages: stubs on disk become 301s; a new page at an old address, a deleted target and a removed stub re-sync the block', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $ht = $box['root'] . '/.htaccess';
+    $block = static fn(): string => is_file($ht) ? (string) file_get_contents($ht) : '';
+
+    $app->pages()->createPage(['title' => 'Portfolio', 'slug' => 'portfolio']);
+    TestRunner::assertFalse(is_file($ht), 'no stubs means no .htaccess is created');
+
+    $app->pages()->movePage('portfolio/index.html', 'showcase');
+    TestRunner::assertContains('# BEGIN WYSite moved-pages', $block());
+    TestRunner::assertContains('RewriteRule ^portfolio(?:/(?:index\.html)?)?$ showcase/ [R=301,L]', $block());
+
+    // Chain showcase -> gallery: the old address now points straight at the final page
+    $app->pages()->movePage('showcase/index.html', 'gallery');
+    TestRunner::assertContains('RewriteRule ^portfolio(?:/(?:index\.html)?)?$ gallery/ [R=301,L]', $block());
+    TestRunner::assertContains('RewriteRule ^showcase(?:/(?:index\.html)?)?$ gallery/ [R=301,L]', $block());
+
+    // Never shadow a real page: a page created at an old address loses its rule at once
+    $app->pages()->createPage(['title' => 'Portfolio again', 'slug' => 'portfolio']);
+    TestRunner::assertNotContains('^portfolio', $block());
+    TestRunner::assertContains('^showcase(?:/(?:index\.html)?)?$ gallery/', $block());
+    TestRunner::assertTrue(MarkerCodec::redirectTarget((string) file_get_contents($box['root'] . '/portfolio/index.html')) === null);
+
+    // Moving a page back onto its own old stub address is allowed, and the loop leaves no rule
+    $app->pages()->movePage('gallery/index.html', 'showcase');
+    TestRunner::assertNotContains('^showcase', $block());
+    TestRunner::assertContains('^gallery(?:/(?:index\.html)?)?$ showcase/', $block());
+
+    // Destination deleted: its rules are dropped; deleting a stub drops its own rule
+    $app->pages()->deletePage('showcase/index.html');
+    TestRunner::assertNotContains('RewriteRule', $block());
+    TestRunner::assertNotContains('# BEGIN WYSite moved-pages', $block());
+
+    // Other blocks and owner rules survive
+    file_put_contents($ht, "# BEGIN WordPress\nRewriteRule . /index.php [L]\n# END WordPress\n");
+    $app->pages()->createPage(['title' => 'Team', 'slug' => 'team']);
+    $app->pages()->movePage('team/index.html', 'people');
+    TestRunner::assertContains('# BEGIN WordPress', $block());
+    TestRunner::assertContains('^team(?:/(?:index\.html)?)?$ people/', $block());
+    $app->pages()->deletePage('team/index.html');
+    TestRunner::assertContains('# BEGIN WordPress', $block());
+    TestRunner::assertNotContains('moved-pages', $block());
+});
+
+$t->test('Moved pages: batch() defers to one sync; crawl-style stubs written without hooks are picked up by sync()', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $ht = $box['root'] . '/.htaccess';
+    $app->pages()->createPage(['title' => 'One', 'slug' => 'one']);
+    $app->pages()->createPage(['title' => 'Two', 'slug' => 'two']);
+    $app->movedPages()->batch(static function () use ($app, $ht): void {
+        $app->pages()->movePage('one/index.html', 'uno');
+        $app->pages()->movePage('two/index.html', 'dos');
+        TestRunner::assertFalse(is_file($ht), 'nothing written inside the batch');
+    });
+    TestRunner::assertContains('^one(?:', (string) file_get_contents($ht));
+    TestRunner::assertContains('^two(?:', (string) file_get_contents($ht));
+
+    // A stub written straight to disk (as the crawler does), then an explicit sync
+    $app->fs()->atomicWrite($box['root'] . '/wp-old.html', \WYSite\Content\PageService::redirectStubHtml('wp-old.html', 'uno/index.html', 'uno/'));
+    TestRunner::assertTrue($app->movedPages()->sync());
+    TestRunner::assertContains('RewriteRule ^wp-old\.html$ uno/ [R=301,L]', (string) file_get_contents($ht));
+});
+
+$t->test('Convert to folder URLs runs as a resumable job: N pages over many ticks, one nav/blog/301 pass, url_style becomes folder', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $root = $box['root'];
+    $app->settings()->save(['url_style' => 'flat'], false);
+    $n = 6;
+    for ($i = 1; $i <= $n; $i++) {
+        $app->pages()->createPage(['title' => "Legacy {$i}", 'slug' => "legacy-{$i}"]);
+        TestRunner::assertTrue(is_file($root . "/legacy-{$i}.html"), 'flat page created');
+    }
+    $app->pages()->createPage(['title' => 'Post One', 'slug' => 'post-one', 'kind' => 'blog-post', 'date' => '2024-01-02']);
+    $n++;
+    // A page that already has its folder twin must be skipped, not clobbered
+    mkdir($root . '/legacy-2', 0755, true);
+    file_put_contents($root . '/legacy-2/index.html', '<!doctype html><title>Twin</title><p>twin</p>');
+    $app->navigation()->syncMenu('<ul class="main-menu"><li><a href="legacy-1.html">Legacy 1</a></li><li><a href="legacy-3.html">Legacy 3</a></li></ul>');
+
+    $job = $app->jobs()->create('convert-folders', 'Convert to folder URLs', [], 'tester');
+    $ticks = 0;
+    do {
+        $view = $app->jobs()->tick($job['id'], 0.0001); // tiny deadline: one page per tick
+        $ticks++;
+        if ($ticks === 1) {
+            TestRunner::assertSame('running', $view['status']);
+            TestRunner::assertSame('flat', (string) $app->settings()->get('url_style', ''), 'url_style only changes at the end');
+            TestRunner::assertFalse(is_file($root . '/.htaccess'), 'no 301 block until the end');
+        }
+    } while (in_array($view['status'], ['queued', 'running'], true) && $ticks < 50);
+
+    TestRunner::assertSame('completed', $view['status'], (string) $view['error']);
+    TestRunner::assertTrue($ticks >= 4, "expected the work to span several ticks, got {$ticks}");
+    TestRunner::assertSame($n - 1, $view['stats']['moved']);
+    TestRunner::assertSame(1, $view['stats']['skipped']);
+    TestRunner::assertSame('folder', (string) $app->settings()->get('url_style', ''));
+
+    foreach ([1, 3, 4, 5, 6] as $i) {
+        TestRunner::assertTrue(is_file($root . "/legacy-{$i}/index.html"), "legacy-{$i}/index.html");
+        TestRunner::assertTrue(MarkerCodec::redirectTarget((string) file_get_contents($root . "/legacy-{$i}.html")) !== null, 'stub left behind');
+    }
+    TestRunner::assertContains('twin', (string) file_get_contents($root . '/legacy-2/index.html'));
+    TestRunner::assertTrue(MarkerCodec::redirectTarget((string) file_get_contents($root . '/legacy-2.html')) === null, 'skipped page untouched');
+
+    $ht = (string) file_get_contents($root . '/.htaccess');
+    TestRunner::assertContains('RewriteRule ^legacy-1\.html$ legacy-1/ [R=301,L]', $ht);
+    TestRunner::assertContains('RewriteRule ^post-one\.html$ post-one/ [R=301,L]', $ht);
+    TestRunner::assertNotContains('legacy-2', $ht);
+
+    $menu = $app->navigation()->currentMenuHtml();
+    TestRunner::assertContains('href="legacy-1/"', $menu);
+    TestRunner::assertContains('href="legacy-3/"', $menu);
+    TestRunner::assertNotContains('legacy-1.html', $menu);
+    $blog = (string) file_get_contents($root . '/blog/index.html');
+    TestRunner::assertContains('post-one/', $blog);
+    TestRunner::assertNotContains('post-one.html', $blog);
+});
+
 // Cleanup all temporary sandboxes
 foreach ($sandboxes as $dir) {
     rrmdir($dir);

@@ -42,6 +42,11 @@ final class RootHtaccess
         $pattern = '/\r?\n?' . preg_quote($begin, '/') . '.*?' . preg_quote($end, '/') . '\r?\n?/s';
         $stripped = preg_replace($pattern, "\n", $content) ?? $content;
 
+        // Removing a block from a site that has no .htaccess must not create an empty one.
+        if ($previous === null && ($rules === null || trim($rules) === '')) {
+            return true;
+        }
+
         if ($rules !== null && trim($rules) !== '') {
             $block = $begin . "\n" . trim($rules) . "\n" . $end . "\n";
             $next = $block . "\n" . ltrim($stripped);
@@ -121,5 +126,75 @@ APACHE;
         }
         $lines[] = '</IfModule>';
         return $this->setBlock('redirects', implode("\n", $lines), $probeUrl);
+    }
+
+    /**
+     * Real 301s for moved pages. `$redirects` maps a stub's file path to its final destination file path
+     * (both site-relative, e.g. ['old/index.html' => 'new/index.html', 'legacy.html' => 'about/index.html']).
+     *
+     * Relative substitutions with no RewriteBase, exactly like syncQueryRedirects(): this works for installs in a
+     * subdirectory of DocumentRoot and leaves WordPress's own RewriteBase alone. Paths outside a conservative
+     * character set are skipped, so an odd filename can never break the whole .htaccess; those pages keep
+     * working through their meta-refresh stub.
+     *
+     * @param array<string, string> $redirects
+     */
+    public function syncMovedPages(array $redirects, ?string $probeUrl = null): bool
+    {
+        $rules = self::movedPagesRules($redirects);
+        return $this->setBlock('moved-pages', $rules === '' ? null : $rules, $probeUrl);
+    }
+
+    /** @param array<string, string> $redirects stub file path => final destination file path */
+    public static function movedPagesRules(array $redirects): string
+    {
+        ksort($redirects, SORT_STRING);
+        $lines = [];
+        foreach ($redirects as $from => $to) {
+            $pattern = self::movedPagePattern((string) $from);
+            $target = self::movedPageTarget((string) $to);
+            if ($pattern === null || $target === null) {
+                continue;
+            }
+            $lines[] = '  RewriteRule ' . $pattern . ' ' . $target . ' [R=301,L]';
+        }
+        if ($lines === []) {
+            return '';
+        }
+        return implode("\n", array_merge(['<IfModule mod_rewrite.c>', '  RewriteEngine On'], $lines, ['</IfModule>']));
+    }
+
+    /** The only characters ever written into the file: no whitespace, quotes, `$`, `%`, `\`, `?` or controls. */
+    private static function isSafeRulePath(string $path): bool
+    {
+        // Segments may not start with "." so a stub's `to` can never climb out with "..".
+        return preg_match('#^[A-Za-z0-9_~-][A-Za-z0-9._~-]*(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$#D', $path) === 1;
+    }
+
+    /** Regex (no leading slash) matching every URL a stub answers for, or null when it can't be written safely. */
+    private static function movedPagePattern(string $from): ?string
+    {
+        if (!self::isSafeRulePath($from)) {
+            return null;
+        }
+        // The whitelist leaves "." as the only regex metacharacter, so escaping it is all that is needed.
+        $quote = static fn(string $s): string => str_replace('.', '\.', $s);
+        // A folder stub answers for "slug", "slug/" and "slug/index.html"; a flat stub only for its own file.
+        if (preg_match('#^(?:(.+)/)?(index\.html?)$#D', $from, $m) === 1) {
+            return $m[1] === ''
+                ? '^(?:' . $quote($m[2]) . ')?$'
+                : '^' . $quote($m[1]) . '(?:/(?:' . $quote($m[2]) . ')?)?$';
+        }
+        return preg_match('#\.html?$#i', $from) === 1 ? '^' . $quote($from) . '$' : null;
+    }
+
+    /** Public URL of the destination file, relative to the site root; the home page can't be expressed relatively. */
+    private static function movedPageTarget(string $to): ?string
+    {
+        if (!self::isSafeRulePath($to) || preg_match('#\.html?$#i', $to) !== 1) {
+            return null;
+        }
+        $url = ltrim(preg_replace('#(?:^|/)index\.html?$#i', '/', $to) ?? $to, '/');
+        return $url === '' ? null : $url;
     }
 }

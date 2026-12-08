@@ -7,7 +7,7 @@ use WYSite\App;
 
 /**
  * Registers all built-in resumable job handlers onto the unified JobRunner:
- * crawl, wp-api, wxr, adopt, apply-theme, rebuild-all, ai-theme, search-replace, security-rescan.
+ * crawl, wp-api, wxr, adopt, apply-theme, convert-folders, rebuild-all, ai-theme, search-replace, security-rescan.
  */
 final class CoreJobs
 {
@@ -27,6 +27,11 @@ final class CoreJobs
                         ? 'Published ' . count($redirects) . ' old ?p= / ?page_id= link(s) as 301 redirects in .htaccess.'
                         : 'Could not write the ?p= redirects to .htaccess (rolled back); they are kept in storage.');
                 }
+                // The crawler writes canonical-mismatch stubs straight to disk (no page hooks), so publish
+                // them, and any other moved pages, as 301s now.
+                $job = JobRunner::appendLog($job, $app->movedPages()->sync()
+                    ? 'Synced moved-page 301 redirects in .htaccess.'
+                    : 'Could not write the moved-page 301s to .htaccess (rolled back); the meta-refresh stubs still work.');
             }
             return $job;
         });
@@ -90,6 +95,73 @@ final class CoreJobs
                 $job['phase'] = 'Completed';
                 $job['stats'] = ['theme' => $themeId, 'updated' => $st['updated'], 'backup_id' => $st['backup_id']];
                 $job['summary'] = sprintf('Applied theme "%s" to %d adopted page(s) (standalone pages left untouched). Backup: %s.', $themeId, $st['updated'], $st['backup_id']);
+                $job = JobRunner::appendLog($job, $job['summary']);
+            }
+            return $job;
+        });
+
+        // 5b. Resumable "Convert to folder URLs" (about.html -> about/index.html, old URL left as a redirect stub)
+        $runner->registerHandler('convert-folders', static function (array $job, float $deadline) use ($app): array {
+            $st = $job['state'];
+            if (empty($st['initialized'])) {
+                $backupId = $app->backups()->create('convert-folder-urls');
+                $st = [
+                    'initialized' => true,
+                    'backup_id' => $backupId,
+                    'pages' => $app->pages()->flatPagesToConvert(),
+                    'cursor' => 0,
+                    'moved' => 0,
+                    'skipped' => 0,
+                    'links' => [],
+                    'details' => [],
+                ];
+                $job = JobRunner::appendLog($job, 'Backup ' . $backupId . ' created.');
+            }
+
+            $job['phase'] = 'Moving pages into folders…';
+            $list = (array) $st['pages'];
+            $total = count($list);
+
+            // The backup covers undo, so skip per-page revisions; the 301 block is synced once at the end.
+            // Always move at least one page per tick so a very short deadline still makes progress.
+            $app->movedPages()->batch(static function () use ($app, &$st, $list, $total, $deadline): void {
+                $app->fs()->withoutRevisions(static function () use ($app, &$st, $list, $total, $deadline): void {
+                    $done = 0;
+                    while ($st['cursor'] < $total && ($done === 0 || microtime(true) < $deadline)) {
+                        $res = $app->pages()->convertFlatPage((string) $list[$st['cursor']]);
+                        $st['cursor']++;
+                        $done++;
+                        if ($res['moved']) {
+                            $st['moved']++;
+                            $st['links'][$res['old_url']] = $res['new_url'];
+                        } else {
+                            $st['skipped']++;
+                        }
+                        if (count($st['details']) < 200) {
+                            $st['details'][] = $res['detail'];
+                        }
+                    }
+                });
+            }, false);
+
+            $job['state'] = $st;
+            $job['processed'] = (int) $st['cursor'];
+            $job['total'] = max(1, $total);
+
+            if ($st['cursor'] >= $total) {
+                $job['phase'] = 'Updating menu, blog and redirects…';
+                $app->pages()->finishFolderConversion((array) $st['links']);
+                $synced = $app->movedPages()->sync();
+                $job['status'] = 'completed';
+                $job['phase'] = 'Completed';
+                $job['stats'] = ['moved' => $st['moved'], 'skipped' => $st['skipped'], 'backup_id' => $st['backup_id']];
+                $job['summary'] = sprintf(
+                    'Converted %d flat page(s) to folder URLs (%d skipped). Old URLs redirect%s. Backup: %s.',
+                    $st['moved'],
+                    $st['skipped'],
+                    $synced ? ' with 301s' : ' via meta-refresh stubs',
+                    $st['backup_id']
+                );
                 $job = JobRunner::appendLog($job, $job['summary']);
             }
             return $job;

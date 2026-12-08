@@ -496,10 +496,37 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
           </li>
         <?php endforeach; ?>
       </ul>
-      <div class="ws-small ws-faint">
-        Version: <strong><?= h((string) ($relInfo['version'] ?? '2.0.0')) ?></strong>
-        · PHP <?= h(PHP_VERSION) ?>
-      </div>
+      <div class="ws-small ws-faint">PHP <?= h(PHP_VERSION) ?></div>
+    </section>
+
+    <section class="ws-card ws-stack">
+      <h2>Updates</h2>
+      <p class="ws-small" style="margin:0;">
+        Installed: <strong><?= h((string) ($relInfo['version'] ?? '2.0.0')) ?></strong>
+        · build <code><?= h((string) ($relInfo['build'] ?? 'dev')) ?></code>
+        <?php if (!empty($relInfo['date'])): ?>· <?= h((string) $relInfo['date']) ?><?php endif; ?>
+      </p>
+      <?php if (!empty($data['update_is_git'])): ?>
+        <p class="ws-small ws-muted" style="margin:0;">This is a Git checkout &mdash; update with <code>git pull</code>. The dashboard updater is disabled so it cannot overwrite your working tree.</p>
+      <?php else: ?>
+        <p class="ws-small ws-muted" style="margin:0;">Updates are checksum-verified and never touch your pages, uploads, templates or user data. A rollback copy is kept automatically.</p>
+        <div class="ws-row">
+          <form method="post" action="<?= h($appUrl . '/index.php?action=settings-update-check') ?>">
+            <?= $csrfField ?>
+            <button type="submit" class="ws-btn ws-btn--sm">Check for updates</button>
+          </form>
+          <form method="post" action="<?= h($appUrl . '/index.php?action=settings-update-apply') ?>" data-ws-confirm="Download and install the latest WYSite release? Your content is not changed, and you can roll back afterwards.">
+            <?= $csrfField ?>
+            <button type="submit" class="ws-btn ws-btn--sm ws-btn--primary">Install update</button>
+          </form>
+          <?php if (!empty($data['update_has_rollback'])): ?>
+            <form method="post" action="<?= h($appUrl . '/index.php?action=settings-update-rollback') ?>" data-ws-confirm="Roll back the last update? Program files return to their previous versions and files the update added are removed.">
+              <?= $csrfField ?>
+              <button type="submit" class="ws-btn ws-btn--sm ws-btn--danger-outline">Roll back last update</button>
+            </form>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
     </section>
 
     <section class="ws-card ws-stack">

@@ -16,10 +16,19 @@ use ZipArchive;
  */
 final class Updater
 {
-    private const DEFAULT_REPO = 'ehewlett3/WYSite';
-    private const DEFAULT_BRANCH = 'main';
+    private const DEFAULT_REPO = 'ehewlett3/WYSiteIWYG';
+    // The 2.x line lives on `v2` until it is merged; switch this to 'main' at that point.
+    // (`main` still carries 1.x releases, which the major-version guard would refuse anyway.)
+    private const DEFAULT_BRANCH = 'v2';
+    /** Rollback-archive entry listing files the update created, so rollback can delete them. */
+    private const ADDED_MANIFEST = '.wysite-added.json';
 
     private readonly string $backupsDir;
+    /**
+     * @var array<string, mixed> storage/config.php (shipped defaults, replaced by every update) overlaid
+     *      with storage/config.local.php (the owner's overrides, never shipped): update_repository, update_branch
+     */
+    private readonly array $config;
 
     public function __construct(
         private readonly Filesystem $fs,
@@ -27,6 +36,14 @@ final class Updater
         private readonly HttpClient $http,
         string $storageDir,
     ) {
+        // Read here rather than injected: keeps the service wiring in App unchanged.
+        $config = [];
+        foreach (['config.php', 'config.local.php'] as $name) {
+            $cfgPath = rtrim($storageDir, '/') . '/' . $name;
+            $cfg = is_file($cfgPath) ? require $cfgPath : [];
+            $config = array_merge($config, is_array($cfg) ? $cfg : []);
+        }
+        $this->config = $config;
         $this->backupsDir = rtrim($storageDir, '/') . '/updates/backups';
     }
 
@@ -40,14 +57,52 @@ final class Updater
                 return $decoded;
             }
         }
-        return ['version' => '2.0.0', 'build' => 'dev', 'date' => '', 'is_git' => is_dir($this->paths->rootPath() . '/.git')];
+        return ['version' => '2.0.0', 'build' => 'dev', 'date' => '', 'is_git' => $this->isGitCheckout()];
+    }
+
+    public function isGitCheckout(): bool
+    {
+        return is_dir($this->paths->rootPath() . '/.git');
+    }
+
+    public function hasRollback(): bool
+    {
+        return $this->rollbackArchives() !== [];
+    }
+
+    /** @return array{repository: string, branch: string} environment wins over config.php, then defaults */
+    public function source(): array
+    {
+        $repo = (string) (getenv('WYSITE_UPDATE_REPOSITORY') ?: ($this->config['update_repository'] ?? self::DEFAULT_REPO));
+        $branch = (string) (getenv('WYSITE_UPDATE_BRANCH') ?: ($this->config['update_branch'] ?? self::DEFAULT_BRANCH));
+        // These go straight into a URL path, so keep them to plain GitHub name characters.
+        if (!preg_match('#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $repo) || !preg_match('#^[A-Za-z0-9_./-]+$#', $branch) || str_contains($branch, '..')) {
+            throw new RuntimeException('Invalid update repository or branch configuration.');
+        }
+        return ['repository' => $repo, 'branch' => $branch];
+    }
+
+    private static function major(string $version): int
+    {
+        return (int) $version;
+    }
+
+    /** Refuse a release from another major line: a 1.x zip over 2.x would destroy the site. */
+    public function assertCompatibleVersion(string $releaseVersion): void
+    {
+        $installed = (string) ($this->installedInfo()['version'] ?? '2.0.0');
+        if (!preg_match('/^\d+\./', $releaseVersion) || self::major($releaseVersion) !== self::major($installed)) {
+            throw new RuntimeException(
+                'Refusing to install release ' . ($releaseVersion === '' ? '(unknown version)' : $releaseVersion)
+                . ' over installed ' . $installed . ': its major version differs, and installing it would break this site.'
+            );
+        }
     }
 
     /** @return array<string, mixed> */
     public function checkLatest(): array
     {
-        $repo = getenv('WYSITE_UPDATE_REPOSITORY') ?: self::DEFAULT_REPO;
-        $branch = getenv('WYSITE_UPDATE_BRANCH') ?: self::DEFAULT_BRANCH;
+        ['repository' => $repo, 'branch' => $branch] = $this->source();
         $url = 'https://raw.githubusercontent.com/' . $repo . '/' . $branch . '/dist/latest.json';
         $res = $this->http->request($url, ['timeout' => 10, 'max_bytes' => 262144]);
         if (!$res['ok']) {
@@ -59,6 +114,8 @@ final class Updater
         }
         $installed = $this->installedInfo();
         $latest['update_available'] = ($installed['build'] ?? '') !== $latest['build'];
+        $latest['compatible'] = preg_match('/^\d+\./', (string) ($latest['version'] ?? '')) === 1
+            && self::major((string) $latest['version']) === self::major((string) ($installed['version'] ?? '2.0.0'));
         $latest['zip_url'] = 'https://raw.githubusercontent.com/' . $repo . '/' . $branch . '/dist/wysite.zip';
         return $latest;
     }
@@ -70,7 +127,7 @@ final class Updater
      */
     public function applyZip(string $zipPath, ?string $expectedSha256 = null): array
     {
-        if (is_dir($this->paths->rootPath() . '/.git') && !defined('WYSITE_TEST_HARNESS')) {
+        if ($this->isGitCheckout() && !defined('WYSITE_TEST_HARNESS')) {
             throw new RuntimeException('Refusing to overwrite a Git checkout. Use git pull instead.');
         }
         if (!class_exists(ZipArchive::class)) {
@@ -90,6 +147,12 @@ final class Updater
         if ($zip->open($zipPath) !== true) {
             throw new RuntimeException('Unable to open update ZIP.');
         }
+        try {
+            $this->assertReleaseZip($zip);
+        } catch (RuntimeException $e) {
+            $zip->close();
+            throw $e;
+        }
 
         $backupId = gmdate('Ymd-His') . '-' . bin2hex(random_bytes(3));
         $this->fs->ensureDirectory($this->backupsDir, true);
@@ -102,6 +165,7 @@ final class Updater
 
         $editRoot = $this->paths->editPath();
         $replaced = 0;
+        $added = [];
 
         try {
             for ($i = 0; $i < $zip->numFiles; $i++) {
@@ -125,6 +189,8 @@ final class Updater
                     if (is_string($previous)) {
                         $backupZip->addFromString($rel, $previous);
                     }
+                } else {
+                    $added[] = $rel;
                 }
                 $contents = $zip->getFromIndex($i);
                 if (is_string($contents)) {
@@ -132,29 +198,47 @@ final class Updater
                     $replaced++;
                 }
             }
+        } finally {
+            // Close the backup even if a write failed midway, so a half-applied update can still be rolled back.
+            $backupZip->addFromString(self::ADDED_MANIFEST, json_encode($added, JSON_UNESCAPED_SLASHES) ?: '[]');
             $backupZip->close();
             @chmod($backupPath, 0600);
-        } finally {
             $zip->close();
         }
 
         // Keep only the last 3 rollback zips
-        $zips = glob($this->backupsDir . '/*.zip') ?: [];
-        rsort($zips, SORT_STRING);
-        foreach (array_slice($zips, 3) as $old) {
+        foreach (array_slice($this->rollbackArchives(), 3) as $old) {
             @unlink($old);
         }
 
         return ['replaced' => $replaced, 'backup_id' => $backupId];
     }
 
-    public function rollback(): int
+    /** @return list<string> rollback archives, newest first */
+    private function rollbackArchives(): array
     {
         $zips = glob($this->backupsDir . '/*.zip') ?: [];
+        rsort($zips, SORT_STRING);
+        return $zips;
+    }
+
+    private function assertReleaseZip(ZipArchive $zip): void
+    {
+        // Without the app entry point this is not a WYSite 2.x release (the 1.x layout has none).
+        if ($zip->locateName('edit/src/App.php') === false) {
+            throw new RuntimeException('This archive is not a WYSite 2.x release (edit/src/App.php is missing); nothing was changed.');
+        }
+        $manifest = json_decode((string) $zip->getFromName('edit/src/release.json'), true);
+        $this->assertCompatibleVersion(is_array($manifest) ? (string) ($manifest['version'] ?? '') : '');
+    }
+
+    /** Roll back the newest archive; returns files restored plus files removed. */
+    public function rollback(): int
+    {
+        $zips = $this->rollbackArchives();
         if ($zips === []) {
             throw new RuntimeException('No update rollback backups found.');
         }
-        rsort($zips, SORT_STRING);
         $latest = $zips[0];
         $zip = new ZipArchive();
         if ($zip->open($latest) !== true) {
@@ -168,15 +252,37 @@ final class Updater
                 if ($rel === '' || str_ends_with($rel, '/') || str_contains($rel, '..')) {
                     continue;
                 }
+                if ($rel === self::ADDED_MANIFEST) {
+                    continue;
+                }
                 $raw = $zip->getFromIndex($i);
                 if (is_string($raw)) {
                     $this->fs->atomicWrite($editRoot . '/' . $rel, $raw);
                     $restored++;
                 }
             }
+            $restored += $this->removeAddedFiles($zip, $editRoot);
         } finally {
             $zip->close();
         }
+        // Consumed: the next rollback steps back to the update before this one.
+        @unlink($latest);
         return $restored;
+    }
+
+    /** Delete files the rolled-back update created; returns how many were removed. */
+    private function removeAddedFiles(ZipArchive $zip, string $editRoot): int
+    {
+        $list = json_decode((string) $zip->getFromName(self::ADDED_MANIFEST), true);
+        $removed = 0;
+        foreach (is_array($list) ? $list : [] as $rel) {
+            if (!is_string($rel) || $rel === '' || str_contains($rel, '..') || str_starts_with($rel, '/')) {
+                continue;
+            }
+            if (is_file($editRoot . '/' . $rel) && @unlink($editRoot . '/' . $rel)) {
+                $removed++;
+            }
+        }
+        return $removed;
     }
 }

@@ -241,9 +241,76 @@ final class WorkspaceController
                 'checks' => $tab === 'system' ? $app->systemCheck()->run($app->absoluteAppUrl()) : null,
                 'audit' => $tab === 'system' ? $app->audit()->recent(60) : [],
                 'installed_release' => $tab === 'system' ? $app->updater()->installedInfo() : [],
+                'update_is_git' => $tab === 'system' && $app->updater()->isGitCheckout(),
+                'update_has_rollback' => $tab === 'system' && $app->updater()->hasRollback(),
             ];
             return Response::html($app->view()->render('settings/index', $data, $user, 'settings', 'Settings — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'user']);
+
+        // ---- Updater (admin only). Errors become Flash messages, never 500s. ----
+        $systemTab = $app->appUrl() . '/index.php?action=settings&tab=system';
+
+        $router->add('settings-update-check', static function (Request $req, ?array $user) use ($app, $systemTab): Response {
+            try {
+                $latest = $app->updater()->checkLatest();
+                $label = 'Latest release: ' . (string) ($latest['version'] ?? '?') . ' (build ' . (string) $latest['build']
+                    . (!empty($latest['date']) ? ', ' . (string) $latest['date'] : '') . '). ';
+                if (!$latest['compatible']) {
+                    Flash::warning($label . 'It is a different major version and cannot be installed over this site.');
+                } elseif ($latest['update_available']) {
+                    Flash::info($label . 'An update is available.');
+                } else {
+                    Flash::success($label . 'You are up to date.');
+                }
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($systemTab);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-update-apply', static function (Request $req, ?array $user) use ($app, $systemTab): Response {
+            $tmp = $app->storageDir() . '/update-' . bin2hex(random_bytes(6)) . '.zip';
+            try {
+                $updater = $app->updater();
+                if ($updater->isGitCheckout()) {
+                    throw new \RuntimeException('This is a Git checkout; update with git pull instead.');
+                }
+                $latest = $updater->checkLatest();
+                // Refuse before downloading; applyZip() re-checks against the zip's own manifest.
+                $updater->assertCompatibleVersion((string) ($latest['version'] ?? ''));
+                if (!$latest['update_available']) {
+                    Flash::info('Already up to date (build ' . (string) $latest['build'] . ').');
+                    return Response::redirect($systemTab);
+                }
+                $dl = $app->http()->downloadToFile((string) $latest['zip_url'], $tmp, 60);
+                if (!$dl['ok']) {
+                    throw new \RuntimeException('Could not download the update (' . $dl['error'] . ').');
+                }
+                $result = $updater->applyZip($tmp, (string) $latest['sha256']);
+                $app->audit()->record($user['username'], 'settings-update-apply', (string) $latest['build'], [
+                    'version' => $latest['version'] ?? '',
+                    'replaced' => $result['replaced'],
+                    'backup_id' => $result['backup_id'],
+                ], $req->clientIp());
+                Flash::success('Updated to build ' . (string) $latest['build'] . ': ' . $result['replaced'] . ' file(s) replaced. You can roll back from this page.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            } finally {
+                @unlink($tmp);
+            }
+            return Response::redirect($systemTab);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-update-rollback', static function (Request $req, ?array $user) use ($app, $systemTab): Response {
+            try {
+                $n = $app->updater()->rollback();
+                $app->audit()->record($user['username'], 'settings-update-rollback', 'update', ['files' => $n], $req->clientIp());
+                Flash::success('Rolled back the last update (' . $n . ' file(s) restored or removed).');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($systemTab);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('settings-save-site', static function (Request $req, ?array $user) use ($app): Response {
             $excludeRaw = trim($req->inputString('exclude_paths'));

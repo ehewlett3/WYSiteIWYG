@@ -39,7 +39,17 @@ php edit/cli.php rebuild
 php edit/cli.php dedupe
 php edit/cli.php rescan --apply
 php edit/cli.php plugins list
+php edit/cli.php update check
 ```
+
+## Updates
+
+Administrators update from **Settings → System → Updates**: **Check for updates** shows the latest version, build and date; **Install update** downloads the release, verifies its SHA-256 checksum and installs it; **Roll back last update** restores the previous program files and removes any files the update added. Pages, uploads, templates, themes' customizations and user data are never touched, and the last three rollback archives are kept in `edit/storage/updates/backups/`.
+
+- Safety checks: a release with a different major version than the installed one (for example a 1.x release), or a zip without `edit/src/App.php`, is refused before anything is changed.
+- A Git checkout (a `.git` folder in the site root) is never overwritten; the screen says to `git pull` instead.
+- The CLI does the same: `php edit/cli.php update check|apply|rollback`.
+- The update source defaults to `ehewlett3/WYSiteIWYG`, branch `v2`. Override it with `update_repository` / `update_branch` in `edit/storage/config.local.php` (create it as `<?php return ['update_branch' => 'main'];`; updates never touch it), or the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables (which win).
 
 ## Documentation
 

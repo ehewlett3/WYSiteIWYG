@@ -75,6 +75,10 @@ WYSite lazily runs scheduled publishing when you open the Studio, or you can run
 */5 * * * * /usr/bin/php /path/to/webroot/edit/cli.php cron >/dev/null 2>&1
 ```
 
+## Updating an Existing Install
+
+Use **Settings → System → Updates** (or `php edit/cli.php update apply`). The updater downloads `dist/wysite.zip` from the configured repository/branch (`update_repository` / `update_branch` in `edit/storage/config.local.php`; the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables override them), verifies the SHA-256 from `dist/latest.json`, and refuses a different major version, a zip without `edit/src/App.php`, and any site root that is a Git checkout. Before overwriting, the old contents go into `edit/storage/updates/backups/<id>.zip` together with a list of files the update adds; **Roll back last update** (or `update rollback`) restores them and deletes the added files. The last three archives are kept. Downloads need outbound HTTPS to `raw.githubusercontent.com` and the PHP `zip` extension. To update by hand, unzip a release over `/edit/`; storage, templates and your content are not in the zip.
+
 ## Building a Release Archive
 
 To package a clean drop-in `dist/wysite.zip` and `dist/latest.json`:

@@ -963,6 +963,116 @@ $t->test('Zero-DB PluginManager & Masonry Gallery plugin: enable, render embed, 
     TestRunner::assertTrue($found !== null && $found['used_by'] !== [], 'Gallery photo must be protected as used media');
 });
 
+$t->test('Updater: check, version/App.php guards, apply then rollback restores files and removes added ones', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $edit = $box['root'] . '/edit';
+    $zipPath = $box['root'] . '/release.zip';
+
+    // Builds a release zip; $files maps archive path => contents.
+    $mkZip = static function (array $files) use ($zipPath): string {
+        @unlink($zipPath);
+        $z = new ZipArchive();
+        $z->open($zipPath, ZipArchive::CREATE);
+        foreach ($files as $name => $body) {
+            $z->addFromString($name, $body);
+        }
+        $z->close();
+        return $zipPath;
+    };
+    $release = static fn(string $version): string => json_encode(['version' => $version, 'build' => 'b' . $version]);
+
+    // Config keys choose the update source; the default repository is the real one.
+    TestRunner::assertSame('ehewlett3/WYSiteIWYG', $app->updater()->source()['repository']);
+    TestRunner::assertSame('v2', $app->updater()->source()['branch']);
+    // Owner overrides live in config.local.php (never shipped), so updates can still replace config.php.
+    file_put_contents($edit . '/storage/config.local.php', "<?php return ['update_repository' => 'acme/site', 'update_branch' => 'next'];\n");
+    $custom = new \WYSite\Tools\Updater($app->fs(), $app->paths(), $app->http(), $edit . '/storage');
+    TestRunner::assertSame(['repository' => 'acme/site', 'branch' => 'next'], $custom->source());
+    @unlink($edit . '/storage/config.local.php');
+
+    // check: update available, then up to date
+    SsrfGuard::allowTestLoopbackPorts([]);
+    $manifest = ['version' => '2.1.0', 'build' => 'newbuild', 'date' => '2027-01-01T00:00:00Z', 'sha256' => str_repeat('a', 64)];
+    HttpClient::setTestTransport(static function (string $url) use (&$manifest): array {
+        return ['status' => 200, 'headers' => ['content-type' => 'application/json'], 'body' => json_encode($manifest)];
+    });
+    try {
+        $latest = $app->updater()->checkLatest();
+        TestRunner::assertTrue($latest['update_available'], 'different build means update available');
+        TestRunner::assertTrue($latest['compatible']);
+        TestRunner::assertContains('/v2/dist/wysite.zip', $latest['zip_url']);
+        $manifest['build'] = (string) $app->updater()->installedInfo()['build'];
+        TestRunner::assertFalse($app->updater()->checkLatest()['update_available'], 'same build means up to date');
+        $manifest['version'] = '1.9.0';
+        TestRunner::assertFalse($app->updater()->checkLatest()['compatible'], '1.x manifest is incompatible');
+    } finally {
+        HttpClient::setTestTransport(null);
+    }
+
+    // guards: nothing may change on refusal
+    file_put_contents($edit . '/src-probe.txt', 'old');
+    $refused = static function (string $zip, string $needle) use ($app): void {
+        try {
+            $app->updater()->applyZip($zip);
+            TestRunner::assertTrue(false, 'applyZip should have refused');
+        } catch (RuntimeException $e) {
+            TestRunner::assertContains($needle, $e->getMessage());
+        }
+    };
+    $refused($mkZip(['edit/src/App.php' => '<?php', 'edit/src/release.json' => $release('1.9.0'), 'edit/src-probe.txt' => 'new']), 'major version');
+    $refused($mkZip(['edit/index.php' => '<?php', 'edit/src/release.json' => $release('2.1.0'), 'edit/src-probe.txt' => 'new']), 'edit/src/App.php');
+    TestRunner::assertSame('old', file_get_contents($edit . '/src-probe.txt'));
+    TestRunner::assertFalse(is_dir($edit . '/storage/updates/backups') && glob($edit . '/storage/updates/backups/*.zip') !== [], 'refusals leave no backup');
+
+    // apply, then rollback
+    $good = $mkZip([
+        'edit/src/App.php' => '<?php // new',
+        'edit/src/release.json' => $release('2.1.0'),
+        'edit/src-probe.txt' => 'new',
+        'edit/added-by-update.txt' => 'added',
+        'edit/storage/users.local.json' => 'must not be touched',
+    ]);
+    TestRunner::assertFalse($app->updater()->hasRollback());
+    $sha = hash_file('sha256', $good);
+    $res = $app->updater()->applyZip($good, $sha);
+    TestRunner::assertSame(4, $res['replaced']);
+    TestRunner::assertSame('new', file_get_contents($edit . '/src-probe.txt'));
+    TestRunner::assertTrue(is_file($edit . '/added-by-update.txt'));
+    TestRunner::assertFalse(is_file($edit . '/storage/users.local.json'));
+    TestRunner::assertTrue($app->updater()->hasRollback());
+
+    $app->updater()->rollback();
+    TestRunner::assertSame('old', file_get_contents($edit . '/src-probe.txt'), 'rollback restores old contents');
+    TestRunner::assertFalse(is_file($edit . '/added-by-update.txt'), 'rollback removes files the update added');
+    TestRunner::assertFalse($app->updater()->hasRollback(), 'a used archive is consumed');
+
+    // checksum mismatch is refused; only the newest 3 archives are kept
+    try {
+        $app->updater()->applyZip($good, str_repeat('0', 64));
+        TestRunner::assertTrue(false, 'bad checksum should be refused');
+    } catch (RuntimeException $e) {
+        TestRunner::assertContains('checksum', $e->getMessage());
+    }
+    for ($i = 0; $i < 5; $i++) {
+        usleep(1100000);
+        $app->updater()->applyZip($good);
+    }
+    TestRunner::assertSame(3, count(glob($edit . '/storage/updates/backups/*.zip') ?: []));
+});
+
+$t->test('Settings updater routes are POST + admin + CSRF', static function () use ($newBox): void {
+    $box = $newBox();
+    $router = new Router();
+    WorkspaceController::register($router, $box['app']);
+    foreach (['settings-update-check', 'settings-update-apply', 'settings-update-rollback'] as $name) {
+        $def = $router->routes()[$name];
+        TestRunner::assertSame(['POST'], $def['methods'], $name);
+        TestRunner::assertSame('admin', $def['auth'], $name);
+        TestRunner::assertTrue($def['csrf'], $name);
+    }
+});
+
 // Cleanup all temporary sandboxes
 foreach ($sandboxes as $dir) {
     rrmdir($dir);

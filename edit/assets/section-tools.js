@@ -16,6 +16,22 @@ const STYLE_PROPS = [
 export function createSectionTools({ context, apiPost, apiGet, toast, openModal, isEditorChrome, computeCleanDomPath, onEditSection }) {
   let active = false;
   let selected = null;
+  // Whether the selected element had a class attribute before Arrange marked it: unmarking must not leave
+  // class="" behind on an element that had none (it would be saved into the page).
+  let selectedHadClass = false;
+
+  function stripToolClass(el, hadClassAttr) {
+    el.classList.remove("ws-arrange-selected");
+    if (!hadClassAttr && el.getAttribute("class") === "") el.removeAttribute("class");
+  }
+
+  /** innerHTML without the Arrange selection marker, which must never reach a saved file. */
+  function cleanInnerHtml(container) {
+    if (!container.querySelector(".ws-arrange-selected")) return container.innerHTML;
+    const copy = container.cloneNode(true);
+    copy.querySelectorAll(".ws-arrange-selected").forEach((el) => stripToolClass(el, selectedHadClass));
+    return copy.innerHTML;
+  }
   let bar = null;
   let drawer = null;
   const undoStack = new Map(); // scopeKey -> [html snapshots]
@@ -50,7 +66,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
       return apiPost("save-block", {
         path: context.pageKey,
         name: blockName,
-        html: slot.innerHTML,
+        html: cleanInnerHtml(slot),
         baseHash: context.fileHash,
       }).then((data) => {
         context.fileHash = data.hash;
@@ -65,7 +81,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
       scope: "page",
       domPath: computeCleanDomPath(parent),
       baseHash: context.fileHash,
-      html: parent.innerHTML,
+      html: cleanInnerHtml(parent),
     }).then((data) => {
       context.fileHash = data.hash;
     });
@@ -76,7 +92,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
     const container = slot || anchorEl.parentElement || document.body;
     const key = slot ? `block:${slot.dataset.wsSlot}` : `dom:${computeCleanDomPath(container)}`;
     const list = undoStack.get(key) || [];
-    list.push({ container, html: container.innerHTML });
+    list.push({ container, html: cleanInnerHtml(container) });
     if (list.length > 30) list.shift();
     undoStack.set(key, list);
   }
@@ -95,13 +111,14 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
   }
 
   function selectElement(el) {
-    if (selected) selected.classList.remove("ws-arrange-selected");
+    if (selected) stripToolClass(selected, selectedHadClass);
     selected = el;
     if (!el) {
       bar?.remove();
       bar = null;
       return;
     }
+    selectedHadClass = el.hasAttribute("class");
     el.classList.add("ws-arrange-selected");
     renderBar();
   }
@@ -152,7 +169,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
     addBtn("Duplicate", async () => {
       snapshotBeforeMutate(selected);
       const clone = selected.cloneNode(true);
-      clone.classList.remove("ws-arrange-selected");
+      stripToolClass(clone, selectedHadClass);
       dedupeDomIds(clone, document);
       selected.insertAdjacentElement("afterend", clone);
       try {
@@ -188,7 +205,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
 
     addBtn("Copy", () => {
       const clone = selected.cloneNode(true);
-      clone.classList.remove("ws-arrange-selected");
+      stripToolClass(clone, selectedHadClass);
       const styles = captureStylesForElement(selected);
       localStorage.setItem(CLIPBOARD_KEY, JSON.stringify({ html: clone.outerHTML, styles, from: context.pagePath }));
       toast("Copied section (with original styles captured).");
@@ -245,7 +262,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
       });
       if (!res?.confirmed || !res.value) return;
       const clone = selected.cloneNode(true);
-      clone.classList.remove("ws-arrange-selected");
+      stripToolClass(clone, selectedHadClass);
       try {
         await apiPost("component-save", {
           name: res.value,

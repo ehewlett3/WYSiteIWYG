@@ -33,7 +33,7 @@ export default async function ({ browser, site }) {
   if (!saved.includes('id="c1-2"') || !saved.includes('for="f1-2"')) problems.push({ check: "the duplicate is saved to the file", saved });
   // KNOWN BUG: persistScope() saves the parent's innerHTML while the original card is still selected, so the tool's
   // "ws-arrange-selected" class is written into the page.
-  if (saved.includes("ws-arrange")) problems.push({ known: "arrange-class-leak", check: "no Arrange tool classes are written to the file after Duplicate", card: saved.match(/<div class="card[^"]*" id="c1">/)?.[0] });
+  if (saved.includes("ws-arrange")) problems.push({ check: "no Arrange tool classes are written to the file after Duplicate", card: saved.match(/<div class="card[^"]*" id="c1">/)?.[0] });
 
   await page.click("#c1-2", { position: { x: 3, y: 3 } });
   await press("↑ Up");
@@ -77,7 +77,6 @@ export default async function ({ browser, site }) {
     const reloaded = await page.$eval(`.${scope}`, (el) => getComputedStyle(el).backgroundColor).catch(() => null);
     if (reloaded !== "rgb(240, 200, 100)") {
       problems.push({
-        known: "standalone-paste-css-not-linked",
         check: "a card pasted with its original look still has that look after reload (page links wysite-components.css)",
         backgroundColor: reloaded,
         linksComponentsCss: plain.includes("wysite-components.css"),

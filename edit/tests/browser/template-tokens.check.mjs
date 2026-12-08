@@ -1,6 +1,10 @@
 // Shared-template edits must never overwrite {{TOKENS}}. The editor submits the rendered element, so saving the
-// page title (<h1>{{TITLE}}</h1>) used to write this page's title into the shared template and every page of that
-// kind got the same <h1>. Now such a save is refused: nothing on disk may change and the editor must say why.
+// page title (<h1>{{TITLE}}</h1>) as a shared theme section used to write this page's title into the shared
+// template, and every page of that kind got the same <h1>.
+//
+// Now the preview marks such elements as fields: the title is renamed in place (only this page's details change),
+// the footer and other token-bearing parts are read-only with a pointer to where they are edited, and a hand-made
+// template-scope save of the title is still refused by the server.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { watchPage } from "./lib.mjs";
@@ -20,7 +24,7 @@ function snapshot(site, dir) {
 
 export default async function ({ browser, site }) {
   const problems = [];
-  const pagesBefore = { about: site.read(site.seed.about), contact: site.read(site.seed.contact), home: site.read(site.seed.home) };
+  const pagesBefore = { contact: site.read(site.seed.contact), home: site.read(site.seed.home) };
   const templatesBefore = { ...snapshot(site, "edit/templates"), ...snapshot(site, "edit/themes") };
 
   const context = await site.loginContext(browser);
@@ -29,23 +33,49 @@ export default async function ({ browser, site }) {
   await page.goto(site.previewUrl(site.seed.about));
   await page.waitForFunction(() => window.WYSITE_PREVIEW_CONTEXT !== undefined);
 
-  await page.click('[data-ws-mode="select"]');
-  await page.click("main h1");
-  await page.waitForSelector(".ws-modal");
-  await page.click('.ws-modal button:text-is("Edit shared section")');
-  await page.waitForSelector(".pm-dropin");
-  await page.click("main h1");
+  const marks = await page.evaluate(() => ({
+    h1: document.querySelector("main h1")?.getAttribute("data-wysite-field"),
+    h1Tid: document.querySelector("main h1")?.hasAttribute("data-wysite-tid"),
+    footer: document.querySelector("footer")?.getAttribute("data-wysite-field"),
+  }));
+  if (marks.h1 !== "title" || marks.h1Tid) problems.push({ check: "the page title is a title field, not a shared template element", marks });
+  if (marks.footer !== "footer") problems.push({ check: "the footer is marked as a read-only footer field", marks });
+
+  // Edit mode: double-click the title, rename it, press Enter.
+  await page.dblclick("main h1");
+  await page.waitForSelector("main h1.ws-title-editing");
   await page.keyboard.press("End");
   await page.keyboard.type(" CHANGED");
-  await page.click(".pm-btn--save");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => !document.querySelector("main h1.ws-title-editing"));
+  await page.waitForFunction(() => /Saved page title/.test(document.getElementById("ws-toast-stack")?.textContent ?? ""));
 
-  // Either the server refuses (the editor stays open with the reason) or the save is a no-op; what matters is the disk.
-  await page.waitForFunction(() => document.querySelector(".pm-popover--error, .ws-toast--error") || !document.querySelector(".pm-dropin"));
-  const message = await page.evaluate(() => (document.querySelector(".pm-popover--error") || document.querySelector(".ws-toast--error"))?.textContent ?? "");
-  if (!/every adopted page/i.test(message)) problems.push({ check: "the editor explains why the shared title cannot be saved", message });
+  const about = site.read(site.seed.about);
+  if (!/<h1>[^<]* CHANGED<\/h1>/.test(about)) problems.push({ check: "the new title is in the About page's <h1>" });
+  if (!/<title>[^<]* CHANGED/.test(about)) problems.push({ check: "the new title is in the About page's <title>" });
+  if (!/WYSITE:META[^>]*title="[^"]* CHANGED"/.test(about)) problems.push({ check: "the new title is in the About page's details" });
 
-  for (const [name, path] of [["about", site.seed.about], ["contact", site.seed.contact], ["home", site.seed.home]]) {
-    if (site.read(path) !== pagesBefore[name]) problems.push({ check: `${path} is unchanged by the refused title edit` });
+  // Select mode: the footer is read-only and says where it is edited; nothing opens.
+  await page.click('[data-ws-mode="select"]');
+  await page.click("footer");
+  await page.waitForFunction(() => /Settings → Site/.test(document.getElementById("ws-toast-stack")?.textContent ?? ""));
+  if (await page.$(".ws-modal, .pm-dropin")) problems.push({ check: "clicking the footer opens no editor" });
+
+  // A hand-made shared-template save of the title element is refused, and nothing changes.
+  const ctx = await page.evaluate(() => window.WYSITE_PREVIEW_CONTEXT);
+  const res = await context.request.post(`${site.url}/edit/index.php?action=save-selection`, {
+    data: {
+      csrfToken: ctx.csrfToken, path: ctx.pageKey, scope: "template", tag: "h1",
+      domPath: "html:1 > body:1 > main:1 > div:1 > header:1 > h1:1",
+      templateHash: ctx.templateHash, html: "Everyone's title",
+    },
+    headers: { "X-CSRF-Token": ctx.csrfToken },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.ok() || !/every adopted page/i.test(body.error ?? "")) problems.push({ check: "a template-scope title save is refused with the reason", status: res.status(), body });
+
+  for (const [name, path] of [["contact", site.seed.contact], ["home", site.seed.home]]) {
+    if (site.read(path) !== pagesBefore[name]) problems.push({ check: `${path} is unchanged by the About page's title edit` });
   }
   const templatesAfter = { ...snapshot(site, "edit/templates"), ...snapshot(site, "edit/themes") };
   const changed = Object.keys({ ...templatesBefore, ...templatesAfter }).filter((file) => templatesBefore[file] !== templatesAfter[file]);

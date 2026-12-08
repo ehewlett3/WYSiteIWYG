@@ -48,7 +48,7 @@ export default async function ({ browser, site }) {
     // that had no class (here the <p> clicked before the breadcrumb moved the selection up). The empty attribute is then
     // part of the section's innerHTML that gets saved.
     if (/\sclass(=""|=''|[\s>])/.test(inner)) {
-      problems.push({ known: "arrange-empty-class", check: "no empty class attribute is written into the file", inner });
+      problems.push({ check: "no empty class attribute is written into the file", inner });
     }
   }
 

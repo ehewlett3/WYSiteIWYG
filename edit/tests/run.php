@@ -93,6 +93,16 @@ final class TestRunner
         }
     }
 
+    public static function assertMatches(string $pattern, string $subject, string $msg = ''): void
+    {
+        self::assertTrue(preg_match($pattern, $subject) === 1, $msg !== '' ? $msg : 'Expected match for ' . $pattern);
+    }
+
+    public static function assertNotMatches(string $pattern, string $subject, string $msg = ''): void
+    {
+        self::assertTrue(preg_match($pattern, $subject) !== 1, $msg !== '' ? $msg : 'Unexpected match for ' . $pattern);
+    }
+
     public static function assertThrows(callable $fn, string $msg = 'Expected exception'): void
     {
         try {
@@ -560,6 +570,47 @@ $t->test('Shared-template section edits refuse to overwrite {{TOKENS}} or conten
     $contact = (string) file_get_contents($box['root'] . '/contact/index.html');
     TestRunner::assertContains('<h1>Contact</h1>', $contact);
     TestRunner::assertContains('Call 555-0100.', $contact);
+});
+
+$t->test('Editor preview: title is an inline field, token elements are read-only fields, fixed theme markup keeps tids (all users)', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $app->pages()->createPage(['title' => 'About Us', 'slug' => 'about', 'kind' => 'page', 'body' => '<p>About text.</p>', 'excerpt' => 'Who we are']);
+    foreach ([['username' => 'admin', 'is_admin' => true], ['username' => 'ed', 'is_admin' => false]] as $user) {
+        $out = $app->preview()->renderLiveEditor('about/index.html', $user);
+        $html = (string) ($out['html'] ?? $out[0] ?? '');
+        TestRunner::assertContains('<h1 data-wysite-field="title">About Us</h1>', $html, 'title field for ' . $user['username']);
+        TestRunner::assertMatches('/<footer class="site-footer" data-wysite-field="footer">/', $html);
+        TestRunner::assertMatches('/<main class="site-main" data-wysite-field="mixed">/', $html);
+        TestRunner::assertMatches('/<section class="wysite-page-block" data-wysite-field="content"/', $html);
+        TestRunner::assertMatches('/<header class="site-header" data-wysite-field="mixed">/', $html);
+        TestRunner::assertMatches('/<header class="page-header" data-wysite-field="heading">/', $html, 'title wrapper is read-only');
+        // No element carrying a token or block in the template gets a tid.
+        TestRunner::assertNotMatches('/<h1 data-wysite-tid=/', $html);
+        TestRunner::assertNotMatches('/<footer[^>]*data-wysite-tid=/', $html);
+    }
+
+    // Inline title save: only the title changes; other details stay; stale hash is a conflict.
+    $page = $app->pages()->readPage('about/index.html');
+    TestRunner::assertThrows(static fn() => $app->pages()->saveTitle('about/index.html', 'X', 'stale'), 'stale hash must conflict');
+    TestRunner::assertThrows(static fn() => $app->pages()->saveTitle('about/index.html', "  \n ", $page['hash']), 'empty title refused');
+    $res = $app->pages()->saveTitle('about/index.html', "  About   the Church ", $page['hash']);
+    TestRunner::assertSame('About the Church', $res['title']);
+    $after = $app->pages()->readPage('about/index.html');
+    TestRunner::assertSame($res['hash'], $after['hash']);
+    TestRunner::assertSame('Who we are', $after['excerpt'], 'excerpt kept');
+    TestRunner::assertContains('<h1>About the Church</h1>', $after['html']);
+    TestRunner::assertContains('About text.', $after['html']);
+
+    // A page-scoped splice of theme chrome on an adopted page would vanish on rebuild: refused.
+    TestRunner::assertThrows(static fn() => $app->pages()->saveSelection([
+        'path' => 'about/index.html',
+        'scope' => 'page',
+        'domPath' => 'html:1 > body:1 > footer:1',
+        'html' => '<p>Mine</p>',
+        'baseHash' => $after['hash'],
+    ], false), 'chrome splice on adopted page must be refused');
+    TestRunner::assertSame($after['hash'], $app->pages()->readPage('about/index.html')['hash'], 'page unchanged');
 });
 
 $t->test('Drafts, scheduled publishing, metadata immediate re-render, move redirect, optional adopt/detach, and safe demo deploy', static function () use ($newBox): void {

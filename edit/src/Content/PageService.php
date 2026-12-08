@@ -202,7 +202,7 @@ final class PageService
         }
 
         // Strip preview-only template IDs and sanitize
-        $cleanHtml = preg_replace('/\s+data-wysite-tid="[^"]*"/i', '', $newHtml) ?? $newHtml;
+        $cleanHtml = preg_replace('/\s+data-wysite-(?:tid|field)="[^"]*"/i', '', $newHtml) ?? $newHtml;
         $cleanHtml = $isRawAdminBlock
             ? Sanitizer::rawAdminBlock($cleanHtml)
             : Sanitizer::html($cleanHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
@@ -273,6 +273,41 @@ final class PageService
         }
     }
 
+    /** The document with every WYSITE block's content blanked: what an adopted page takes from its template. */
+    private static function chromeOf(string $html): string
+    {
+        $blocks = MarkerCodec::parseBlocks($html);
+        usort($blocks, static fn(array $a, array $b): int => $b['content_start'] <=> $a['content_start']);
+        foreach ($blocks as $b) {
+            $html = substr_replace($html, '', (int) $b['content_start'], (int) $b['content_end'] - (int) $b['content_start']);
+        }
+        return $html;
+    }
+
+    /**
+     * Inline title edit from the visual editor: changes only the page title (the rest of the page details are
+     * kept) and, on adopted pages, re-renders the page so <title>, <h1> and meta tags follow.
+     *
+     * @return array{ok: bool, hash: string, title: string}
+     */
+    public function saveTitle(string $pageKey, string $title, ?string $baseHash): array
+    {
+        $page = $this->readPage($pageKey);
+        if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
+            throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
+        }
+        $title = trim(preg_replace('/\s+/u', ' ', $title) ?? $title);
+        if ($title === '') {
+            throw new InvalidArgumentException('Title cannot be empty.');
+        }
+        if (mb_strlen($title) > 300) {
+            throw new InvalidArgumentException('Title is too long (300 characters at most).');
+        }
+        $this->saveMetadata($pageKey, ['title' => $title], false);
+        $reloaded = $this->readPage($pageKey);
+        return ['ok' => true, 'hash' => (string) $reloaded['hash'], 'title' => (string) $reloaded['title']];
+    }
+
     /** @return array<string, int> {{TOKEN}} placeholder counts in a theme template */
     private static function templateTokens(string $html): array
     {
@@ -321,7 +356,7 @@ final class PageService
             throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
         }
 
-        $cleanHtml = preg_replace('/\s+data-wysite-tid="[^"]*"/i', '', $newHtml) ?? $newHtml;
+        $cleanHtml = preg_replace('/\s+data-wysite-(?:tid|field)="[^"]*"/i', '', $newHtml) ?? $newHtml;
         $cleanHtml = Sanitizer::html($cleanHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
 
         // Case 1: Editing shared nav on an adopted page -> propagates to ALL adopted pages!
@@ -451,6 +486,11 @@ final class PageService
             $spliced = HtmlParser::saveDocument($dom);
         }
         self::assertBlocksPreserved($page['html'], $spliced);
+        // On an adopted page everything outside the WYSITE blocks is re-rendered from the theme template, so a
+        // change there would silently vanish at the next rebuild (and the preview's DOM is the template's).
+        if (($page['mode'] ?? '') === 'adopted' && self::chromeOf($page['html']) !== self::chromeOf($spliced)) {
+            throw new RuntimeException('This part of the page comes from the theme template, so a change here would be lost the next time pages are rebuilt. Edit the content blocks instead, or (as an administrator) edit it as a shared theme section.');
+        }
 
         if (str_contains($spliced, 'wy-c-')
             && !str_contains($spliced, 'wysite-components.css')

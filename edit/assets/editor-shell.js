@@ -205,6 +205,44 @@ function initEditorShell(context) {
     return steps.join(" > ");
   }
 
+  // Adopted-page template elements that show per-page or site-wide values (data-wysite-field). The page
+  // title is edited inline; the rest say where they are edited, since splicing their rendered HTML back into
+  // the shared template would copy this page's values onto every page.
+  const FIELD_HINTS = {
+    content: {
+      label: "Page content area · Edit the blocks inside",
+      message: "This area holds the page's content blocks: click the text inside it to edit.",
+    },
+    menu: {
+      label: "Shared navigation",
+      message: "Edit the menu by clicking its links, or under Settings → Navigation.",
+    },
+    site: {
+      label: "Site name & logo · Settings → Site",
+      message: "The site name and logo are shared by every page: set them under Settings → Site.",
+    },
+    footer: {
+      label: "Site footer · Settings → Site",
+      message: "The footer is shared by every page: edit it under Settings → Site (Footer HTML).",
+    },
+    heading: {
+      label: "Page heading · Double-click the title to rename the page",
+      message: "Double-click the page title to rename the page; the rest of this heading comes from the theme.",
+    },
+    details: {
+      label: "Page details · Pages → Details",
+      message: "Dates, author and tags come from this page's details: edit them under Pages → Details.",
+    },
+    mixed: {
+      label: "Theme layout with page content · Select a smaller part",
+      message: "This part of the theme holds page-specific values. Select a smaller element inside it: the title, a content block, or fixed theme text.",
+    },
+    layout: {
+      label: "Theme layout",
+      message: "This comes from the theme. Edit page content in its blocks, the title by double-clicking it, and site-wide parts under Settings.",
+    },
+  };
+
   // ---------- Determine exact scope of any hovered/clicked element ----------
   function classifyElement(el) {
     const slot = el.closest("[data-ws-slot]");
@@ -244,7 +282,24 @@ function initEditorShell(context) {
           label: "Shared Navigation · Updates all adopted pages",
         };
       }
-      const tidEl = el.hasAttribute("data-wysite-tid") ? el : el.closest("[data-wysite-tid]");
+      // Nearest annotated template element: fixed theme markup (tid) or a per-page/site value (field).
+      const marked = el.closest("[data-wysite-tid], [data-wysite-field]");
+      if (marked && !isEditorChrome(marked) && marked.hasAttribute("data-wysite-field")) {
+        const field = marked.getAttribute("data-wysite-field");
+        if (field === "title") {
+          return {
+            kind: "title",
+            scope: "title",
+            target: marked,
+            tag: marked.tagName.toLowerCase(),
+            readonly: false,
+            label: "Page title · Saves to this page's details",
+          };
+        }
+        const hint = FIELD_HINTS[field] || FIELD_HINTS.mixed;
+        return { kind: "field", scope: "locked", target: marked, tag: marked.tagName.toLowerCase(), readonly: true, hint, label: hint.label };
+      }
+      const tidEl = marked;
       if (tidEl && !isEditorChrome(tidEl)) {
         const tag = tidEl.tagName.toLowerCase();
         return {
@@ -259,6 +314,18 @@ function initEditorShell(context) {
             : `Shared Theme <${tag}> (Admin only)`,
         };
       }
+
+      // Anything else on an adopted page is generated from the theme: a page-scoped edit would be
+      // discarded by the next rebuild, so it is never offered.
+      return {
+        kind: "field",
+        scope: "locked",
+        target: el,
+        tag: el.tagName.toLowerCase(),
+        readonly: true,
+        hint: FIELD_HINTS.layout,
+        label: FIELD_HINTS.layout.label,
+      };
     }
 
     // Standalone HTML page element -> direct byte-splice in place!
@@ -352,6 +419,13 @@ function initEditorShell(context) {
     if (info.kind === "block" || info.kind === "nav-block") {
       return openBlockEditor(info.blockName);
     }
+    if (info.kind === "title") {
+      return openTitleEditor(info.target);
+    }
+    if (info.kind === "field") {
+      toast(info.hint.message);
+      return;
+    }
     if (info.readonly) {
       toast("Shared theme chrome can only be edited by an administrator.", "error");
       return;
@@ -427,6 +501,109 @@ function initEditorShell(context) {
       toast(err.message || "Could not open editor.", "error");
     }
   }
+
+  // ---------- Inline page-title editor (adopted pages: the template element holding {{TITLE}}) ----------
+  function openTitleEditor(el) {
+    if (activeInstance) {
+      toast("Save or cancel your current edit first.", "error");
+      return;
+    }
+    const original = el.textContent;
+    const normalize = (text) => text.replace(/\s+/g, " ").trim();
+    let finished = false;
+
+    el.setAttribute("contenteditable", "plaintext-only");
+    if (el.contentEditable !== "plaintext-only") el.setAttribute("contenteditable", "true");
+    el.setAttribute("spellcheck", "true");
+    el.classList.add("ws-title-editing");
+    document.body.classList.add("ws-editing-active");
+    startLock();
+
+    const onKey = (e) => {
+      if (e.key === "Enter" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s")) {
+        e.preventDefault();
+        e.stopPropagation();
+        save();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    };
+    const onBlur = () => save();
+    const onPaste = (e) => {
+      e.preventDefault();
+      const text = normalize(e.clipboardData?.getData("text/plain") || "");
+      document.execCommand("insertText", false, text);
+    };
+
+    const cleanup = () => {
+      el.removeEventListener("keydown", onKey);
+      el.removeEventListener("blur", onBlur);
+      el.removeEventListener("paste", onPaste);
+      el.removeAttribute("contenteditable");
+      el.removeAttribute("spellcheck");
+      el.classList.remove("ws-title-editing");
+      document.body.classList.remove("ws-editing-active");
+      stopLock();
+      if (activeInstance === inst) activeInstance = null;
+    };
+    const cancel = () => {
+      if (finished) return;
+      finished = true;
+      el.textContent = original;
+      cleanup();
+    };
+    const save = async () => {
+      if (finished) return;
+      const title = normalize(el.textContent);
+      if (title === normalize(original)) {
+        cancel();
+        return;
+      }
+      if (!title) {
+        toast("The page title can't be empty.", "error");
+        cancel();
+        return;
+      }
+      finished = true;
+      el.removeAttribute("contenteditable");
+      try {
+        const data = await apiPost("save-title", { path: context.pageKey, title, baseHash: context.fileHash });
+        context.fileHash = data.hash;
+        context.pageTitle = data.title;
+        el.textContent = data.title;
+        toast("Saved page title.");
+      } catch (err) {
+        el.textContent = original;
+        toast(err.message || "Could not save the title.", "error");
+      }
+      cleanup();
+    };
+
+    el.addEventListener("keydown", onKey);
+    el.addEventListener("blur", onBlur);
+    el.addEventListener("paste", onPaste);
+    const inst = { destroy: cancel };
+    activeInstance = inst;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }
+
+  // Double-click the page title (Edit mode) to rename the page in place.
+  document.querySelectorAll('[data-wysite-field="title"]').forEach((el) => {
+    if (isEditorChrome(el)) return;
+    el.title = "Double-click to edit the page title";
+    el.addEventListener("dblclick", (e) => {
+      if (mode !== "edit" || activeInstance) return;
+      e.preventDefault();
+      openTitleEditor(el);
+    });
+  });
 
   // ---------- Block Trigger Buttons ----------
   document.querySelectorAll("[data-ws-edit-block]").forEach((btn) => {

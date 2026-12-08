@@ -216,6 +216,24 @@ body.ws-editing-active .ws-block-trigger {
 }
 .ws-inspector-pill[data-scope="nav"] { background: #0f766e !important; }
 .ws-inspector-pill[data-scope="template"] { background: #b45309 !important; }
+.ws-inspector-box[data-scope="locked"] {
+  border-color: #64748b !important;
+  border-style: dashed !important;
+  background: rgba(100, 116, 139, 0.07) !important;
+}
+.ws-inspector-pill[data-scope="locked"] { background: #475569 !important; }
+
+/* --- Inline page title (adopted pages) --- */
+body.ws-mode-edit:not(.ws-editing-active) [data-wysite-field="title"]:hover {
+  outline: 2px dashed rgba(37, 99, 235, 0.55) !important;
+  outline-offset: 4px !important;
+  cursor: text !important;
+}
+[data-wysite-field="title"].ws-title-editing {
+  outline: 2px solid #2563eb !important;
+  outline-offset: 4px !important;
+  cursor: text !important;
+}
 
 /* --- Arrange Mode Floating Toolbar & Drawer --- */
 .ws-arrange-selected {

@@ -51,27 +51,28 @@ final class PreviewRenderer
         $html = $this->stripPublicCspAndBase($html);
 
         // On adopted pages, re-render with template element IDs (data-wysite-tid) so admins can edit
-        // shared template chrome (header/nav/footer/sections) accurately via byte-splicing!
+        // shared template chrome (header/nav/footer/sections) accurately via byte-splicing, and with
+        // data-wysite-field on elements showing per-page/site values (title, footer, logo...). Done for
+        // every user: without it a non-admin's click on theme chrome would fall through to a page-scoped
+        // edit that the next rebuild silently discards.
         if ($isAdopted) {
             $tplPath = $this->pages->activeTemplatePath((string) $page['kind']);
             if (is_file($tplPath)) {
                 $tplRaw = @file_get_contents($tplPath);
                 if (is_string($tplRaw)) {
                     $templateHash = sha1($tplRaw);
-                    if ($user['is_admin']) {
-                        $annotatedTpl = $this->annotateTemplateWithTids($tplRaw);
-                        $html = $this->pages->renderExistingPageFromTemplate(
-                            $page,
-                            $page['meta'],
-                            (string) $page['kind'],
-                            (array) $page['tags'],
-                            $annotatedTpl,
-                            null,
-                            null,
-                            true
-                        );
-                        $html = $this->stripPublicCspAndBase($html);
-                    }
+                    $annotatedTpl = $this->annotateTemplateWithTids($tplRaw);
+                    $html = $this->pages->renderExistingPageFromTemplate(
+                        $page,
+                        $page['meta'],
+                        (string) $page['kind'],
+                        (array) $page['tags'],
+                        $annotatedTpl,
+                        null,
+                        null,
+                        true
+                    );
+                    $html = $this->stripPublicCspAndBase($html);
                 }
             }
         }
@@ -184,6 +185,15 @@ final class PreviewRenderer
      * Annotate non-scaffolding, non-block start tags in the active template with `data-wysite-tid="<ordinal>"`.
      * The ordinal matches HtmlSplicer::spliceByStartTagOrdinal() 1-to-1!
      */
+    /**
+     * Stamp the template's start tags for the visual editor (ordinals count every start tag, matching
+     * HtmlSplicer::spliceByStartTagOrdinal()):
+     * - data-wysite-tid on elements made only of fixed theme markup: safe to edit as a shared section;
+     * - data-wysite-field on elements whose source holds {{TOKENS}} or content blocks: the preview shows
+     *   this page's values there, so splicing the rendered element back into the template would copy them
+     *   onto every page. "title" (an element holding just {{TITLE}}) is edited inline as the page title;
+     *   the others are read-only with a pointer to where they are edited.
+     */
     private function annotateTemplateWithTids(string $templateHtml): string
     {
         $tokens = HtmlSplicer::tokenize($templateHtml);
@@ -200,7 +210,7 @@ final class PreviewRenderer
 
         $edits = [];
         $ordinal = 0;
-        foreach ($tokens as $tok) {
+        foreach ($tokens as $index => $tok) {
             if ($tok['type'] !== 'start') {
                 continue;
             }
@@ -218,9 +228,18 @@ final class PreviewRenderer
             if ($insideBlock) {
                 continue;
             }
-            // Insert data-wysite-tid before closing '>'
+            $range = HtmlSplicer::rangeForToken($tokens, (int) $index);
+            $outer = $range !== null
+                ? substr($templateHtml, $range['outer_start'], $range['outer_end'] - $range['outer_start'])
+                : substr($templateHtml, $tok['start'], $tok['end'] - $tok['start']);
+            $field = self::templateFieldKind($outer, $range !== null
+                ? substr($templateHtml, $range['inner_start'], $range['inner_end'] - $range['inner_start'])
+                : '');
+            // Insert before the closing '>' (or '/>')
             $insertPos = $tok['end'] - 1;
-            $edits[] = ['pos' => $insertPos, 'attr' => ' data-wysite-tid="' . $myOrdinal . '"'];
+            $edits[] = ['pos' => $insertPos, 'attr' => $field !== null
+                ? ' data-wysite-field="' . $field . '"'
+                : ' data-wysite-tid="' . $myOrdinal . '"'];
         }
 
         usort($edits, static fn(array $a, array $b): int => $b['pos'] <=> $a['pos']);
@@ -228,6 +247,38 @@ final class PreviewRenderer
             $templateHtml = substr_replace($templateHtml, $e['attr'], $e['pos'], 0);
         }
         return $templateHtml;
+    }
+
+    /**
+     * What a template element shows, when it is not fixed theme markup: null (fixed markup), "title" (holds
+     * exactly {{TITLE}}), "heading" (wraps the title), "content", "menu", "site", "footer", "details" (dates,
+     * author, tags), or "mixed" (several of these).
+     */
+    private static function templateFieldKind(string $outer, string $inner): ?string
+    {
+        $hasBlock = preg_match('/<!--\s*WYSITE:BEGIN/', $outer) === 1;
+        if (!$hasBlock && !str_contains($outer, '{{')) {
+            return null;
+        }
+        if (preg_match('/^\s*\{\{\s*TITLE\s*\}\}\s*$/', $inner) === 1) {
+            return 'title';
+        }
+        preg_match_all('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/', $outer, $m);
+        $kinds = [];
+        foreach (array_unique($m[1]) as $name) {
+            $kinds[match (strtoupper($name)) {
+                'TITLE' => 'heading', // wraps the title element (only an element holding exactly {{TITLE}} is "title")
+                'MAIN_MENU' => 'menu',
+                'SITE_LOGO', 'SITE_NAME' => 'site',
+                'FOOTER' => 'footer',
+                'PAGE_CONTENT_BLOCK', 'BLOG_POST_CONTENT', 'BLOG_INDEX_CONTENT', 'BLOG_ITEMS', 'PAGINATION' => 'content',
+                default => 'details',
+            }] = true;
+        }
+        if ($hasBlock && !isset($kinds['menu'])) {
+            $kinds['content'] = true;
+        }
+        return count($kinds) === 1 ? (string) array_key_first($kinds) : 'mixed';
     }
 
     /**

@@ -82,6 +82,18 @@ final class EditorController
             }
         }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
 
+        $router->add('save-title', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $res = $app->pages()->saveTitle($req->inputString('path'), $req->inputString('title'), $req->inputString('baseHash') ?: null);
+                $app->audit()->record($user['username'], 'save-title', $req->inputString('path'), [], $req->clientIp());
+                $app->plugins()->emit('page.saved', ['path' => $req->inputString('path')]);
+                return Response::json($res);
+            } catch (\Throwable $e) {
+                $code = str_starts_with($e->getMessage(), 'CONFLICT:') ? 409 : 400;
+                return Response::json(['ok' => false, 'error' => $e->getMessage()], $code);
+            }
+        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
+
         $router->add('edit-lock', static function (Request $req, ?array $user) use ($app): Response {
             $path = $req->inputString('path');
             if ($req->inputBool('release', false)) {

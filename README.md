@@ -41,6 +41,27 @@ php edit/cli.php rescan --apply
 php edit/cli.php plugins list
 ```
 
+## Running the tests
+
+Needs PHP 8.2+ (with `dom`, `mbstring`, `zip`, `gd`) and, for the editor and browser suites, Node 20+.
+
+```bash
+php edit/tests/run.php                  # PHP suite, in a throwaway web root under /tmp
+
+cd edit/tests/js && npm install --no-save jsdom@24 && node run.mjs     # editor round-trip (jsdom)
+
+cd edit/tests/browser && npm install --no-save playwright@1 && npx playwright install chromium
+node run.mjs [name-filter]              # real Chromium against a throwaway installed site served by php -S
+
+php tools/build-release.php --check --head   # dist/wysite.zip matches the committed code
+```
+
+The browser runner builds a fresh site per `*.check.mjs`, signs in, and removes it afterwards. It finds Playwright
+through `$WYSITE_PLAYWRIGHT`, then a local `playwright` / `playwright-core`; set `WYSITE_BROWSER_PORT_BASE` to pick
+the first port to try and `WYSITE_BROWSER_KEEP=1` to keep the sites. After changing anything under `edit/` (except
+`edit/tests/`), run `php tools/build-release.php` to refresh `dist/`; `git config core.hooksPath tools/git-hooks`
+does it on every commit.
+
 ## Documentation
 
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Apache, Nginx, Caddy, shared-group permissions (`WYSITE_FILE_MODE`), and cron setup.

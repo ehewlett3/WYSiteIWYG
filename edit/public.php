@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a blank 500
+
 /**
  * Light public front-controller for plugin-mounted dynamic routes (e.g. /members/, /forum/, /wiki/).
  * Boots only enabled plugins without starting an editor session.

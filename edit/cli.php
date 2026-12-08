@@ -2,6 +2,8 @@
 <?php
 declare(strict_types=1);
 
+require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a blank 500
+
 if (PHP_SAPI !== 'cli') {
     http_response_code(403);
     exit("CLI only.\n");

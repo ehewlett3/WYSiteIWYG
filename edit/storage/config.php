@@ -1,10 +1,20 @@
 <?php
-// Shipped defaults for WYSiteIWYG (safe to commit). The app reads this file but
-// never writes it. Per-install runtime selections — the active site theme, the
-// dashboard theme, and the template build target — are stored in the git-ignored
-// state.local.php and override these values, so a commit never carries a live
-// choice. Change the shipped default below if you want new installs to start on a
-// different theme.
+declare(strict_types=1);
+
+/**
+ * Shipped defaults only. Per-install runtime state lives in
+ * edit/storage/state.local.json and edit/storage/site.local.json.
+ */
 return [
-    'theme' => 'verdant-sanctuary',
+    'version' => '2.0.0',
+    'default_theme' => 'editorial',
+    'session_name' => 'wysite_sid',
+    'session_idle_seconds' => 28800,
+    'hint_cookie_name' => 'wysite_editor',
+    'install_window_seconds' => 1800,
+    'max_revisions_per_page' => 20,
+    'max_backups' => 10,
+    'max_upload_bytes' => 16 * 1024 * 1024,
+    'default_import_budget_mb' => 2048,
+    'min_free_disk_mb' => 256,
 ];

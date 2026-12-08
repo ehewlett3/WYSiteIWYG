@@ -1,0 +1,12 @@
+{
+  "name": "Heritage",
+  "description": "Classic literary and parish serif typography on warm parchment with dignified burgundy accents and timeless double-rule dividers.",
+  "swatches": ["#f6f2ea", "#231f1b", "#7f1d1d", "#e3dacb"],
+  "content_scope": ".wysite-page-block, .post-body",
+  "variables": [
+    { "name": "site-bg", "label": "Parchment background", "type": "color", "default": "#f6f2ea" },
+    { "name": "site-surface", "label": "Card surface", "type": "color", "default": "#fcfaf5" },
+    { "name": "site-ink", "label": "Ink color", "type": "color", "default": "#231f1b" },
+    { "name": "site-accent", "label": "Crimson accent", "type": "color", "default": "#7f1d1d" }
+  ]
+}

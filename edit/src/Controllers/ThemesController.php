@@ -1,0 +1,209 @@
+<?php
+declare(strict_types=1);
+
+namespace WYSite\Controllers;
+
+use WYSite\App;
+use WYSite\Http\Flash;
+use WYSite\Http\Request;
+use WYSite\Http\Response;
+use WYSite\Http\Router;
+use WYSite\Themes\ThemeManager;
+
+final class ThemesController
+{
+    public static function register(Router $router, App $app): void
+    {
+        $router->add('themes', static function (Request $req, ?array $user) use ($app): Response {
+            $themes = $app->themes()->listThemes();
+            $activeId = $app->themes()->activeThemeId();
+            $activeTheme = $themes[$activeId] ?? reset($themes);
+            $savedVars = $app->settings()->themeVariables($activeId);
+            $aiCfg = $app->ai()->config(true);
+
+            // Pick up to 4 real site pages for the 4-up preview modal (home, page, post, blog)
+            $samplePages = ['home' => null, 'page' => null, 'blog-post' => null, 'blog' => null];
+            foreach ($app->pageIndex()->allPublicPages(false) as $p) {
+                $k = (string) $p['kind'];
+                if (array_key_exists($k, $samplePages) && $samplePages[$k] === null) {
+                    $samplePages[$k] = (string) $p['key'];
+                }
+            }
+
+            return Response::html($app->view()->render('themes/index', [
+                'themes' => $themes,
+                'active_id' => $activeId,
+                'active_theme' => $activeTheme,
+                'saved_vars' => $savedVars,
+                'ai_configured' => !empty($aiCfg['has_key']),
+                'sample_pages' => array_filter($samplePages),
+                'standalone_pages' => $app->pageIndex()->standalonePages(),
+                'adopted_count' => count($app->pageIndex()->adoptedPages(true, false)),
+                'active_job_id' => trim($req->queryString('job')),
+            ], $user, 'themes', 'Themes — WYSite'));
+        }, ['methods' => ['GET'], 'auth' => 'admin']);
+
+        $router->add('theme-preview-css', static function (Request $req) use ($app): Response {
+            try {
+                $css = $app->themes()->renderThemeCssForPreview($req->queryString('theme'));
+                return new Response(200, $css, ['Content-Type' => 'text/css; charset=UTF-8', 'Cache-Control' => 'no-store']);
+            } catch (\Throwable) {
+                return new Response(404, '/* Theme not found */', ['Content-Type' => 'text/css; charset=UTF-8']);
+            }
+        }, ['methods' => ['GET'], 'auth' => 'user', 'response' => 'raw', 'csp' => 'none']);
+
+        $router->add('theme-apply', static function (Request $req, ?array $user) use ($app): Response {
+            $themeId = trim($req->inputString('theme_id'));
+            try {
+                $job = $app->jobs()->create('apply-theme', 'Apply theme "' . $themeId . '"', ['theme_id' => $themeId], $user['username']);
+                $app->audit()->record($user['username'], 'theme-apply', $themeId, ['job_id' => $job['id']], $req->clientIp());
+                return Response::redirect($app->appUrl() . '/index.php?action=themes&job=' . rawurlencode($job['id']));
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+                return Response::redirect($app->appUrl() . '/index.php?action=themes');
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-customize', static function (Request $req, ?array $user) use ($app): Response {
+            $themeId = trim($req->inputString('theme_id')) ?: $app->themes()->activeThemeId();
+            try {
+                $theme = $app->themes()->getTheme($themeId);
+                $submitted = $req->input('vars', []);
+                $clean = [];
+                if (is_array($submitted)) {
+                    foreach ((array) ($theme['variables'] ?? []) as $def) {
+                        $name = (string) $def['name'];
+                        if (isset($submitted[$name])) {
+                            $val = ThemeManager::sanitizeCssVarValue((string) $submitted[$name]);
+                            if ($val !== '') {
+                                $clean[$name] = $val;
+                            }
+                        }
+                    }
+                }
+                $app->settings()->saveThemeVariables($themeId, $clean);
+                if ($themeId === $app->themes()->activeThemeId()) {
+                    $app->themes()->publishStylesheet($themeId, $theme);
+                }
+                Flash::success('Saved theme customization (updated /assets/site.css).');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-copy', static function (Request $req, ?array $user) use ($app): Response {
+            if (!$req->inputBool('rights_confirmed', false)) {
+                Flash::error('Please confirm you have permission to reuse this site\'s design.');
+                return Response::redirect($app->appUrl() . '/index.php?action=themes');
+            }
+            try {
+                $res = $app->themeCopier()->copyFromUrl($req->inputString('url'), $req->inputString('name', 'Copied Theme'));
+                $app->audit()->record($user['username'], 'theme-copy', $res['theme_id'], ['url' => $req->inputString('url')], $req->clientIp());
+                Flash::success('Built self-contained theme "' . $res['theme_id'] . '" from ' . $res['pages_sampled'] . ' sampled page(s). Preview it below before applying.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-ai-generate', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $job = $app->jobs()->create('ai-theme', 'AI Theme: ' . $req->inputString('name', 'Custom'), [
+                    'mode' => 'generate',
+                    'name' => $req->inputString('name', 'AI Studio Theme'),
+                    'brief' => $req->inputString('brief'),
+                ], $user['username']);
+                return Response::redirect($app->appUrl() . '/index.php?action=themes&job=' . rawurlencode($job['id']));
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+                return Response::redirect($app->appUrl() . '/index.php?action=themes');
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-ai-revise', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $themeId = $req->inputString('theme_id');
+                $job = $app->jobs()->create('ai-theme', 'AI Revise: ' . $themeId, [
+                    'mode' => 'revise',
+                    'theme_id' => $themeId,
+                    'brief' => $req->inputString('feedback'),
+                ], $user['username']);
+                return Response::redirect($app->appUrl() . '/index.php?action=themes&job=' . rawurlencode($job['id']));
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+                return Response::redirect($app->appUrl() . '/index.php?action=themes');
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-ai-revert', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $themeId = $req->inputString('theme_id');
+                $versions = $app->themes()->listVersions($themeId);
+                if ($versions === []) {
+                    throw new \RuntimeException('No previous version available.');
+                }
+                $app->themes()->revertVersion($themeId, $req->inputString('version_id') ?: $versions[0]['id']);
+                Flash::success('Reverted theme "' . $themeId . '" to previous version.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-build-local', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $id = $app->themeImporter()->buildSingleTemplateFromLocal(
+                    $req->inputString('theme_id', 'custom-theme'),
+                    $req->inputString('theme_name', 'Custom Theme'),
+                    $req->inputString('page_path'),
+                    $req->inputString('kind', 'page'),
+                    $req->inputString('menu_selector', 'nav'),
+                    $req->inputString('content_selector', 'main')
+                );
+                Flash::success('Saved template into theme "' . $id . '".');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-export', static function (Request $req) use ($app): Response {
+            try {
+                $id = $req->queryString('theme');
+                $zip = $app->themePackage()->exportThemeZip($id);
+                return Response::download($zip, 'wysite-theme-' . $id . '.zip', 'application/zip');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+                return Response::redirect($app->appUrl() . '/index.php?action=themes');
+            }
+        }, ['methods' => ['GET'], 'auth' => 'admin', 'response' => 'raw', 'csp' => 'none']);
+
+        $router->add('theme-import', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $file = $req->file('theme_zip');
+                if ($file === null || (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                    throw new \RuntimeException('Please upload a valid theme .zip file.');
+                }
+                $id = $app->themePackage()->importThemeZip((string) $file['tmp_name'], $req->inputString('theme_id') ?: null);
+                $app->audit()->record($user['username'], 'theme-import', $id, [], $req->clientIp());
+                Flash::success('Installed theme "' . $id . '". Preview or apply it below.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('theme-delete', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $id = $req->inputString('theme_id');
+                $app->themes()->deleteTheme($id);
+                $app->audit()->record($user['username'], 'theme-delete', $id, [], $req->clientIp());
+                Flash::success('Deleted theme "' . $id . '".');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+    }
+}

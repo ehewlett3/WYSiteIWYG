@@ -1,0 +1,12 @@
+{
+  "name": "Editorial",
+  "description": "Warm alabaster paper, refined serif typography, and calm forest-teal accents designed for long-form writing and clear navigation.",
+  "swatches": ["#faf8f5", "#1c1917", "#0f6b5c", "#e7e2d8"],
+  "content_scope": ".wysite-page-block, .post-body",
+  "variables": [
+    { "name": "site-bg", "label": "Page background", "type": "color", "default": "#faf8f5" },
+    { "name": "site-surface", "label": "Card surface", "type": "color", "default": "#ffffff" },
+    { "name": "site-ink", "label": "Body text", "type": "color", "default": "#1c1917" },
+    { "name": "site-accent", "label": "Accent color", "type": "color", "default": "#0f6b5c" }
+  ]
+}

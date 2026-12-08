@@ -1,0 +1,494 @@
+<?php
+declare(strict_types=1);
+
+namespace WYSite\Controllers;
+
+use WYSite\App;
+use WYSite\Content\NavigationService;
+use WYSite\Http\Flash;
+use WYSite\Http\Request;
+use WYSite\Http\Response;
+use WYSite\Http\Router;
+use WYSite\Security\Sanitizer;
+
+/**
+ * Handles Media, Tools, Settings, Plugins, and Unified Jobs endpoints.
+ */
+final class WorkspaceController
+{
+    public static function register(Router $router, App $app): void
+    {
+        // ==================== MEDIA ====================
+        $router->add('media', static function (Request $req, ?array $user) use ($app): Response {
+            $items = $app->media()->listMedia(true);
+            $unused = array_values(array_filter($items, static fn(array $m): bool => $m['used_by'] === []));
+            return Response::html($app->view()->render('media/index', [
+                'media' => $items,
+                'unused_count' => count($unused),
+                'last_trash_id' => trim($req->queryString('trash')),
+            ], $user, 'media', 'Media Library — WYSite'));
+        }, ['methods' => ['GET'], 'auth' => 'user']);
+
+        $router->add('media-upload', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $file = $req->file('image');
+                if ($file === null) {
+                    throw new \RuntimeException('Select an image file to upload.');
+                }
+                $stored = $app->media()->uploadImage($file);
+                $app->audit()->record($user['username'], 'media-upload', $stored['path'], [], $req->clientIp());
+                Flash::success('Uploaded ' . $stored['path'] . '.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=media');
+        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+
+        $router->add('media-trash', static function (Request $req, ?array $user) use ($app): Response {
+            $mode = $req->inputString('mode', 'single');
+            $paths = [];
+            if ($mode === 'unused') {
+                foreach ($app->media()->listMedia(true) as $m) {
+                    if ($m['used_by'] === []) {
+                        $paths[] = $m['path'];
+                    }
+                }
+            } else {
+                $p = trim($req->inputString('path'));
+                if ($p !== '') $paths[] = $p;
+            }
+            $res = $app->media()->moveToTrash($paths, $mode);
+            $app->audit()->record($user['username'], 'media-trash', $res['trash_id'], ['moved' => $res['moved']], $req->clientIp());
+            Flash::success('Moved ' . $res['moved'] . ' file(s) to trash (' . round($res['bytes_reclaimed'] / 1024, 1) . ' KB).');
+            return Response::redirect($app->appUrl() . '/index.php?action=media&trash=' . rawurlencode($res['trash_id']));
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('media-restore-trash', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $n = $app->media()->restoreTrash($req->inputString('trash_id'));
+                Flash::success('Restored ' . $n . ' file(s) from trash.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=media');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('media-dedupe', static function (Request $req, ?array $user) use ($app): Response {
+            $res = $app->media()->deduplicate();
+            $app->audit()->record($user['username'], 'media-dedupe', $res['trash_id'], $res, $req->clientIp());
+            Flash::success('Deduplicated ' . $res['groups'] . ' group(s): trashed ' . $res['files_trashed'] . ' duplicate(s) and updated ' . $res['pages_updated'] . ' page(s).');
+            return Response::redirect($app->appUrl() . '/index.php?action=media' . ($res['trash_id'] ? '&trash=' . rawurlencode($res['trash_id']) : ''));
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        // ==================== TOOLS ====================
+        $router->add('tools', static function (Request $req, ?array $user) use ($app): Response {
+            $report = $req->queryString('run_report') === '1' ? $app->siteReport()->scan() : null;
+            $rescan = $req->queryString('run_rescan') === '1' ? $app->securityRescan()->run(false, $app->plugins()->enabledIds()) : null;
+            $flatCount = 0;
+            foreach ($app->pageIndex()->allPublicPages(false) as $p) {
+                $rel = (string) $p['path'];
+                if ($rel !== 'index.html' && $rel !== 'index.htm' && !preg_match('#/index\.html?$#i', $rel)) {
+                    $flatCount++;
+                }
+            }
+            return Response::html($app->view()->render('tools/index', [
+                'report' => $report,
+                'rescan' => $rescan,
+                'backups' => $app->backups()->list(),
+                'flat_count' => $flatCount,
+                'sr_preview' => null,
+                'sr_input' => [],
+                'active_job_id' => trim($req->queryString('job')),
+            ], $user, 'tools', 'Tools — WYSite'));
+        }, ['methods' => ['GET'], 'auth' => 'admin']);
+
+        $router->add('tools-search-replace', static function (Request $req, ?array $user) use ($app): Response {
+            $apply = $req->inputBool('apply', false);
+            $opts = [
+                'find' => $req->inputString('find'),
+                'replace' => $req->inputString('replace'),
+                'regex' => $req->inputBool('regex', false),
+                'case_sensitive' => $req->inputBool('case_sensitive', false),
+                'scope' => $req->inputString('scope', 'all'),
+                'apply' => $apply,
+            ];
+            try {
+                $result = $app->searchReplace()->run($opts);
+                if ($apply) {
+                    $app->audit()->record($user['username'], 'search-replace', $opts['find'], ['matches' => $result['total_matches'], 'pages' => $result['pages_affected']], $req->clientIp());
+                    Flash::success('Replaced ' . $result['total_matches'] . ' match(es) across ' . $result['pages_affected'] . ' page(s). Backup: ' . $result['backup_id']);
+                    return Response::redirect($app->appUrl() . '/index.php?action=tools');
+                }
+                return Response::html($app->view()->render('tools/index', [
+                    'report' => null,
+                    'rescan' => null,
+                    'backups' => $app->backups()->list(),
+                    'flat_count' => 0,
+                    'sr_preview' => $result,
+                    'sr_input' => $opts,
+                    'active_job_id' => '',
+                ], $user, 'tools', 'Tools — Search & Replace Preview'));
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+                return Response::redirect($app->appUrl() . '/index.php?action=tools');
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-report-fix', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $res = $app->siteReport()->applyFix($req->inputString('fix_type'), $req->inputString('param'));
+                Flash::success('Applied quick fix: ' . $res['fixed'] . ' element(s) updated across ' . $res['pages'] . ' page(s).');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=tools&run_report=1');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-rescan-apply', static function (Request $req, ?array $user) use ($app): Response {
+            $res = $app->securityRescan()->run(true, $app->plugins()->enabledIds());
+            $app->audit()->record($user['username'], 'security-rescan', 'site', ['fixed' => $res['fixed']], $req->clientIp());
+            Flash::success('Security re-scan cleaned ' . $res['fixed'] . ' target(s) (backup ' . $res['backup_id'] . ').');
+            return Response::redirect($app->appUrl() . '/index.php?action=tools&run_rescan=1');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-rebuild', static function (Request $req, ?array $user) use ($app): Response {
+            $job = $app->jobs()->create('rebuild-all', 'Rebuild adopted pages & feeds', [], $user['username']);
+            return Response::redirect($app->appUrl() . '/index.php?action=tools&job=' . rawurlencode($job['id']));
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-convert-folders', static function (Request $req, ?array $user) use ($app): Response {
+            $res = $app->pages()->convertFlatToFolders();
+            $app->audit()->record($user['username'], 'convert-folders', 'site', ['moved' => $res['moved']], $req->clientIp());
+            Flash::success('Converted ' . $res['moved'] . ' flat .html page(s) into folder URLs (old URLs redirect automatically).');
+            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-export-site', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $zip = $app->themePackage()->exportStaticSiteZip();
+                $app->plugins()->emit('site.exported', ['actor' => $user['username']]);
+                return Response::download($zip, 'wysite-static-export-' . gmdate('Ymd') . '.zip', 'application/zip');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+                return Response::redirect($app->appUrl() . '/index.php?action=tools');
+            }
+        }, ['methods' => ['GET'], 'auth' => 'admin', 'response' => 'raw', 'csp' => 'none']);
+
+        $router->add('tools-backup-create', static function (Request $req, ?array $user) use ($app): Response {
+            $id = $app->backups()->create($req->inputString('label', 'manual'));
+            Flash::success('Created backup snapshot ' . $id . '.');
+            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-backup-download', static function (Request $req) use ($app): Response {
+            $id = $req->queryString('id');
+            $zip = $app->backups()->zipPathForDownload($id);
+            if ($zip === null) {
+                Flash::error('Backup archive not found.');
+                return Response::redirect($app->appUrl() . '/index.php?action=tools');
+            }
+            return Response::download($zip, 'wysite-backup-' . $id . '.zip', 'application/zip');
+        }, ['methods' => ['GET'], 'auth' => 'admin', 'response' => 'raw', 'csp' => 'none']);
+
+        $router->add('tools-backup-restore', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $n = $app->backups()->restore($req->inputString('id'));
+                $app->audit()->record($user['username'], 'backup-restore', $req->inputString('id'), ['files' => $n], $req->clientIp());
+                Flash::success('Restored ' . $n . ' file(s) from backup.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-backup-delete', static function (Request $req) use ($app): Response {
+            try {
+                $app->backups()->delete($req->inputString('id'));
+                Flash::success('Deleted backup.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-demo-deploy', static function (Request $req, ?array $user) use ($app): Response {
+            $res = $app->pages()->deployDemoSite();
+            Flash::success('Created ' . count($res['created']) . ' starter page(s) (' . count($res['skipped']) . ' existing page(s) untouched).');
+            return Response::redirect($app->appUrl() . '/index.php?action=pages');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('tools-demo-delete', static function (Request $req, ?array $user) use ($app): Response {
+            $n = $app->pages()->deleteDemoContent();
+            Flash::success('Removed ' . $n . ' demo starter page(s).');
+            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        // ==================== SETTINGS ====================
+        $router->add('settings', static function (Request $req, ?array $user) use ($app): Response {
+            $tab = $req->queryString('tab', 'site');
+            if (!$user['is_admin'] && !in_array($tab, ['account'], true)) {
+                $tab = 'account';
+            }
+            $data = [
+                'tab' => $tab,
+                'settings' => $app->settings()->all(),
+                'menu_items' => $tab === 'nav' ? $app->navigation()->parseMenuItems() : [],
+                'menu_html' => $tab === 'nav' ? $app->navigation()->currentMenuHtml() : '',
+                'all_pages' => $tab === 'nav' ? $app->pageIndex()->allPublicPages(false) : [],
+                'users' => $tab === 'users' ? $app->auth()->listUsers() : [],
+                'ai' => $tab === 'ai' ? $app->ai()->config(true) : [],
+                'plugins' => $tab === 'plugins' ? $app->plugins()->listAll() : [],
+                'checks' => $tab === 'system' ? $app->systemCheck()->run($app->absoluteAppUrl()) : null,
+                'audit' => $tab === 'system' ? $app->audit()->recent(60) : [],
+                'installed_release' => $tab === 'system' ? $app->updater()->installedInfo() : [],
+            ];
+            return Response::html($app->view()->render('settings/index', $data, $user, 'settings', 'Settings — WYSite'));
+        }, ['methods' => ['GET'], 'auth' => 'user']);
+
+        $router->add('settings-save-site', static function (Request $req, ?array $user) use ($app): Response {
+            $excludeRaw = trim($req->inputString('exclude_paths'));
+            $excludes = $excludeRaw !== '' ? array_values(array_filter(array_map('trim', preg_split('/[\r\n,]+/', $excludeRaw) ?: []))) : [];
+
+            $app->settings()->save([
+                'site_name' => trim($req->inputString('site_name')) ?: 'My Site',
+                'tagline' => trim($req->inputString('tagline')),
+                'language' => preg_replace('/[^a-zA-Z0-9-]/', '', $req->inputString('language', 'en')) ?: 'en',
+                'public_url' => rtrim(trim($req->inputString('public_url')), '/'),
+                'logo' => trim($req->inputString('logo')),
+                'favicon' => trim($req->inputString('favicon')),
+                'footer_html' => Sanitizer::html($req->inputString('footer_html')),
+                'permalink_pattern' => $req->inputString('permalink_pattern', '{slug}'),
+                'posts_per_page' => max(1, min(100, $req->inputInt('posts_per_page', 10))),
+                'tag_prefix' => trim(preg_replace('/[^a-z0-9-]/', '', strtolower($req->inputString('tag_prefix'))) ?? ''),
+                'live_banner' => $req->inputBool('live_banner', false),
+                'public_csp' => $req->inputBool('public_csp', false),
+                'import_image_variants' => $req->inputString('import_image_variants', 'largest') === 'all' ? 'all' : 'largest',
+                'import_byte_budget_mb' => max(50, $req->inputInt('import_byte_budget_mb', 2048)),
+                'keep_imported_scripts' => $req->inputBool('keep_imported_scripts', false),
+                'exclude_paths' => $excludes,
+            ], true);
+
+            $rebuilt = $app->pages()->rebuildAdoptedPages();
+            $app->audit()->record($user['username'], 'settings-save-site', 'site', ['rebuilt' => $rebuilt], $req->clientIp());
+            Flash::success('Saved site settings and refreshed ' . $rebuilt . ' adopted page(s).');
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=site');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-save-nav', static function (Request $req, ?array $user) use ($app): Response {
+            $labels = $req->input('item_label', []);
+            $hrefs = $req->input('item_href', []);
+            $rawHtml = trim($req->inputString('menu_html'));
+            if (is_array($labels) && is_array($hrefs) && $labels !== []) {
+                $items = [];
+                foreach ($labels as $i => $lbl) {
+                    $lblStr = trim((string) $lbl);
+                    if ($lblStr !== '') {
+                        $items[] = ['label' => $lblStr, 'href' => trim((string) ($hrefs[$i] ?? './')) ?: './'];
+                    }
+                }
+                $menuHtml = NavigationService::buildMenuHtml($items);
+            } else {
+                $menuHtml = $rawHtml;
+            }
+            $sync = $app->navigation()->syncMenu($menuHtml);
+            $app->audit()->record($user['username'], 'settings-save-nav', 'main-menu', $sync, $req->clientIp());
+            Flash::success('Saved shared navigation and propagated to ' . $sync['updated_pages'] . ' adopted page(s).');
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=nav');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-user-create', static function (Request $req, ?array $user) use ($app): Response {
+            $isAdmin = $req->inputBool('is_admin', false);
+            if ($isAdmin && !$app->auth()->verifyPassword($user['username'], $req->inputString('current_password'))) {
+                Flash::error('Your current administrator password is required to create an administrator.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+            }
+            try {
+                $app->auth()->createUser($req->inputString('username'), $req->inputString('password'), $isAdmin);
+                $app->audit()->record($user['username'], 'user-create', $req->inputString('username'), ['admin' => $isAdmin], $req->clientIp());
+                Flash::success('Created user "' . $req->inputString('username') . '".');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-user-password', static function (Request $req, ?array $user) use ($app): Response {
+            if (!$app->auth()->verifyPassword($user['username'], $req->inputString('current_password'))) {
+                Flash::error('Your current administrator password is incorrect.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+            }
+            try {
+                $app->auth()->updatePassword($req->inputString('username'), $req->inputString('new_password'));
+                $app->audit()->record($user['username'], 'user-reset-password', $req->inputString('username'), [], $req->clientIp());
+                Flash::success('Updated password for "' . $req->inputString('username') . '".');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-user-role', static function (Request $req, ?array $user) use ($app): Response {
+            if (!$app->auth()->verifyPassword($user['username'], $req->inputString('current_password'))) {
+                Flash::error('Your current administrator password is incorrect.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+            }
+            try {
+                $app->auth()->setRole($req->inputString('username'), $req->inputBool('is_admin', false));
+                Flash::success('Updated role for "' . $req->inputString('username') . '".');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-user-delete', static function (Request $req, ?array $user) use ($app): Response {
+            if (!$app->auth()->verifyPassword($user['username'], $req->inputString('current_password'))) {
+                Flash::error('Your current administrator password is incorrect.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+            }
+            try {
+                $target = $req->inputString('username');
+                $app->auth()->deleteUser($target);
+                $app->audit()->record($user['username'], 'user-delete', $target, [], $req->clientIp());
+                Flash::success('Deleted user "' . $target . '".');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=users');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-change-own-password', static function (Request $req, ?array $user) use ($app): Response {
+            if (!$app->auth()->verifyPassword($user['username'], $req->inputString('current_password'))) {
+                Flash::error('Your current password is incorrect.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=account');
+            }
+            if ($req->inputString('new_password') !== $req->inputString('confirm_password')) {
+                Flash::error('New passwords do not match.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=account');
+            }
+            try {
+                $app->auth()->updatePassword($user['username'], $req->inputString('new_password'));
+                Flash::success('Your password has been updated.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=account');
+        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+
+        $router->add('settings-save-ai', static function (Request $req, ?array $user) use ($app): Response {
+            try {
+                $app->ai()->saveConfig([
+                    'provider' => $req->inputString('provider', 'anthropic'),
+                    'base_url' => $req->inputString('base_url'),
+                    'api_key' => $req->inputString('api_key'),
+                    'clear_key' => $req->inputBool('clear_key', false),
+                    'model_fast' => $req->inputString('model_fast'),
+                    'model_theme' => $req->inputString('model_theme'),
+                ]);
+                Flash::success('Saved AI configuration.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=ai');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('settings-ai-test', static function (Request $req) use ($app): Response {
+            try {
+                $res = $app->ai()->testConnection();
+                return Response::json(['ok' => true, 'message' => $res['message'], 'model' => $res['model']]);
+            } catch (\Throwable $e) {
+                return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
+
+        $router->add('settings-ai-models', static function (Request $req) use ($app): Response {
+            try {
+                $models = $app->ai()->listModels(
+                    $req->inputString('provider') ?: null,
+                    $req->inputString('base_url') ?: null,
+                    $req->inputString('api_key') ?: null
+                );
+                return Response::json(['ok' => true, 'models' => $models]);
+            } catch (\Throwable $e) {
+                return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
+
+        // ==================== PLUGINS ====================
+        $router->add('settings-plugin-toggle', static function (Request $req, ?array $user) use ($app): Response {
+            $id = $req->inputString('plugin_id');
+            $enable = $req->inputBool('enable', false);
+            try {
+                if ($enable) {
+                    $app->plugins()->enable($id);
+                    Flash::success('Enabled plugin "' . $id . '".');
+                } else {
+                    $app->plugins()->disable($id);
+                    Flash::success('Disabled plugin "' . $id . '".');
+                }
+                $app->audit()->record($user['username'], $enable ? 'plugin-enable' : 'plugin-disable', $id, [], $req->clientIp());
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=plugins');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        $router->add('plugin-page', static function (Request $req, ?array $user) use ($app): Response {
+            $pid = $req->queryString('plugin');
+            $slug = $req->queryString('page', 'manage');
+            $def = $app->plugins()->adminPage($pid, $slug);
+            if ($def === null) {
+                Flash::error('Plugin page not found or plugin is disabled.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=plugins');
+            }
+            if (($def['auth'] ?? 'admin') === 'admin' && !$user['is_admin']) {
+                Flash::error('Administrator access required.');
+                return Response::redirect($app->appUrl() . '/index.php?action=pages');
+            }
+            $ctx = $app->plugins()->contextFor($pid);
+            $html = ($def['renderer'])($ctx, $req, $user);
+            return Response::html($app->view()->render('settings/plugin-host', ['body_html' => $html, 'plugin_label' => $def['label']], $user, 'plugin:' . $pid . ':' . $slug, $def['label'] . ' — WYSite'));
+        }, ['methods' => ['GET'], 'auth' => 'user']);
+
+        $router->add('plugin-do', static function (Request $req, ?array $user) use ($app): Response {
+            $pid = $req->inputString('plugin') ?: $req->queryString('plugin');
+            $do = $req->inputString('do') ?: $req->queryString('do');
+            $def = $app->plugins()->action($pid, $do);
+            if ($def === null) {
+                return Response::json(['ok' => false, 'error' => 'Plugin action not found.'], 404);
+            }
+            if ((($def['opts']['auth'] ?? 'admin') === 'admin') && !$user['is_admin']) {
+                return Response::json(['ok' => false, 'error' => 'Administrator privileges required.'], 403);
+            }
+            $ctx = $app->plugins()->contextFor($pid);
+            return ($def['handler'])($ctx, $req, $user);
+        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+
+        // ==================== UNIFIED RESUMABLE JOBS ====================
+        $router->add('job-tick', static function (Request $req) use ($app): Response {
+            try {
+                $id = $req->inputString('id') ?: $req->queryString('id');
+                $view = $app->jobs()->tick($id, 8.0);
+                return Response::json(['ok' => true, 'job' => $view]);
+            } catch (\Throwable $e) {
+                return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
+
+        $router->add('job-status', static function (Request $req) use ($app): Response {
+            try {
+                return Response::json(['ok' => true, 'job' => $app->jobs()->status($req->queryString('id'))]);
+            } catch (\Throwable $e) {
+                return Response::json(['ok' => false, 'error' => $e->getMessage()], 404);
+            }
+        }, ['methods' => ['GET'], 'auth' => 'admin', 'response' => 'json']);
+
+        $router->add('job-cancel', static function (Request $req) use ($app): Response {
+            try {
+                return Response::json(['ok' => true, 'job' => $app->jobs()->cancel($req->inputString('id'))]);
+            } catch (\Throwable $e) {
+                return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
+            }
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
+    }
+}

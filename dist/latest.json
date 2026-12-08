@@ -1,9 +1,8 @@
 {
-    "app": "WYSiteIWYG",
-    "format": 1,
-    "build": "89150020df25",
-    "date": "2026-11-29T01:21:36Z",
-    "file": "wysiteiwyg.zip",
-    "bytes": 8487933,
-    "sha256": "a666c381cda02ec376252881915c038e2a1c2ab356304203e6ad7d22c8050062"
+    "version": "2.0.0",
+    "build": "2ac97ce388db",
+    "date": "2026-12-08T03:45:16Z",
+    "size": 538342,
+    "sha256": "5a174bb519b8b3a394c90d40a08623e3b8094064e2cc42905d2fc45f773f919e",
+    "file_count": 192
 }

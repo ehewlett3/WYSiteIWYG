@@ -2,50 +2,31 @@
 declare(strict_types=1);
 
 /**
- * Front controller. Every ?action= is a route in WYSiteIWYG\Router, defined in
- * edit/actions/<area>.php; the router enforces method, sign-in/admin and CSRF
- * from that table. Shared dashboard helpers live in edit/src/Dashboard.php and
- * the dashboard pages in edit/views/.
+ * WYSite 2.0 Thin Front Controller (< 45 lines!).
+ * All auth, CSRF, HTTP method, and Fetch Metadata enforcement runs declaratively inside Router.
  */
+require_once __DIR__ . '/bootstrap.php';
 
-use WYSiteIWYG\Dashboard;
-use function WYSiteIWYG\redirect;
+use WYSite\App;
+use WYSite\Controllers\AuthController;
+use WYSite\Controllers\EditorController;
+use WYSite\Controllers\ImportController;
+use WYSite\Controllers\PagesController;
+use WYSite\Controllers\ThemesController;
+use WYSite\Controllers\WorkspaceController;
+use WYSite\Http\Request;
+use WYSite\Http\Router;
 
-require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a blank 500
-$app = require __DIR__ . '/bootstrap.php';
-require_once __DIR__ . '/src/Router.php';
-require_once __DIR__ . '/src/Dashboard.php';
+$app = new App(dirname(__DIR__), __DIR__);
+$router = new Router();
 
-// CSS variable overrides for the chosen dashboard theme (empty = built-in look).
-$GLOBALS['WYSITE_DASHBOARD_CSS'] = $app['themes']->dashboardCssVariables();
+AuthController::register($router, $app);
+PagesController::register($router, $app);
+EditorController::register($router, $app);
+ImportController::register($router, $app);
+ThemesController::register($router, $app);
+WorkspaceController::register($router, $app);
 
-$action = $_GET['action'] ?? 'dashboard';
-$action = is_string($action) && $action !== '' ? $action : 'dashboard';
-
-$router = Dashboard::router();
-
-// PLG-1: plugin admin pages/actions (?action=plugin… → their router names), and
-// due plugin schedules run lazily once the response has been sent.
-Dashboard::registerPlugins($router, $app['plugins']);
-$action = $app['plugins']->resolveAction($action, $_GET);
-register_shutdown_function(static fn() => Dashboard::runPluginSchedules($app['plugins']));
-
-// Defense in depth on top of CSRF tokens and SameSite cookies (dispatch checks it too).
-$router->rejectCrossSite();
-
-if (!$app['auth']->isInstalled() && $action !== 'install') {
-    redirect($app['appUrl'] . '/index.php?action=install');
-}
-
-// Releases up to 2026-11 shipped a root .htaccess that redirected every .html
-// page to a folder address. Once this version is in place (after an update),
-// an untouched copy becomes the marked blocks this site needs (RootHtaccess).
-if ($app['auth']->isInstalled() && $app['auth']->currentUser() !== null) {
-    $htaccessNote = $app['generator']->migrateLegacyHtaccess();
-    if ($htaccessNote !== null) {
-        WYSiteIWYG\Flash::push('success', $htaccessNote);
-        $app['audit']->record((string) ($app['auth']->currentUser()['username'] ?? ''), 'htaccess-migrate', ['name' => 'root .htaccess']);
-    }
-}
-
-$router->run($action, Dashboard::context($app, $action));
+$request = Request::fromGlobals();
+$response = $router->dispatch($request, $app->auth(), $app->appUrl());
+$response->send();

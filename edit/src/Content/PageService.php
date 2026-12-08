@@ -1,0 +1,1254 @@
+<?php
+declare(strict_types=1);
+
+namespace WYSite\Content;
+
+use DOMElement;
+use InvalidArgumentException;
+use RuntimeException;
+use WYSite\Html\ContentCleaner;
+use WYSite\Html\HtmlParser;
+use WYSite\Html\HtmlSplicer;
+use WYSite\Html\MarkerCodec;
+use WYSite\Html\RegionSelector;
+use WYSite\Html\UrlLocalizer;
+use WYSite\Security\CspBuilder;
+use WYSite\Security\Sanitizer;
+use WYSite\Storage\Backups;
+use WYSite\Storage\Filesystem;
+use WYSite\Storage\SettingsStore;
+use WYSite\Storage\SitePath;
+use function WYSite\h;
+
+/**
+ * Core page lifecycle, editing, optional adoption/detachment, and shared nav/template propagation.
+ *
+ * Key architectural guarantees:
+ * - Standalone HTML pages are editable immediately via byte-splicing (adoption is 100% optional!).
+ * - Theme-adopted pages propagate shared navigation (main-menu) AND shared template section edits
+ *   to all other theme-adopted pages while leaving standalone / exclude_template="1" pages untouched.
+ * - New pages/posts always place index.html in folders by default (<slug>/index.html) for clean URLs everywhere.
+ */
+final class PageService
+{
+    public function __construct(
+        private readonly Filesystem $fs,
+        private readonly SitePath $paths,
+        private readonly PageIndex $index,
+        private readonly SettingsStore $settings,
+        private readonly TemplateRenderer $renderer,
+        private readonly NavigationService $navigation,
+        private readonly BlogService $blog,
+        private readonly Backups $backups,
+        private readonly string $siteBaseUrl,
+    ) {}
+
+    /** @return array<string, mixed> */
+    public function readPage(string $pageKey): array
+    {
+        $norm = $this->paths->normalizePageKey($pageKey);
+        $abs = $this->paths->resolvePage($norm, true);
+        $html = @file_get_contents($abs);
+        if (!is_string($html)) {
+            throw new RuntimeException('Unable to read page file.');
+        }
+        $isDraft = $this->paths->isDraftPath($norm);
+        $rel = $this->paths->stripDraftPrefix($norm);
+        $summary = $this->index->inspectFile($abs, $rel, $isDraft);
+        $summary['html'] = $html;
+        $summary['hash'] = sha1($html);
+        $summary['blocks'] = MarkerCodec::parseBlocks($html);
+        return $summary;
+    }
+
+    /**
+     * Create a new theme-adopted page or blog post.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function createPage(array $input): array
+    {
+        $title = trim((string) ($input['title'] ?? ''));
+        if ($title === '') {
+            throw new InvalidArgumentException('Page title is required.');
+        }
+        $kind = (string) ($input['kind'] ?? 'page');
+        if (!in_array($kind, ['home', 'page', 'blog-post'], true)) {
+            $kind = 'page';
+        }
+        $isDraft = !empty($input['is_draft']);
+        $visibility = strtolower(trim((string) ($input['visibility'] ?? ''))) === PageVisibility::UNLISTED
+            ? PageVisibility::UNLISTED
+            : PageVisibility::PUBLIC;
+        $date = trim((string) ($input['date'] ?? ''));
+        if ($kind === 'blog-post' && $date === '') {
+            $date = gmdate('Y-m-d');
+        }
+        $publishAt = trim((string) ($input['publish_at'] ?? ''));
+        $author = trim((string) ($input['author'] ?? ''));
+        $image = trim((string) ($input['image'] ?? ''));
+        $tags = MarkerCodec::parseHashtags((string) ($input['hashtags'] ?? ''));
+        $excerpt = trim((string) ($input['excerpt'] ?? ''));
+        $bodyHtml = trim((string) ($input['body'] ?? ''));
+        if ($bodyHtml === '') {
+            $bodyHtml = '<p>Start writing your ' . ($kind === 'blog-post' ? 'post' : 'page') . ' here.</p>';
+        }
+        $bodyHtml = Sanitizer::html($bodyHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
+
+        $urlStyle = (string) $this->settings->get('url_style', 'folder');
+        $rawSlug = trim((string) ($input['slug'] ?? ''));
+        if ($kind === 'home') {
+            $relPath = 'index.html';
+        } else {
+            $slugBase = $rawSlug !== '' ? $rawSlug : SitePath::slugifySegment($title);
+            if ($kind === 'blog-post' && $rawSlug === '') {
+                $slugBase = $this->applyPermalinkPattern($slugBase, $date);
+            }
+            $relPath = $this->paths->relativeForSlug($slugBase, $urlStyle);
+        }
+
+        $targetKey = $isDraft ? $this->paths->toDraftPath($relPath) : $relPath;
+        $targetAbs = $this->paths->resolvePage($targetKey, false);
+        if (is_file($targetAbs) && empty($input['overwrite'])) {
+            throw new RuntimeException('A page already exists at "' . $relPath . '".');
+        }
+        if (!$isDraft && $tags !== []) {
+            $this->blog->assertTagsDoNotCollide($tags, $relPath);
+        }
+
+        $templateHtml = $this->loadActiveTemplate($kind);
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), $relPath);
+        $meta = [];
+        if ($isDraft) {
+            $meta['status'] = 'draft';
+            if ($publishAt !== '') {
+                $meta['publish_at'] = $publishAt;
+            }
+        }
+        if ($visibility === PageVisibility::UNLISTED) {
+            $meta['visibility'] = PageVisibility::UNLISTED;
+        }
+        if (!empty($input['demo'])) {
+            $meta['demo'] = '1';
+        }
+
+        $html = $this->renderer->render($templateHtml, [
+            'relative_path' => $relPath,
+            'kind' => $kind,
+            'title' => $title,
+            'excerpt' => $excerpt !== '' ? $excerpt : ContentCleaner::excerptFromHtml($bodyHtml),
+            'date' => $date,
+            'author' => $author,
+            'image' => $image,
+            'tags' => $tags,
+            'menu_html' => $menuHtml,
+            'content_blocks' => [
+                ['name' => 'page-content', 'type' => 'page', 'label' => 'Page Content', 'content' => $bodyHtml],
+            ],
+            'blog_post_content' => $bodyHtml,
+            'meta' => $meta,
+        ]);
+
+        $this->fs->writeSitePage($targetAbs, $html);
+
+        // Only add to public shared menu when published AND not unlisted (never add drafts!)
+        if (!empty($input['add_to_menu']) && !$isDraft && $visibility !== PageVisibility::UNLISTED) {
+            $this->navigation->addLink($title, $this->paths->publicUrlForRelative($relPath, $urlStyle));
+        }
+
+        if (!$isDraft) {
+            $this->blog->rebuildAll();
+        }
+
+        return $this->readPage($targetKey);
+    }
+
+    /**
+     * Save edits to a named WYSITE:BEGIN/END block.
+     * Enforces optimistic concurrency (baseHash), admin-only raw blocks, sanitization,
+     * CSP refresh, and automatic shared navigation propagation when editing a menu block!
+     *
+     * @return array{ok: bool, hash: string, menu_propagated: int}
+     */
+    public function saveBlock(
+        string $pageKey,
+        string $blockName,
+        string $newHtml,
+        ?string $baseHash,
+        bool $isAdmin
+    ): array {
+        $page = $this->readPage($pageKey);
+        if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
+            throw new RuntimeException('CONFLICT: This page was modified by someone else since you opened it. Reload to see the latest version.');
+        }
+
+        $targetBlock = null;
+        foreach ($page['blocks'] as $b) {
+            if ($b['name'] === $blockName) {
+                $targetBlock = $b;
+                break;
+            }
+        }
+        if ($targetBlock === null) {
+            throw new InvalidArgumentException('Editable block "' . $blockName . '" was not found on this page.');
+        }
+
+        $adminBlocks = MarkerCodec::parseAdminBlocks($page['meta']);
+        $isRawAdminBlock = in_array($blockName, $adminBlocks, true);
+        if ($isRawAdminBlock && !$isAdmin) {
+            throw new RuntimeException('Only administrators may edit raw HTML block "' . $blockName . '".');
+        }
+
+        // Strip preview-only template IDs and sanitize
+        $cleanHtml = preg_replace('/\s+data-wysite-tid="[^"]*"/i', '', $newHtml) ?? $newHtml;
+        $cleanHtml = $isRawAdminBlock
+            ? Sanitizer::rawAdminBlock($cleanHtml)
+            : Sanitizer::html($cleanHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
+
+        $menuPropagated = 0;
+
+        // Shared Navigation Propagation on theme-adopted pages!
+        if (($targetBlock['type'] === 'menu' || $blockName === 'main-menu') && ($page['mode'] ?? '') === 'adopted') {
+            $sync = $this->navigation->syncMenu($cleanHtml);
+            $menuPropagated = $sync['updated_pages'];
+            $reloaded = $this->readPage($pageKey);
+            return [
+                'ok' => true,
+                'hash' => $reloaded['hash'],
+                'menu_propagated' => $menuPropagated,
+            ];
+        }
+
+        $updated = MarkerCodec::replaceBlock($page['html'], $blockName, $cleanHtml);
+        if ($updated === null) {
+            throw new RuntimeException('Failed to splice updated block content.');
+        }
+
+        $updated = HtmlSplicer::applyOptionalSlots($updated);
+
+        // Link wysite-components.css if section styles were pasted
+        if (str_contains($updated, 'wy-c-')
+            && !str_contains($updated, 'wysite-components.css')
+            && is_file($this->paths->rootPath() . '/assets/wysite-components.css')
+            && stripos($updated, '</head>') !== false
+        ) {
+            $prefix = UrlLocalizer::relativePrefix($page['path'], (string) $this->settings->get('url_style', 'folder'));
+            $href = ($prefix === './' ? '' : $prefix) . 'assets/wysite-components.css';
+            $updated = preg_replace('/<\/head>/i', '  <link rel="stylesheet" href="' . h($href) . "\">\n</head>", $updated, 1) ?? $updated;
+        }
+
+        // Refresh public CSP hash (crucial for admin raw-HTML blocks containing inline <script>!)
+        if ($this->settings->get('public_csp', true) && !$page['is_draft']) {
+            $updated = CspBuilder::applyPublicMetaCsp($updated);
+        }
+
+        $written = $this->fs->writeSitePage((string) $page['abs_path'], $updated);
+
+        // Refresh blog/RSS excerpts if a published post body changed
+        if (!$page['is_draft'] && ($page['kind'] === 'blog-post' || ($page['tags'] ?? []) !== [])) {
+            $this->blog->rebuildAll();
+        }
+
+        return [
+            'ok' => true,
+            'hash' => sha1($written),
+            'menu_propagated' => 0,
+        ];
+    }
+
+    /**
+     * Save an edit made via the Visual Section Selector!
+     * - On standalone pages (or page-scoped selections): splices ONLY the target element's bytes into that page.
+     * - On theme-adopted pages:
+     *   - If the selection alters navigation (`main-menu` / `<nav>`): propagates across ALL theme-adopted pages!
+     *   - If the selection alters shared template chrome (`scope === 'template'` + `tid`): requires admin,
+     *     creates a backup, splices the template, and propagates across ALL adopted pages of that template
+     *     (and optionally across all 4 active templates when editing shared nav/header/footer chrome!).
+     *
+     * @param array<string, mixed> $payload
+     * @return array{ok: bool, hash: string, propagated_pages: int, propagated_templates: int}
+     */
+    public function saveSelection(array $payload, bool $isAdmin): array
+    {
+        $pageKey = (string) ($payload['path'] ?? '');
+        $scope = (string) ($payload['scope'] ?? 'page'); // 'page' | 'nav' | 'template'
+        $newHtml = (string) ($payload['html'] ?? '');
+        $baseHash = isset($payload['baseHash']) ? (string) $payload['baseHash'] : null;
+        $domPath = (string) ($payload['domPath'] ?? '');
+        $outer = !empty($payload['outer']);
+
+        $page = $this->readPage($pageKey);
+        if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
+            throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
+        }
+
+        $cleanHtml = preg_replace('/\s+data-wysite-tid="[^"]*"/i', '', $newHtml) ?? $newHtml;
+        $cleanHtml = Sanitizer::html($cleanHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
+
+        // Case 1: Editing shared nav on an adopted page -> propagates to ALL adopted pages!
+        if ($scope === 'nav' && ($page['mode'] ?? '') === 'adopted') {
+            $sync = $this->navigation->syncMenu($cleanHtml);
+            $reloaded = $this->readPage($pageKey);
+            return [
+                'ok' => true,
+                'hash' => $reloaded['hash'],
+                'propagated_pages' => $sync['updated_pages'],
+                'propagated_templates' => $sync['updated_templates'],
+            ];
+        }
+
+        // Case 2: Editing shared template chrome on an adopted page (admin-only!)
+        if ($scope === 'template' && ($page['mode'] ?? '') === 'adopted') {
+            if (!$isAdmin) {
+                throw new RuntimeException('Editing shared theme sections requires administrator privileges.');
+            }
+            $tid = isset($payload['tid']) ? (int) $payload['tid'] : -1;
+            $templateHash = (string) ($payload['templateHash'] ?? '');
+            $propagateAll = !empty($payload['propagateAllTemplates']);
+            $targetTag = strtolower(trim((string) ($payload['tag'] ?? '')));
+
+            $kind = (string) $page['kind'];
+            $tplFile = $this->activeTemplatePath($kind);
+            if (!is_file($tplFile)) {
+                throw new RuntimeException('Active template file not found for kind "' . $kind . '".');
+            }
+            $tplRaw = @file_get_contents($tplFile);
+            if (!is_string($tplRaw)) {
+                throw new RuntimeException('Unable to read active template.');
+            }
+            if ($templateHash !== '' && !hash_equals(sha1($tplRaw), $templateHash)) {
+                throw new RuntimeException('CONFLICT: The active template changed since you opened this page.');
+            }
+
+            // Take a backup before propagating template changes
+            $this->backups->create('template-edit');
+
+            $spliced = $tid >= 0 ? HtmlSplicer::spliceByStartTagOrdinal($tplRaw, $tid, $cleanHtml) : null;
+            if ($spliced === null && $domPath !== '') {
+                $spliced = HtmlSplicer::spliceByDomPath($tplRaw, $domPath, $cleanHtml, $outer);
+            }
+            if ($spliced === null) {
+                throw new RuntimeException('Unable to locate the selected section in the active template.');
+            }
+
+            $this->fs->atomicWrite($tplFile, $spliced);
+            $updatedTemplates = 1;
+            $affectedKinds = [$kind];
+
+            // When editing a shared header / nav / footer across all adopted pages,
+            // also splice matching semantic landmark in sibling active templates!
+            if ($propagateAll && in_array($targetTag, ['header', 'nav', 'footer'], true)) {
+                $templatesDir = $this->paths->editPath() . '/templates';
+                foreach (['home' => 'home.html', 'page' => 'page.html', 'blog-post' => 'blog-post.html', 'blog' => 'blog-index.html'] as $sibKind => $fname) {
+                    $sibFile = $templatesDir . '/' . $fname;
+                    if ($sibFile === $tplFile || !is_file($sibFile)) {
+                        continue;
+                    }
+                    $sibRaw = @file_get_contents($sibFile);
+                    if (!is_string($sibRaw)) {
+                        continue;
+                    }
+                    $sibDom = HtmlParser::parseDocument($sibRaw);
+                    $matches = $sibDom->getElementsByTagName($targetTag);
+                    if ($matches->length === 1 && $matches->item(0) instanceof DOMElement) {
+                        $sibPath = HtmlParser::domPath($matches->item(0));
+                        $sibSpliced = HtmlSplicer::spliceByDomPath($sibRaw, $sibPath, $cleanHtml, false);
+                        if ($sibSpliced !== null && $sibSpliced !== $sibRaw) {
+                            $this->fs->atomicWrite($sibFile, $sibSpliced);
+                            $updatedTemplates++;
+                            $affectedKinds[] = $sibKind;
+                        }
+                    }
+                }
+            }
+
+            $rebuilt = $this->rebuildAdoptedPages(array_values(array_unique($affectedKinds)));
+            $reloaded = $this->readPage($pageKey);
+
+            return [
+                'ok' => true,
+                'hash' => $reloaded['hash'],
+                'propagated_pages' => $rebuilt,
+                'propagated_templates' => $updatedTemplates,
+            ];
+        }
+
+        // Case 3: Direct byte-splice on a standalone page (or page-scoped element) — ZERO template rewriting!
+        if ($domPath === '') {
+            throw new InvalidArgumentException('DOM path is required for section editing.');
+        }
+
+        $spliced = HtmlSplicer::spliceByDomPath($page['html'], $domPath, $cleanHtml, $outer);
+        if ($spliced === null) {
+            // Safe DOM fallback preserving doctype if raw HTML had omitted closing tags
+            $dom = HtmlParser::parseDocument($page['html']);
+            $el = HtmlParser::elementAt($dom, $domPath);
+            if (!$el instanceof DOMElement) {
+                throw new RuntimeException('Selected element could not be located in the page.');
+            }
+            $fragDom = HtmlParser::parseFragment($cleanHtml);
+            $fragContainer = HtmlParser::fragmentContainer($fragDom);
+            if ($outer && $el->parentNode !== null) {
+                if ($fragContainer instanceof DOMElement) {
+                    foreach ($fragContainer->childNodes as $child) {
+                        $el->parentNode->insertBefore($dom->importNode($child, true), $el);
+                    }
+                }
+                $el->parentNode->removeChild($el);
+            } else {
+                while ($el->firstChild !== null) {
+                    $el->removeChild($el->firstChild);
+                }
+                if ($fragContainer instanceof DOMElement) {
+                    foreach ($fragContainer->childNodes as $child) {
+                        $el->appendChild($dom->importNode($child, true));
+                    }
+                }
+            }
+            $spliced = HtmlParser::saveDocument($dom);
+        }
+
+        if (str_contains($spliced, 'wy-c-')
+            && !str_contains($spliced, 'wysite-components.css')
+            && is_file($this->paths->rootPath() . '/assets/wysite-components.css')
+            && stripos($spliced, '</head>') !== false
+        ) {
+            $prefix = UrlLocalizer::relativePrefix($page['path'], (string) $this->settings->get('url_style', 'folder'));
+            $href = ($prefix === './' ? '' : $prefix) . 'assets/wysite-components.css';
+            $spliced = preg_replace('/<\/head>/i', '  <link rel="stylesheet" href="' . h($href) . "\">\n</head>", $spliced, 1) ?? $spliced;
+        }
+
+        $written = $this->fs->writeSitePage((string) $page['abs_path'], $spliced);
+        return [
+            'ok' => true,
+            'hash' => sha1($written),
+            'propagated_pages' => 0,
+            'propagated_templates' => 0,
+        ];
+    }
+
+    /**
+     * Update page metadata (title, kind, excerpt, date, author, image, hashtags, visibility, publish_at, exclude_template, admin_blocks).
+     * Validates tags FIRST, preserves explicit kind, AND immediately re-renders adopted pages so HTML never goes stale!
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function saveMetadata(string $pageKey, array $input, bool $isAdmin): array
+    {
+        $page = $this->readPage($pageKey);
+        $oldMeta = $page['meta'];
+        $wasUnlisted = PageVisibility::isUnlisted($page);
+
+        $title = trim((string) ($input['title'] ?? $page['title']));
+        if ($title === '') {
+            throw new InvalidArgumentException('Title cannot be empty.');
+        }
+
+        // Explicit kind — NEVER demote home to page or silently turn a page into a post!
+        $kind = (string) ($input['kind'] ?? $page['kind']);
+        if (!in_array($kind, MarkerCodec::VALID_KINDS, true)) {
+            $kind = $page['kind'];
+        }
+        if ($kind === 'home' && $page['path'] !== 'index.html' && ($oldMeta['kind'] ?? '') !== 'home') {
+            $kind = 'page';
+        }
+
+        $tags = MarkerCodec::parseHashtags((string) ($input['hashtags'] ?? $page['hashtags']));
+        if (!$page['is_draft'] && $tags !== []) {
+            $this->blog->assertTagsDoNotCollide($tags, $page['path']);
+        }
+
+        $visibility = strtolower(trim((string) ($input['visibility'] ?? ($wasUnlisted ? 'unlisted' : '')))) === PageVisibility::UNLISTED
+            ? PageVisibility::UNLISTED
+            : PageVisibility::PUBLIC;
+
+        $excludeTemplate = array_key_exists('exclude_template', $input)
+            ? !empty($input['exclude_template'])
+            : (bool) $page['exclude_template'];
+
+        $newMeta = $oldMeta;
+        $newMeta['title'] = $title;
+        $newMeta['kind'] = $kind;
+        $newMeta['excerpt'] = trim((string) ($input['excerpt'] ?? $page['excerpt']));
+        $newMeta['date'] = trim((string) ($input['date'] ?? $page['date']));
+        $newMeta['author'] = trim((string) ($input['author'] ?? $page['author']));
+        $newMeta['image'] = trim((string) ($input['image'] ?? $page['image']));
+        $newMeta['hashtags'] = MarkerCodec::formatHashtags($tags);
+        $newMeta['visibility'] = $visibility;
+        if ($page['is_draft']) {
+            $newMeta['status'] = 'draft';
+            $newMeta['publish_at'] = trim((string) ($input['publish_at'] ?? $page['publish_at']));
+        }
+        if ($excludeTemplate) {
+            $newMeta['exclude_template'] = '1';
+        } else {
+            unset($newMeta['exclude_template']);
+        }
+        if ($isAdmin && array_key_exists('admin_blocks', $input)) {
+            $rawAdmin = trim((string) $input['admin_blocks']);
+            if ($rawAdmin !== '') {
+                $newMeta['admin_blocks'] = $rawAdmin;
+            } else {
+                unset($newMeta['admin_blocks']);
+            }
+        }
+
+        // If theme-adopted (and staying adopted), immediately re-render using the active template so
+        // <title>, <h1>, <meta description>, og:*, <time>, and tag chips are 100% up to date!
+        if (!$excludeTemplate && $page['blocks'] !== []) {
+            $rendered = $this->renderExistingPageFromTemplate($page, $newMeta, $kind, $tags);
+            $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
+        } else {
+            // Standalone / exclude_template page: update META comment + <title> + robots meta without altering layout!
+            $html = MarkerCodec::writeMeta($page['html'], $newMeta);
+            if (preg_match('/<title\b[^>]*>.*?<\/title>/si', $html)) {
+                $html = preg_replace('/<title\b[^>]*>.*?<\/title>/si', '<title>' . h($title) . '</title>', $html, 1) ?? $html;
+            }
+            $html = PageVisibility::applyRobotsMeta($html);
+            $this->fs->writeSitePage((string) $page['abs_path'], $html);
+        }
+
+        // Remove from menu once when transitioning Public -> Unlisted
+        if (!$wasUnlisted && $visibility === PageVisibility::UNLISTED && !$page['is_draft']) {
+            $this->navigation->removeLink($page['url']);
+        }
+
+        if (!$page['is_draft']) {
+            $this->blog->rebuildAll();
+        }
+
+        return $this->readPage($pageKey);
+    }
+
+    /**
+     * Publish a private draft into the public site root.
+     */
+    public function publishDraft(string $draftKey): array
+    {
+        if (!$this->paths->isDraftPath($draftKey)) {
+            throw new InvalidArgumentException('Page is not a draft.');
+        }
+        $page = $this->readPage($draftKey);
+        $publicRel = $page['path'];
+        $publicAbs = $this->paths->resolvePage($publicRel, false);
+        if (is_file($publicAbs)) {
+            throw new RuntimeException('Cannot publish: "' . $publicRel . '" already exists publicly.');
+        }
+        if ($page['tags'] !== []) {
+            $this->blog->assertTagsDoNotCollide($page['tags'], $publicRel);
+        }
+
+        $meta = $page['meta'];
+        unset($meta['status'], $meta['publish_at']);
+        if ($page['kind'] === 'blog-post' && empty($meta['date'])) {
+            $meta['date'] = gmdate('Y-m-d');
+        }
+
+        $html = (!$page['exclude_template'] && $page['blocks'] !== [])
+            ? $this->renderExistingPageFromTemplate($page, $meta, $page['kind'], $page['tags'])
+            : MarkerCodec::writeMeta($page['html'], $meta);
+
+        $this->fs->writeSitePage($publicAbs, $html);
+        $this->fs->deleteSitePage((string) $page['abs_path']);
+        $this->blog->rebuildAll();
+
+        return $this->readPage($publicRel);
+    }
+
+    /**
+     * Unpublish a public page back into private drafts.
+     */
+    public function unpublishPage(string $publicKey): array
+    {
+        if ($this->paths->isDraftPath($publicKey)) {
+            throw new InvalidArgumentException('Page is already a draft.');
+        }
+        $page = $this->readPage($publicKey);
+        $draftKey = $this->paths->toDraftPath($page['path']);
+        $draftAbs = $this->paths->resolvePage($draftKey, false);
+
+        $meta = $page['meta'];
+        $meta['status'] = 'draft';
+        $html = MarkerCodec::writeMeta($page['html'], $meta);
+
+        $this->fs->writeSitePage($draftAbs, $html);
+        $this->fs->deleteSitePage((string) $page['abs_path']);
+        $this->navigation->removeLink($page['url']);
+        $this->blog->rebuildAll();
+
+        return $this->readPage($draftKey);
+    }
+
+    /**
+     * Lazily publish all scheduled drafts whose publish_at <= today (UTC).
+     *
+     * @return list<string> Published relative paths
+     */
+    public function publishDueDrafts(): array
+    {
+        $today = gmdate('Y-m-d');
+        $published = [];
+        foreach ($this->index->allDrafts() as $draft) {
+            $at = trim((string) ($draft['publish_at'] ?? ''));
+            if ($at === '' || !preg_match('/^\d{4}-\d{2}-\d{2}/', $at)) {
+                continue;
+            }
+            if (substr($at, 0, 10) <= $today) {
+                try {
+                    $this->publishDraft((string) $draft['key']);
+                    $published[] = (string) $draft['path'];
+                } catch (\Throwable) {
+                    continue;
+                }
+            }
+        }
+        return $published;
+    }
+
+    /**
+     * Move/rename a page to a new slug/path, leaving a WYSITE:REDIRECT stub at the old address
+     * and updating shared navigation links automatically.
+     */
+    public function movePage(string $pageKey, string $newSlug): array
+    {
+        $page = $this->readPage($pageKey);
+        $urlStyle = (string) $this->settings->get('url_style', 'folder');
+        $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
+        if ($newRel === $page['path']) {
+            return $page;
+        }
+
+        $newKey = $page['is_draft'] ? $this->paths->toDraftPath($newRel) : $newRel;
+        $newAbs = $this->paths->resolvePage($newKey, false);
+        if (is_file($newAbs)) {
+            throw new RuntimeException('Destination "' . $newRel . '" already exists.');
+        }
+
+        $oldUrl = $page['url'];
+        $newUrl = $this->paths->publicUrlForRelative($newRel, $urlStyle);
+
+        // Re-localize <base href> for the new folder depth!
+        $html = UrlLocalizer::localizeDocument($page['html'], $newRel, $this->siteBaseUrl, $urlStyle);
+        $this->fs->writeSitePage($newAbs, $html);
+
+        if ($page['is_draft']) {
+            $this->fs->deleteSitePage((string) $page['abs_path']);
+        } else {
+            // Write redirect stub at the old path so old bookmarks/links keep working on every server!
+            $stub = self::redirectStubHtml($page['path'], $newRel, $newUrl, $urlStyle);
+            $this->fs->writeSitePage((string) $page['abs_path'], $stub, false);
+            $this->navigation->replaceLink($oldUrl, $newUrl);
+            $this->blog->rebuildAll();
+        }
+
+        return $this->readPage($newKey);
+    }
+
+    public function duplicatePage(string $pageKey, string $newSlug): array
+    {
+        $page = $this->readPage($pageKey);
+        $urlStyle = (string) $this->settings->get('url_style', 'folder');
+        $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
+        $newKey = $page['is_draft'] ? $this->paths->toDraftPath($newRel) : $newRel;
+        $newAbs = $this->paths->resolvePage($newKey, false);
+        if (is_file($newAbs)) {
+            throw new RuntimeException('Destination "' . $newRel . '" already exists.');
+        }
+
+        $meta = $page['meta'];
+        $meta['title'] = $page['title'] . ' (Copy)';
+        if (($meta['kind'] ?? '') === 'home') {
+            $meta['kind'] = 'page';
+        }
+        unset($meta['demo']);
+        $html = MarkerCodec::writeMeta($page['html'], $meta);
+        $html = UrlLocalizer::localizeDocument($html, $newRel, $this->siteBaseUrl, $urlStyle);
+        $this->fs->writeSitePage($newAbs, $html);
+
+        if (!$page['is_draft']) {
+            $this->blog->rebuildAll();
+        }
+        return $this->readPage($newKey);
+    }
+
+    public function deletePage(string $pageKey): void
+    {
+        $page = $this->readPage($pageKey);
+        $this->fs->deleteSitePage((string) $page['abs_path']);
+        if (!$page['is_draft']) {
+            $this->navigation->removeLink($page['url']);
+            $this->blog->rebuildAll();
+        }
+    }
+
+    /**
+     * OPTIONAL ADOPTION MODE A: Adopt a standalone page IN PLACE (keeps its exact original HTML/CSS/look,
+     * adds WYSITE:META exclude_template="1" and wraps the detected main content region in WYSITE:BEGIN/END).
+     */
+    public function adoptPageInPlace(string $pageKey, ?string $contentSelector = null): array
+    {
+        $page = $this->readPage($pageKey);
+        $html = $page['html'];
+
+        $meta = $page['meta'];
+        $meta['title'] = $page['title'];
+        $meta['kind'] = $page['kind'];
+        $meta['exclude_template'] = '1';
+
+        if (!MarkerCodec::hasBlocks($html)) {
+            $dom = HtmlParser::parseDocument($html);
+            $target = $this->locateContentContainer($dom, $contentSelector);
+            if ($target instanceof DOMElement) {
+                $path = HtmlParser::domPath($target);
+                $inner = HtmlParser::innerHtml($target);
+                $wrapped = "\n" . MarkerCodec::wrapBlock('page-content', 'page', 'Page Content', $inner) . "\n";
+                $spliced = HtmlSplicer::spliceByDomPath($html, $path, $wrapped, false);
+                if ($spliced !== null) {
+                    $html = $spliced;
+                }
+            }
+        }
+
+        $html = MarkerCodec::writeMeta($html, $meta);
+        $this->fs->writeSitePage((string) $page['abs_path'], $html);
+        return $this->readPage($pageKey);
+    }
+
+    /**
+     * OPTIONAL ADOPTION MODE B: Adopt a standalone page INTO the active theme so it shares the site's
+     * templates and navigation propagation — while preserving its exact URL/folder path!
+     */
+    public function adoptPageIntoTheme(
+        string $pageKey,
+        ?string $contentSelector = null,
+        ?string $forceKind = null,
+        bool $cleanMarkup = false
+    ): array {
+        $page = $this->readPage($pageKey);
+        $dom = HtmlParser::parseDocument($page['html']);
+
+        // Extract content
+        $container = $this->locateContentContainer($dom, $contentSelector);
+        $bodyHtml = $container instanceof DOMElement ? HtmlParser::innerHtml($container) : '';
+        if (trim($bodyHtml) === '') {
+            $bodyEl = $dom->getElementsByTagName('body')->item(0);
+            $bodyHtml = $bodyEl instanceof DOMElement ? HtmlParser::innerHtml($bodyEl) : $page['html'];
+        }
+
+        // Remove duplicate nav/header/footer chrome if we fell back to <body>
+        if ($container instanceof DOMElement && strtolower($container->tagName) === 'body') {
+            $bodyHtml = $this->stripChromeElements($bodyHtml);
+        }
+
+        if ($cleanMarkup) {
+            $bodyHtml = ContentCleaner::cleanPageBuilderMarkup($bodyHtml);
+        }
+        $bodyHtml = Sanitizer::html($bodyHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
+
+        // Auto-detect WordPress / blog post metadata if not forced
+        $detected = $this->detectPostMetadata($dom, $page['path']);
+        $kind = $forceKind ?? $detected['kind'];
+        if (!in_array($kind, ['home', 'page', 'blog-post'], true)) {
+            $kind = $page['path'] === 'index.html' ? 'home' : 'page';
+        }
+
+        $title = $detected['title'] !== '' ? $detected['title'] : $page['title'];
+        $excerpt = $detected['excerpt'] !== '' ? $detected['excerpt'] : ContentCleaner::excerptFromHtml($bodyHtml);
+        $tags = $detected['tags'];
+
+        // Avoid duplicate H1 when the theme template renders {{TITLE}} in an <h1>
+        $bodyHtml = $this->stripLeadingDuplicateH1($bodyHtml, $title);
+
+        $templateHtml = $this->loadActiveTemplate($kind);
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), $page['path']);
+        $meta = $page['meta'];
+        unset($meta['exclude_template']);
+
+        $rendered = $this->renderer->render($templateHtml, [
+            'relative_path' => $page['path'],
+            'kind' => $kind,
+            'title' => $title,
+            'excerpt' => $excerpt,
+            'date' => $detected['date'],
+            'author' => $detected['author'],
+            'image' => $detected['image'],
+            'tags' => $tags,
+            'menu_html' => $menuHtml,
+            'content_blocks' => [
+                ['name' => 'page-content', 'type' => 'page', 'label' => 'Page Content', 'content' => $bodyHtml],
+            ],
+            'blog_post_content' => $bodyHtml,
+            'meta' => $meta,
+        ]);
+
+        $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
+        return $this->readPage($pageKey);
+    }
+
+    /**
+     * Detach a theme-adopted page so future theme switches and template edits leave it untouched.
+     */
+    public function detachFromTheme(string $pageKey): array
+    {
+        $page = $this->readPage($pageKey);
+        $meta = $page['meta'];
+        $meta['exclude_template'] = '1';
+        $html = MarkerCodec::writeMeta($page['html'], $meta);
+        $this->fs->writeSitePage((string) $page['abs_path'], $html);
+        return $this->readPage($pageKey);
+    }
+
+    /**
+     * Re-render all theme-adopted pages (optionally filtered by template kind) from active templates.
+     * Wrapped in withoutRevisions() (caller takes a backup first).
+     *
+     * @param list<string>|null $onlyKinds
+     */
+    public function rebuildAdoptedPages(?array $onlyKinds = null): int
+    {
+        $count = 0;
+        $this->fs->withoutRevisions(function () use ($onlyKinds, &$count): void {
+            foreach ($this->index->adoptedPages(true, false) as $summary) {
+                if ($onlyKinds !== null && !in_array($summary['kind'], $onlyKinds, true)) {
+                    continue;
+                }
+                $page = $this->readPage((string) $summary['key']);
+                $rendered = $this->renderExistingPageFromTemplate($page, $page['meta'], $page['kind'], $page['tags']);
+                $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
+                $count++;
+            }
+            if ($onlyKinds === null || in_array('blog', $onlyKinds, true)) {
+                $this->blog->rebuildAll();
+            }
+        });
+        return $count;
+    }
+
+    /**
+     * Re-render a single already-adopted page using the active template (preserving all content blocks!).
+     *
+     * @param array<string, mixed> $page
+     * @param array<string, string> $meta
+     * @param list<string> $tags
+     */
+    public function renderExistingPageFromTemplate(
+        array $page,
+        array $meta,
+        string $kind,
+        array $tags,
+        ?string $overrideTemplateHtml = null,
+        ?string $overrideCssHref = null,
+        ?string $overrideAssetBase = null,
+        bool $skipCsp = false
+    ): string {
+        $templateHtml = $overrideTemplateHtml ?? $this->loadActiveTemplate($kind);
+        $contentBlocks = [];
+        $blogPostParts = [];
+        $blogIndexContent = '';
+
+        foreach ((array) ($page['blocks'] ?? []) as $b) {
+            if ($b['type'] === 'menu' || $b['name'] === 'main-menu') {
+                continue;
+            }
+            if ($b['name'] === 'blog-index-content') {
+                $blogIndexContent = (string) $b['content'];
+            } elseif ($b['name'] === 'blog-post-content') {
+                $blogPostParts[] = (string) $b['content'];
+                $contentBlocks[] = [
+                    'name' => 'page-content',
+                    'type' => 'page',
+                    'label' => 'Page Content',
+                    'content' => (string) $b['content'],
+                ];
+            } else {
+                $contentBlocks[] = [
+                    'name' => (string) $b['name'],
+                    'type' => (string) ($b['type'] ?? 'page'),
+                    'label' => (string) ($b['label'] ?? 'Page Content'),
+                    'content' => (string) $b['content'],
+                ];
+                $blogPostParts[] = (string) $b['content'];
+            }
+        }
+
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), (string) $page['path']);
+        $ctx = [
+            'relative_path' => (string) $page['path'],
+            'kind' => $kind,
+            'title' => (string) ($meta['title'] ?? $page['title']),
+            'excerpt' => (string) ($meta['excerpt'] ?? $page['excerpt'] ?? ''),
+            'date' => (string) ($meta['date'] ?? $page['date'] ?? ''),
+            'author' => (string) ($meta['author'] ?? $page['author'] ?? ''),
+            'image' => (string) ($meta['image'] ?? $page['image'] ?? ''),
+            'tag' => (string) ($meta['tag'] ?? ''),
+            'tags' => $tags,
+            'menu_html' => $menuHtml,
+            'content_blocks' => $contentBlocks,
+            'blog_post_content' => implode("\n", $blogPostParts),
+            'blog_index_content' => $blogIndexContent,
+            'meta' => $meta,
+            'skip_csp' => $skipCsp,
+        ];
+        // Only render blog cards when the template actually uses {{BLOG_ITEMS}}! (Fixes O(N^2) bottleneck!)
+        if (str_contains($templateHtml, '{{BLOG_ITEMS}}')) {
+            $ctx['blog_items'] = $this->blog->renderPostCards($this->index->listedBlogPosts());
+        }
+        if ($overrideCssHref !== null) {
+            $ctx['theme_css_href'] = $overrideCssHref;
+        }
+        if ($overrideAssetBase !== null) {
+            $ctx['theme_asset_base'] = $overrideAssetBase;
+        }
+        return $this->renderer->render($templateHtml, $ctx);
+    }
+
+    /**
+     * Convert flat `.html` pages (`about.html`) into clean folder URLs (`about/index.html`)
+     * leaving redirect stubs at the old addresses and updating menu links.
+     *
+     * @return array{moved: int, skipped: int, details: list<string>}
+     */
+    public function convertFlatToFolders(): array
+    {
+        $this->backups->create('convert-folder-urls');
+        $moved = 0;
+        $skipped = 0;
+        $details = [];
+
+        foreach ($this->index->allPublicPages(false) as $page) {
+            $rel = (string) $page['path'];
+            if ($rel === 'index.html' || $rel === 'index.htm' || preg_match('#/index\.html?$#i', $rel)) {
+                continue;
+            }
+            $stem = preg_replace('/\.html?$/i', '', $rel) ?? $rel;
+            $targetRel = $stem . '/index.html';
+            $targetAbs = $this->paths->rootPath() . '/' . $targetRel;
+            if (is_file($targetAbs)) {
+                $skipped++;
+                $details[] = 'Skipped ' . $rel . ' (' . $targetRel . ' already exists)';
+                continue;
+            }
+            $this->movePage($rel, $stem);
+            $moved++;
+            $details[] = $rel . ' → ' . $targetRel;
+        }
+
+        $this->settings->save(['url_style' => 'folder'], false);
+        return ['moved' => $moved, 'skipped' => $skipped, 'details' => $details];
+    }
+
+    /**
+     * Deploy demo starter pages — STRICTLY skips any path that already exists (never overwrites owner pages!).
+     *
+     * @return array{created: list<string>, skipped: list<string>}
+     */
+    public function deployDemoSite(): array
+    {
+        $specs = [
+            [
+                'slug' => 'index',
+                'kind' => 'home',
+                'title' => 'Welcome',
+                'excerpt' => 'Static HTML pages edited in place with zero databases.',
+                'body' => '<h2>Your site, plain HTML</h2><p>Click any section in the editor to start writing. Everything stays fast, portable static HTML with zero database overhead.</p><ul><li>Edit marked regions or select any section on any page</li><li>Navigation edits automatically sync across theme-adopted pages</li><li>Keep standalone HTML pages untouched or adopt them anytime</li></ul>',
+                'add_to_menu' => true,
+            ],
+            [
+                'slug' => 'about',
+                'kind' => 'page',
+                'title' => 'About',
+                'excerpt' => 'About this site and how it is built.',
+                'body' => '<p>This page lives in <code>about/index.html</code> so <code>/about/</code> works cleanly on every web server without rewrite rules.</p><p>Try editing the navigation menu on this page and watch the change propagate to every other adopted page.</p>',
+                'add_to_menu' => true,
+            ],
+            [
+                'slug' => 'hello-world',
+                'kind' => 'blog-post',
+                'title' => 'Hello from WYSite',
+                'excerpt' => 'Your first static blog post with automatic RSS feeds and hashtag archives.',
+                'hashtags' => '#news #welcome',
+                'date' => gmdate('Y-m-d'),
+                'body' => '<p>Welcome to your new blog. Posts automatically appear on <strong>/blog/</strong>, get their own tag pages, and publish to <strong>/blog/feed.xml</strong>.</p>',
+                'add_to_menu' => false,
+            ],
+        ];
+
+        $created = [];
+        $skipped = [];
+        $urlStyle = (string) $this->settings->get('url_style', 'folder');
+
+        foreach ($specs as $spec) {
+            $rel = $spec['kind'] === 'home' ? 'index.html' : $this->paths->relativeForSlug($spec['slug'], $urlStyle);
+            $abs = $this->paths->rootPath() . '/' . $rel;
+            if (is_file($abs)) {
+                $skipped[] = $rel;
+                continue;
+            }
+            $spec['demo'] = true;
+            $this->createPage($spec);
+            $created[] = $rel;
+        }
+
+        return ['created' => $created, 'skipped' => $skipped];
+    }
+
+    /**
+     * Delete ONLY pages created with demo="1" (never touches owner pages!).
+     */
+    public function deleteDemoContent(): int
+    {
+        $deleted = 0;
+        foreach ($this->index->all(false) as $page) {
+            if (!empty($page['demo'])) {
+                $this->fs->deleteSitePage((string) $page['abs_path']);
+                $deleted++;
+            }
+        }
+        if ($deleted > 0) {
+            $this->blog->rebuildAll();
+        }
+        return $deleted;
+    }
+
+    public static function redirectStubHtml(string $fromRelPath, string $toRelPath, string $toPublicUrl, string $urlStyle = 'folder'): string
+    {
+        $prefix = UrlLocalizer::relativePrefix($fromRelPath, $urlStyle);
+        $href = $toPublicUrl === '' ? $prefix : (($prefix === './' ? '' : $prefix) . ltrim($toPublicUrl, '/'));
+        return "<!DOCTYPE html>\n"
+            . MarkerCodec::formatRedirectMarker($toRelPath) . "\n"
+            . "<html lang=\"en\">\n<head>\n"
+            . "  <meta charset=\"utf-8\">\n"
+            . "  <meta http-equiv=\"refresh\" content=\"0; url=" . h($href) . "\">\n"
+            . "  <link rel=\"canonical\" href=\"" . h($href) . "\">\n"
+            . "  <title>Redirecting…</title>\n"
+            . "</head>\n<body>\n"
+            . "  <p>This page has moved to <a href=\"" . h($href) . "\">" . h($href) . "</a>.</p>\n"
+            . "</body>\n</html>\n";
+    }
+
+    public function activeTemplatePath(string $kind): string
+    {
+        $dir = $this->paths->editPath() . '/templates';
+        $map = [
+            'home' => $dir . '/home.html',
+            'page' => $dir . '/page.html',
+            'blog-post' => $dir . '/blog-post.html',
+            'blog' => $dir . '/blog-index.html',
+        ];
+        if ($kind === 'home' && !is_file($map['home'])) {
+            return $map['page'];
+        }
+        return $map[$kind] ?? $map['page'];
+    }
+
+    public function loadActiveTemplate(string $kind): string
+    {
+        $file = $this->activeTemplatePath($kind);
+        if (is_file($file)) {
+            $raw = @file_get_contents($file);
+            if (is_string($raw) && trim($raw) !== '') {
+                return $raw;
+            }
+        }
+        // Fallback minimal template if active templates haven't been published yet
+        if ($kind === 'blog-post') {
+            return <<<'HTML'
+<!DOCTYPE html>
+<html lang="{{SITE_LANG}}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{TITLE}} — {{SITE_NAME}}</title>
+  <link rel="stylesheet" href="{{THEME_CSS_HREF}}">
+  {{HEAD_META}}
+</head>
+<body class="{{BODY_CLASS}}">
+  <header class="site-header"><div class="site-shell"><a class="site-brand" href="./">{{SITE_LOGO}}</a><nav class="site-nav" aria-label="Main navigation"><!-- WYSITE:BEGIN name="main-menu" type="menu" label="Main Menu" -->{{MAIN_MENU}}<!-- WYSITE:END name="main-menu" --></nav></div></header>
+  <main class="site-main"><article class="site-shell"><header class="post-header"><h1>{{TITLE}}</h1><p class="post-meta"><time datetime="{{DATE}}">{{DATE_HUMAN}}</time> {{AUTHOR}}</p>{{TAG_LINKS}}</header><div class="post-body"><!-- WYSITE:BEGIN name="blog-post-content" type="blog-post" label="Post Content" -->{{BLOG_POST_CONTENT}}<!-- WYSITE:END name="blog-post-content" --></div></article></main>
+  <footer class="site-footer"><div class="site-shell">{{FOOTER}}</div></footer>
+  {{WYSITE_PUBLIC_BRIDGE}}
+</body>
+</html>
+HTML;
+        }
+        return <<<'HTML'
+<!DOCTYPE html>
+<html lang="{{SITE_LANG}}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{TITLE}} — {{SITE_NAME}}</title>
+  <link rel="stylesheet" href="{{THEME_CSS_HREF}}">
+  {{HEAD_META}}
+</head>
+<body class="{{BODY_CLASS}}">
+  <header class="site-header"><div class="site-shell"><a class="site-brand" href="./">{{SITE_LOGO}}</a><nav class="site-nav" aria-label="Main navigation"><!-- WYSITE:BEGIN name="main-menu" type="menu" label="Main Menu" -->{{MAIN_MENU}}<!-- WYSITE:END name="main-menu" --></nav></div></header>
+  <main class="site-main"><div class="site-shell"><h1>{{TITLE}}</h1><section class="wysite-page-block">{{PAGE_CONTENT_BLOCK}}</section><section class="wysite-page-block" data-wysite-optional>{{PAGE_CONTENT_BLOCK}}</section></div></main>
+  <footer class="site-footer"><div class="site-shell">{{FOOTER}}</div></footer>
+  {{WYSITE_PUBLIC_BRIDGE}}
+</body>
+</html>
+HTML;
+    }
+
+    private function applyPermalinkPattern(string $slug, string $date): string
+    {
+        $pattern = (string) $this->settings->get('permalink_pattern', '{slug}');
+        $ts = $date !== '' && strtotime($date) !== false ? strtotime($date) : time();
+        $replacements = [
+            '{slug}' => $slug,
+            '{yyyy}' => gmdate('Y', $ts),
+            '{mm}' => gmdate('m', $ts),
+            '{dd}' => gmdate('d', $ts),
+        ];
+        return trim(strtr($pattern, $replacements), '/');
+    }
+
+    private function locateContentContainer(\DOMDocument $dom, ?string $customSelector): ?DOMElement
+    {
+        $selectors = [];
+        if ($customSelector !== null && trim($customSelector) !== '') {
+            $selectors[] = trim($customSelector);
+        }
+        $selectors = array_merge($selectors, [
+            '.entry-content', '.wp-block-post-content', 'article .post-content',
+            '[itemprop="articleBody"]', 'main article', 'main', '[role="main"]', 'article', 'body',
+        ]);
+        foreach ($selectors as $sel) {
+            $el = RegionSelector::queryOne($dom, $sel);
+            if ($el instanceof DOMElement && trim($el->textContent) !== '') {
+                return $el;
+            }
+        }
+        return $dom->getElementsByTagName('body')->item(0) instanceof DOMElement
+            ? $dom->getElementsByTagName('body')->item(0)
+            : null;
+    }
+
+    private function stripChromeElements(string $html): string
+    {
+        $dom = HtmlParser::parseFragment($html);
+        $container = HtmlParser::fragmentContainer($dom);
+        if (!$container instanceof DOMElement) {
+            return $html;
+        }
+        foreach (['header', 'footer', 'nav', 'aside'] as $tag) {
+            $nodes = [];
+            foreach ($container->childNodes as $c) {
+                if ($c instanceof DOMElement && strtolower($c->tagName) === $tag) {
+                    $nodes[] = $c;
+                }
+            }
+            foreach ($nodes as $n) {
+                $n->parentNode?->removeChild($n);
+            }
+        }
+        return trim(HtmlParser::innerHtml($container));
+    }
+
+    private function stripLeadingDuplicateH1(string $html, string $title): string
+    {
+        if (preg_match('/^\s*<h1\b[^>]*>(.*?)<\/h1>\s*/si', $html, $m)) {
+            $h1Text = trim(html_entity_decode(strip_tags($m[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            if (mb_strtolower($h1Text, 'UTF-8') === mb_strtolower(trim($title), 'UTF-8')) {
+                return trim(substr($html, strlen($m[0])));
+            }
+        }
+        return $html;
+    }
+
+    /**
+     * Detect WordPress/blog post metadata from an imported HTML document.
+     *
+     * @return array{kind: string, title: string, excerpt: string, date: string, author: string, image: string, tags: list<string>}
+     */
+    private function detectPostMetadata(\DOMDocument $dom, string $relPath): array
+    {
+        $isPost = false;
+        $date = '';
+        $author = '';
+        $image = '';
+        $excerpt = '';
+        $title = '';
+        $tags = [];
+
+        // Check body classes for WordPress single-post signals
+        $body = $dom->getElementsByTagName('body')->item(0);
+        if ($body instanceof DOMElement) {
+            $cls = ' ' . strtolower($body->getAttribute('class')) . ' ';
+            if (str_contains($cls, ' single-post ') || str_contains($cls, ' single ')) {
+                $isPost = true;
+            }
+        }
+
+        // Check meta tags
+        foreach ($dom->getElementsByTagName('meta') as $meta) {
+            if (!$meta instanceof DOMElement) {
+                continue;
+            }
+            $prop = strtolower(trim($meta->getAttribute('property') ?: $meta->getAttribute('name')));
+            $content = trim($meta->getAttribute('content'));
+            if ($content === '') {
+                continue;
+            }
+            if ($prop === 'article:published_time') {
+                $isPost = true;
+                if ($date === '' && preg_match('/^(\d{4}-\d{2}-\d{2})/', $content, $dm)) {
+                    $date = $dm[1];
+                }
+            } elseif ($prop === 'og:type' && strtolower($content) === 'article') {
+                $isPost = true;
+            } elseif (($prop === 'og:description' || $prop === 'description') && $excerpt === '') {
+                $excerpt = $content;
+            } elseif ($prop === 'og:title' && $title === '') {
+                $title = $content;
+            } elseif ($prop === 'og:image' && $image === '') {
+                $image = $content;
+            } elseif ($prop === 'author' && $author === '') {
+                $author = $content;
+            }
+        }
+
+        // Fallback H1 title
+        if ($title === '') {
+            $h1 = $dom->getElementsByTagName('h1')->item(0);
+            if ($h1 instanceof DOMElement) {
+                $title = trim($h1->textContent);
+            }
+        }
+
+        // Check <time datetime>
+        if ($date === '') {
+            $timeEl = $dom->getElementsByTagName('time')->item(0);
+            if ($timeEl instanceof DOMElement && preg_match('/^(\d{4}-\d{2}-\d{2})/', trim($timeEl->getAttribute('datetime')), $dm)) {
+                $date = $dm[1];
+                $isPost = true;
+            }
+        }
+
+        // Extract rel="tag" / rel="category" links
+        foreach ($dom->getElementsByTagName('a') as $a) {
+            if (!$a instanceof DOMElement) {
+                continue;
+            }
+            $rel = strtolower($a->getAttribute('rel'));
+            if (preg_match('/\b(?:tag|category)\b/', $rel)) {
+                $norm = MarkerCodec::normalizeTag(trim($a->textContent));
+                if ($norm !== '') {
+                    $tags[$norm] = true;
+                }
+            }
+        }
+
+        $kind = $relPath === 'index.html' ? 'home' : ($isPost ? 'blog-post' : 'page');
+        return [
+            'kind' => $kind,
+            'title' => $title,
+            'excerpt' => $excerpt,
+            'date' => $date,
+            'author' => $author,
+            'image' => $image,
+            'tags' => array_keys($tags),
+        ];
+    }
+}

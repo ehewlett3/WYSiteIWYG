@@ -1,0 +1,560 @@
+<?php
+declare(strict_types=1);
+
+use function WYSite\h;
+
+/** @var \WYSite\App $app */
+/** @var array<string, mixed> $data */
+/** @var string $csrfField */
+
+$appUrl = $app->appUrl();
+$tab = (string) ($data['tab'] ?? 'site');
+$user = $data['user'] ?? null;
+$isAdmin = is_array($user) && !empty($user['is_admin']);
+$s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
+?>
+
+<nav class="ws-tabs" aria-label="Settings sections">
+  <?php if ($isAdmin): ?>
+    <a class="ws-tab <?= $tab === 'site' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=site') ?>">Site</a>
+    <a class="ws-tab <?= $tab === 'nav' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=nav') ?>">Navigation</a>
+    <a class="ws-tab <?= $tab === 'users' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=users') ?>">Users</a>
+    <a class="ws-tab <?= $tab === 'ai' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=ai') ?>">AI</a>
+    <a class="ws-tab <?= $tab === 'plugins' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=plugins') ?>">Plugins</a>
+    <a class="ws-tab <?= $tab === 'system' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=system') ?>">System</a>
+  <?php endif; ?>
+  <a class="ws-tab <?= $tab === 'account' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=account') ?>">My Account</a>
+</nav>
+
+<?php if ($tab === 'site' && $isAdmin): ?>
+  <section class="ws-card">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-save-site') ?>" class="ws-stack">
+      <?= $csrfField ?>
+      <h2>Site Identity &amp; Publishing</h2>
+
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field">
+          <span>Site Name</span>
+          <input type="text" name="site_name" value="<?= h((string) ($s['site_name'] ?? 'My Site')) ?>" required>
+        </label>
+        <label class="ws-field">
+          <span>Tagline</span>
+          <input type="text" name="tagline" value="<?= h((string) ($s['tagline'] ?? '')) ?>">
+        </label>
+      </div>
+
+      <div class="ws-grid ws-grid--3">
+        <label class="ws-field">
+          <span>Public Canonical URL</span>
+          <input type="url" name="public_url" value="<?= h((string) ($s['public_url'] ?? '')) ?>" placeholder="https://example.org">
+          <small>Used for RSS feeds, OpenGraph links, and sitemap.xml.</small>
+        </label>
+        <label class="ws-field">
+          <span>Language Code</span>
+          <input type="text" name="language" value="<?= h((string) ($s['language'] ?? 'en')) ?>" placeholder="en">
+        </label>
+        <label class="ws-field">
+          <span>Blog Posts Per Page</span>
+          <input type="number" name="posts_per_page" value="<?= (int) ($s['posts_per_page'] ?? 10) ?>" min="1" max="100">
+        </label>
+      </div>
+
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field">
+          <span>Logo Path / URL</span>
+          <input type="text" name="logo" value="<?= h((string) ($s['logo'] ?? '')) ?>" placeholder="assets/uploads/logo.png">
+        </label>
+        <label class="ws-field">
+          <span>Favicon Path / URL</span>
+          <input type="text" name="favicon" value="<?= h((string) ($s['favicon'] ?? '')) ?>" placeholder="assets/uploads/favicon.png">
+        </label>
+      </div>
+
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field">
+          <span>Blog Post Permalink Pattern</span>
+          <?php $pp = (string) ($s['permalink_pattern'] ?? '{slug}'); ?>
+          <select name="permalink_pattern">
+            <option value="{slug}" <?= $pp === '{slug}' ? 'selected' : '' ?>>/{slug}/ (clean folder URL)</option>
+            <option value="{year}/{month}/{slug}" <?= $pp === '{year}/{month}/{slug}' ? 'selected' : '' ?>>/{year}/{month}/{slug}/ (WordPress-style)</option>
+            <option value="{year}/{month}/{day}/{slug}" <?= $pp === '{year}/{month}/{day}/{slug}' ? 'selected' : '' ?>>/{year}/{month}/{day}/{slug}/</option>
+            <option value="blog/{slug}" <?= $pp === 'blog/{slug}' ? 'selected' : '' ?>>/blog/{slug}/</option>
+          </select>
+        </label>
+        <label class="ws-field">
+          <span>Tag Archive Prefix <small class="ws-faint">(blank = /tag-name/, or e.g. <code>tag</code>)</small></span>
+          <input type="text" name="tag_prefix" value="<?= h((string) ($s['tag_prefix'] ?? '')) ?>" placeholder="">
+        </label>
+      </div>
+
+      <label class="ws-field">
+        <span>Footer HTML</span>
+        <textarea name="footer_html" rows="3"><?= h((string) ($s['footer_html'] ?? '')) ?></textarea>
+      </label>
+
+      <hr class="ws-divider" style="margin:6px 0;">
+      <h3>Import &amp; Security Defaults</h3>
+
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field">
+          <span>Imported Image Variants</span>
+          <?php $iv = (string) ($s['import_image_variants'] ?? 'largest'); ?>
+          <select name="import_image_variants">
+            <option value="largest" <?= $iv === 'largest' ? 'selected' : '' ?>>Collapse WordPress -WxH variants to largest (recommended)</option>
+            <option value="all" <?= $iv === 'all' ? 'selected' : '' ?>>Download every responsive size</option>
+          </select>
+        </label>
+        <label class="ws-field">
+          <span>Import Asset Budget (MB)</span>
+          <input type="number" name="import_byte_budget_mb" value="<?= (int) ($s['import_byte_budget_mb'] ?? 2048) ?>" min="50" max="50000">
+        </label>
+      </div>
+
+      <label class="ws-field">
+        <span>Excluded Top-Level Directories <small class="ws-faint">(comma-separated folders WYSite should ignore)</small></span>
+        <input type="text" name="exclude_paths" value="<?= h(implode(', ', (array) ($s['exclude_paths'] ?? []))) ?>" placeholder="legacy-app, private-downloads">
+      </label>
+
+      <div class="ws-stack" style="gap:8px;">
+        <label class="ws-check">
+          <input type="checkbox" name="live_banner" value="1" <?= !empty($s['live_banner']) ? 'checked' : '' ?>>
+          <span>Show lightweight "Edit this page" floating banner on live site pages when signed in (zero session cookies for anonymous visitors)</span>
+        </label>
+        <label class="ws-check">
+          <input type="checkbox" name="public_csp" value="1" <?= !empty($s['public_csp']) ? 'checked' : '' ?>>
+          <span>Emit exact SHA-256 Content-Security-Policy meta tag on adopted public pages</span>
+        </label>
+        <label class="ws-check">
+          <input type="checkbox" name="keep_imported_scripts" value="1" <?= !empty($s['keep_imported_scripts']) ? 'checked' : '' ?>>
+          <span>Default to keeping original JavaScript when mirroring sites</span>
+        </label>
+      </div>
+
+      <div class="ws-row">
+        <button type="submit" class="ws-btn ws-btn--primary">Save Settings &amp; Refresh Adopted Pages</button>
+      </div>
+    </form>
+  </section>
+
+<?php elseif ($tab === 'nav' && $isAdmin): ?>
+  <?php
+    $menuItems = is_array($data['menu_items'] ?? null) ? $data['menu_items'] : [];
+    $menuHtml = (string) ($data['menu_html'] ?? '');
+    $allPages = is_array($data['all_pages'] ?? null) ? $data['all_pages'] : [];
+  ?>
+  <div class="ws-grid ws-grid--2" style="align-items:start;">
+    <section class="ws-card ws-stack">
+      <div>
+        <h2>Shared Site Navigation</h2>
+        <p class="ws-small ws-muted" style="margin:4px 0 0;">
+          Saving here immediately propagates your menu across every theme-adopted page and template, automatically highlighting the active page with <code>aria-current="page"</code>.
+          Editing the nav visually on any adopted page also syncs back here.
+        </p>
+      </div>
+
+      <form method="post" action="<?= h($appUrl . '/index.php?action=settings-save-nav') ?>" class="ws-stack">
+        <?= $csrfField ?>
+        <div id="ws-nav-builder-list">
+          <?php foreach ($menuItems as $item): ?>
+            <div class="ws-row" style="margin-bottom:8px;">
+              <input type="text" name="item_label[]" value="<?= h((string) $item['label']) ?>" placeholder="Label" style="flex:1;" required>
+              <input type="text" name="item_href[]" value="<?= h((string) $item['href']) ?>" placeholder="about/ or https://…" style="flex:1;" required>
+              <button type="button" class="ws-btn ws-btn--sm ws-btn--danger-outline" data-ws-remove-nav-row>Remove</button>
+            </div>
+          <?php endforeach; ?>
+        </div>
+
+        <div class="ws-row">
+          <button type="button" class="ws-btn" id="ws-nav-add-row">+ Add Link</button>
+          <button type="submit" class="ws-btn ws-btn--primary">Save &amp; Propagate Navigation</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="ws-card ws-stack">
+      <h2>Your Pages (URL Reference)</h2>
+      <p class="ws-small ws-muted" style="margin:0;">Copy any relative URL below into a navigation item.</p>
+      <?php if ($allPages === []): ?>
+        <p class="ws-small ws-faint">No public pages yet.</p>
+      <?php else: ?>
+        <ul class="ws-list ws-small">
+          <?php foreach (array_slice($allPages, 0, 30) as $ap): ?>
+            <?php $u = (string) ($ap['url'] === '' ? './' : $ap['url']); ?>
+            <li class="ws-list__row">
+              <span><?= h((string) $ap['title']) ?></span>
+              <button type="button" class="ws-btn ws-btn--sm ws-btn--ghost ws-mono" data-ws-copy="<?= h($u) ?>"><?= h($u) ?></button>
+            </li>
+          <?php endforeach; ?>
+        </ul>
+      <?php endif; ?>
+    </section>
+  </div>
+
+<?php elseif ($tab === 'users' && $isAdmin): ?>
+  <?php $users = is_array($data['users'] ?? null) ? $data['users'] : []; ?>
+  <section class="ws-card ws-stack">
+    <div class="ws-row ws-row--between">
+      <div>
+        <h2>Users &amp; Roles</h2>
+        <p class="ws-small ws-muted" style="margin:4px 0 0;">Administrators manage themes, imports, settings, and users. Editors edit pages and upload media.</p>
+      </div>
+      <button type="button" class="ws-btn ws-btn--primary" data-ws-open-dialog="ws-user-create-dialog">+ Add User</button>
+    </div>
+
+    <div class="ws-table-wrap">
+      <table class="ws-table">
+        <thead>
+          <tr>
+            <th>Username</th>
+            <th>Role</th>
+            <th>Created</th>
+            <th style="text-align:right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <?php foreach ($users as $u): ?>
+            <tr>
+              <td style="font-weight:600;"><?= h((string) $u['username']) ?></td>
+              <td><span class="ws-badge <?= !empty($u['is_admin']) ? 'ws-badge--adopted' : '' ?>"><?= h((string) $u['role']) ?></span></td>
+              <td class="ws-small ws-muted"><?= h(substr((string) ($u['created_at'] ?? ''), 0, 10)) ?></td>
+              <td>
+                <div class="ws-row-actions">
+                  <button
+                    type="button"
+                    class="ws-btn ws-btn--sm"
+                    data-ws-open-dialog="ws-user-pw-dialog"
+                    data-ws-fill-field="username"
+                    data-ws-fill-value="<?= h((string) $u['username']) ?>"
+                    data-ws-fill-title="Reset Password: <?= h((string) $u['username']) ?>"
+                  >Reset Password</button>
+                  <button
+                    type="button"
+                    class="ws-btn ws-btn--sm"
+                    data-ws-open-dialog="ws-user-role-dialog"
+                    data-ws-fill-field="username"
+                    data-ws-fill-value="<?= h((string) $u['username']) ?>"
+                    data-ws-fill-field2="is_admin"
+                    data-ws-fill-value2="<?= !empty($u['is_admin']) ? '1' : '0' ?>"
+                    data-ws-fill-title="Change Role: <?= h((string) $u['username']) ?>"
+                  >Role</button>
+                  <?php if ((string) $u['username'] !== (string) ($user['username'] ?? '')): ?>
+                    <button
+                      type="button"
+                      class="ws-btn ws-btn--sm ws-btn--danger-outline"
+                      data-ws-open-dialog="ws-user-delete-dialog"
+                      data-ws-fill-field="username"
+                      data-ws-fill-value="<?= h((string) $u['username']) ?>"
+                      data-ws-fill-title="Delete User: <?= h((string) $u['username']) ?>"
+                    >Delete</button>
+                  <?php endif; ?>
+                </div>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Create User Modal -->
+  <dialog class="ws-dialog" id="ws-user-create-dialog">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-create') ?>">
+      <?= $csrfField ?>
+      <div class="ws-dialog__head">
+        <h2>Add User</h2>
+        <button type="button" class="ws-btn ws-btn--ghost ws-btn--sm" data-ws-close-dialog>✕</button>
+      </div>
+      <div class="ws-dialog__body ws-stack">
+        <label class="ws-field">
+          <span>Username</span>
+          <input type="text" name="username" required pattern="[a-zA-Z0-9._-]{3,40}">
+        </label>
+        <label class="ws-field">
+          <span>Password (min 10 characters)</span>
+          <input type="password" name="password" required minlength="10">
+        </label>
+        <label class="ws-check">
+          <input type="checkbox" name="is_admin" value="1">
+          <span>Administrator privileges</span>
+        </label>
+        <label class="ws-field">
+          <span>Your Current Admin Password <small class="ws-faint">(required when granting admin)</small></span>
+          <input type="password" name="current_password" autocomplete="current-password">
+        </label>
+      </div>
+      <div class="ws-dialog__foot">
+        <button type="button" class="ws-btn" data-ws-close-dialog>Cancel</button>
+        <button type="submit" class="ws-btn ws-btn--primary">Create User</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Reset Password Modal -->
+  <dialog class="ws-dialog" id="ws-user-pw-dialog">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-password') ?>">
+      <?= $csrfField ?>
+      <input type="hidden" name="username" value="">
+      <div class="ws-dialog__head">
+        <h2 data-ws-dialog-title>Reset Password</h2>
+        <button type="button" class="ws-btn ws-btn--ghost ws-btn--sm" data-ws-close-dialog>✕</button>
+      </div>
+      <div class="ws-dialog__body ws-stack">
+        <label class="ws-field">
+          <span>New Password (min 10 characters)</span>
+          <input type="password" name="new_password" required minlength="10">
+        </label>
+        <label class="ws-field">
+          <span>Your Current Admin Password</span>
+          <input type="password" name="current_password" required autocomplete="current-password">
+        </label>
+      </div>
+      <div class="ws-dialog__foot">
+        <button type="button" class="ws-btn" data-ws-close-dialog>Cancel</button>
+        <button type="submit" class="ws-btn ws-btn--primary">Update Password</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Change Role Modal -->
+  <dialog class="ws-dialog" id="ws-user-role-dialog">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-role') ?>">
+      <?= $csrfField ?>
+      <input type="hidden" name="username" value="">
+      <div class="ws-dialog__head">
+        <h2 data-ws-dialog-title>Change Role</h2>
+        <button type="button" class="ws-btn ws-btn--ghost ws-btn--sm" data-ws-close-dialog>✕</button>
+      </div>
+      <div class="ws-dialog__body ws-stack">
+        <label class="ws-check">
+          <input type="checkbox" name="is_admin" value="1">
+          <span>Administrator privileges</span>
+        </label>
+        <label class="ws-field">
+          <span>Your Current Admin Password</span>
+          <input type="password" name="current_password" required autocomplete="current-password">
+        </label>
+      </div>
+      <div class="ws-dialog__foot">
+        <button type="button" class="ws-btn" data-ws-close-dialog>Cancel</button>
+        <button type="submit" class="ws-btn ws-btn--primary">Save Role</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Delete User Modal -->
+  <dialog class="ws-dialog" id="ws-user-delete-dialog">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-delete') ?>">
+      <?= $csrfField ?>
+      <input type="hidden" name="username" value="">
+      <div class="ws-dialog__head">
+        <h2 data-ws-dialog-title>Delete User</h2>
+        <button type="button" class="ws-btn ws-btn--ghost ws-btn--sm" data-ws-close-dialog>✕</button>
+      </div>
+      <div class="ws-dialog__body ws-stack">
+        <p class="ws-small ws-muted" style="margin:0;">Enter your administrator password to confirm permanent deletion of this account.</p>
+        <label class="ws-field">
+          <span>Your Current Admin Password</span>
+          <input type="password" name="current_password" required autocomplete="current-password">
+        </label>
+      </div>
+      <div class="ws-dialog__foot">
+        <button type="button" class="ws-btn" data-ws-close-dialog>Cancel</button>
+        <button type="submit" class="ws-btn ws-btn--danger">Delete User</button>
+      </div>
+    </form>
+  </dialog>
+
+<?php elseif ($tab === 'ai' && $isAdmin): ?>
+  <?php $ai = is_array($data['ai'] ?? null) ? $data['ai'] : []; ?>
+  <section class="ws-card ws-stack">
+    <div>
+      <h2>AI Theme Studio Provider</h2>
+      <p class="ws-small ws-muted" style="margin:4px 0 0;">Optional. Configure Anthropic or any OpenAI-compatible endpoint to design and revise themes from plain English.</p>
+    </div>
+
+    <div id="ws-ai-status" class="ws-flash" hidden></div>
+
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-save-ai') ?>" id="ws-ai-form" class="ws-stack">
+      <?= $csrfField ?>
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field">
+          <span>Provider</span>
+          <?php $prov = (string) ($ai['provider'] ?? 'anthropic'); ?>
+          <select name="provider">
+            <option value="anthropic" <?= $prov === 'anthropic' ? 'selected' : '' ?>>Anthropic (Claude)</option>
+            <option value="openai" <?= $prov === 'openai' ? 'selected' : '' ?>>OpenAI / OpenAI-Compatible</option>
+          </select>
+        </label>
+        <label class="ws-field">
+          <span>API Base URL <small class="ws-faint">(optional override)</small></span>
+          <input type="url" name="base_url" value="<?= h((string) ($ai['base_url'] ?? '')) ?>" placeholder="https://api.anthropic.com">
+        </label>
+      </div>
+
+      <label class="ws-field">
+        <span>API Key <?= !empty($ai['has_key']) ? '<span class="ws-badge ws-badge--pass" style="margin-left:6px;">Saved (' . h((string) ($ai['api_key_masked'] ?? '***')) . ')</span>' : '' ?></span>
+        <input type="password" name="api_key" placeholder="<?= !empty($ai['has_key']) ? 'Leave blank to keep saved key' : 'sk-…' ?>" autocomplete="new-password">
+      </label>
+
+      <?php if (!empty($ai['has_key'])): ?>
+        <label class="ws-check">
+          <input type="checkbox" name="clear_key" value="1">
+          <span>Clear stored API key</span>
+        </label>
+      <?php endif; ?>
+
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field">
+          <span>Fast Model</span>
+          <input type="text" name="model_fast" list="ws-ai-models-datalist" value="<?= h((string) ($ai['model_fast'] ?? '')) ?>" placeholder="e.g. claude-haiku-4-5 / gpt-4o-mini">
+        </label>
+        <label class="ws-field">
+          <span>Theme Design Model</span>
+          <input type="text" name="model_theme" list="ws-ai-models-datalist" value="<?= h((string) ($ai['model_theme'] ?? '')) ?>" placeholder="e.g. claude-sonnet-4-5 / gpt-4.1">
+        </label>
+      </div>
+      <datalist id="ws-ai-models-datalist"></datalist>
+
+      <div class="ws-row">
+        <button type="submit" class="ws-btn ws-btn--primary">Save AI Settings</button>
+        <button type="button" class="ws-btn" id="ws-ai-test-btn">Test Connection</button>
+        <button type="button" class="ws-btn" id="ws-ai-models-btn">Load Available Models</button>
+      </div>
+    </form>
+  </section>
+
+<?php elseif ($tab === 'plugins' && $isAdmin): ?>
+  <?php $plugins = is_array($data['plugins'] ?? null) ? $data['plugins'] : []; ?>
+  <section class="ws-card ws-stack">
+    <div>
+      <h2>Plugins (Zero-Database API v1)</h2>
+      <p class="ws-small ws-muted" style="margin:4px 0 0;">
+        Drop any plugin folder into <code>edit/plugins/&lt;id&gt;/</code> with <code>plugin.json</code> and <code>plugin.php</code>. Plugins stay disabled until you enable them here.
+      </p>
+    </div>
+
+    <?php if ($plugins === []): ?>
+      <p class="ws-muted ws-small" style="margin:0;">No plugins found in <code>edit/plugins/</code>.</p>
+    <?php else: ?>
+      <div class="ws-grid ws-grid--2">
+        <?php foreach ($plugins as $pl): ?>
+          <article class="ws-card ws-stack" style="box-shadow:none;">
+            <div class="ws-row ws-row--between">
+              <div>
+                <h3 style="margin:0;"><?= h((string) $pl['name']) ?></h3>
+                <span class="ws-mono ws-small ws-faint"><?= h((string) $pl['id']) ?> · v<?= h((string) $pl['version']) ?></span>
+              </div>
+              <span class="ws-badge <?= $pl['status'] === 'enabled' ? 'ws-badge--pass' : ($pl['status'] === 'failed' ? 'ws-badge--fail' : '') ?>"><?= h((string) $pl['status']) ?></span>
+            </div>
+            <p class="ws-small ws-muted" style="margin:0;"><?= h((string) $pl['description']) ?></p>
+            <?php if (!empty($pl['error'])): ?>
+              <div class="ws-flash ws-flash--error"><?= h((string) $pl['error']) ?></div>
+            <?php endif; ?>
+            <div class="ws-row">
+              <form method="post" action="<?= h($appUrl . '/index.php?action=settings-plugin-toggle') ?>">
+                <?= $csrfField ?>
+                <input type="hidden" name="plugin_id" value="<?= h((string) $pl['id']) ?>">
+                <input type="hidden" name="enable" value="<?= !empty($pl['enabled']) ? '0' : '1' ?>">
+                <button type="submit" class="ws-btn ws-btn--sm <?= !empty($pl['enabled']) ? '' : 'ws-btn--primary' ?>">
+                  <?= !empty($pl['enabled']) ? 'Disable' : 'Enable' ?>
+                </button>
+              </form>
+              <?php foreach ((array) ($pl['admin_pages'] ?? []) as $ap): ?>
+                <a class="ws-btn ws-btn--sm" href="<?= h($appUrl . '/index.php?action=plugin-page&plugin=' . rawurlencode((string) $pl['id']) . '&page=' . rawurlencode((string) $ap['slug'])) ?>">
+                  Open <?= h((string) $ap['label']) ?>
+                </a>
+              <?php endforeach; ?>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      </div>
+    <?php endif; ?>
+  </section>
+
+<?php elseif ($tab === 'system' && $isAdmin): ?>
+  <?php
+    $checks = is_array($data['checks'] ?? null) ? $data['checks'] : ['ok' => true, 'checks' => []];
+    $audit = is_array($data['audit'] ?? null) ? $data['audit'] : [];
+    $relInfo = is_array($data['installed_release'] ?? null) ? $data['installed_release'] : [];
+  ?>
+  <div class="ws-grid ws-grid--2" style="align-items:start;">
+    <section class="ws-card ws-stack">
+      <div class="ws-row ws-row--between">
+        <h2>Environment &amp; Security Checks</h2>
+        <span class="ws-badge <?= !empty($checks['ok']) ? 'ws-badge--pass' : 'ws-badge--fail' ?>">
+          <?= !empty($checks['ok']) ? 'All Required Passed' : 'Attention Needed' ?>
+        </span>
+      </div>
+      <ul class="ws-list ws-small">
+        <?php foreach ((array) ($checks['checks'] ?? []) as $ck): ?>
+          <li class="ws-list__row">
+            <div>
+              <strong><?= h((string) $ck['label']) ?></strong>
+              <div class="ws-faint"><?= h((string) $ck['detail']) ?></div>
+            </div>
+            <span class="ws-badge ws-badge--<?= h((string) $ck['status']) ?>"><?= h((string) $ck['status']) ?></span>
+          </li>
+        <?php endforeach; ?>
+      </ul>
+      <div class="ws-small ws-faint">
+        Version: <strong><?= h((string) ($relInfo['version'] ?? '2.0.0')) ?></strong>
+        · PHP <?= h(PHP_VERSION) ?>
+      </div>
+    </section>
+
+    <section class="ws-card ws-stack">
+      <h2>Recent Audit Log</h2>
+      <?php if ($audit === []): ?>
+        <p class="ws-small ws-muted" style="margin:0;">No audit events recorded yet.</p>
+      <?php else: ?>
+        <div class="ws-table-wrap">
+          <table class="ws-table">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>User</th>
+                <th>Action</th>
+                <th>Target</th>
+              </tr>
+            </thead>
+            <tbody>
+              <?php foreach ($audit as $ev): ?>
+                <tr>
+                  <td class="ws-mono ws-small ws-faint" style="white-space:nowrap;"><?= h(substr((string) ($ev['at'] ?? ''), 0, 19)) ?></td>
+                  <td class="ws-small"><?= h((string) ($ev['actor'] ?? '')) ?></td>
+                  <td><span class="ws-badge"><?= h((string) ($ev['action'] ?? '')) ?></span></td>
+                  <td class="ws-mono ws-small"><?= h((string) ($ev['target'] ?? '')) ?></td>
+                </tr>
+              <?php endforeach; ?>
+            </tbody>
+          </table>
+        </div>
+      <?php endif; ?>
+    </section>
+  </div>
+
+<?php else: ?>
+  <!-- My Account (all authenticated users) -->
+  <section class="ws-card" style="max-width:520px;">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-change-own-password') ?>" class="ws-stack">
+      <?= $csrfField ?>
+      <h2>Change My Password</h2>
+      <p class="ws-small ws-muted" style="margin:0;">Signed in as <strong><?= h(is_array($user) ? (string) $user['username'] : '') ?></strong>.</p>
+      <label class="ws-field">
+        <span>Current Password</span>
+        <input type="password" name="current_password" required autocomplete="current-password">
+      </label>
+      <label class="ws-field">
+        <span>New Password (min 10 characters)</span>
+        <input type="password" name="new_password" required minlength="10" autocomplete="new-password">
+      </label>
+      <label class="ws-field">
+        <span>Confirm New Password</span>
+        <input type="password" name="confirm_password" required minlength="10" autocomplete="new-password">
+      </label>
+      <div class="ws-row">
+        <button type="submit" class="ws-btn ws-btn--primary">Update Password</button>
+      </div>
+    </form>
+  </section>
+<?php endif; ?>

@@ -1,48 +1,145 @@
-/* WYSiteIWYG content compatibility (published as /assets/wysite-content.css).
-   Gives common CMS/page-builder markup sensible defaults inside page content.
-   Every rule is wrapped in :where() so it has zero specificity: the theme's own
-   styles always win. %SCOPE% is the theme's content scope. */
-:where(%SCOPE%) :where(img, video, iframe, embed, object) { max-width: 100%; height: auto; }
-:where(%SCOPE%) :where(iframe) { aspect-ratio: 16 / 9; height: auto; }
-:where(%SCOPE%) :where(.alignleft) { float: left; margin: 0.3em 1.5em 1em 0; }
-:where(%SCOPE%) :where(.alignright) { float: right; margin: 0.3em 0 1em 1.5em; }
-:where(%SCOPE%) :where(.aligncenter) { display: block; margin-left: auto; margin-right: auto; text-align: center; }
-:where(%SCOPE%) :where(.alignwide, .alignfull) { margin-left: 0; margin-right: 0; max-width: 100%; }
-:where(%SCOPE%) :where(.wp-caption, figure) { max-width: 100%; margin: 1.5em 0; }
-:where(%SCOPE%) :where(.wp-caption-text, figcaption) { font-size: 0.875em; opacity: 0.8; margin-top: 0.4em; }
-:where(%SCOPE%) :where(.wp-block-image img) { display: block; }
-:where(%SCOPE%) :where(.wp-block-columns) { display: flex; flex-wrap: wrap; gap: 1.5em; }
-:where(%SCOPE%) :where(.wp-block-column) { flex: 1 1 14em; min-width: 0; }
-:where(%SCOPE%) :where(.wp-block-gallery, .gallery) { display: grid; grid-template-columns: repeat(auto-fill, minmax(10em, 1fr)); gap: 0.75em; padding: 0; list-style: none; }
-:where(%SCOPE%) :where(.wp-block-buttons) { display: flex; flex-wrap: wrap; gap: 0.75em; margin: 1em 0; }
-:where(%SCOPE%) :where(.wp-block-button__link, .wp-element-button, .button) { display: inline-block; padding: 0.6em 1.2em; border: 2px solid currentColor; border-radius: 0.35em; color: inherit; text-decoration: none; }
-:where(%SCOPE%) :where(.wp-block-button.is-style-outline .wp-block-button__link) { background: transparent; }
-:where(%SCOPE%) :where(.wp-block-buttons.is-content-justification-center) { justify-content: center; }
-:where(%SCOPE%) :where(.wp-block-quote, .wp-block-pullquote) { margin: 1.5em 0; padding-left: 1em; border-left: 3px solid currentColor; }
-:where(%SCOPE%) :where(.wp-block-table table, table) { border-collapse: collapse; width: 100%; }
-:where(%SCOPE%) :where(.wp-block-table td, .wp-block-table th) { border: 1px solid rgba(127, 127, 127, 0.35); padding: 0.4em 0.6em; }
-:where(%SCOPE%) :where(.has-text-align-center) { text-align: center; }
-:where(%SCOPE%) :where(.has-text-align-right) { text-align: right; }
-:where(%SCOPE%) :where(.wp-block-embed__wrapper) { position: relative; }
-:where(%SCOPE%) :where(.wp-block-gallery figure, .gallery-item) { margin: 0; }
-:where(%SCOPE%) :where(.wp-block-gallery img, .gallery-item img) { width: 100%; height: 100%; object-fit: cover; }
-:where(%SCOPE%) :where(.wp-block-gallery.columns-2) { grid-template-columns: repeat(2, 1fr); }
-:where(%SCOPE%) :where(.wp-block-gallery.columns-3, .gallery-columns-3) { grid-template-columns: repeat(3, 1fr); }
-:where(%SCOPE%) :where(.wp-block-gallery.columns-4, .gallery-columns-4) { grid-template-columns: repeat(4, 1fr); }
-:where(%SCOPE%) :where(.wp-block-cover) { position: relative; display: flex; align-items: center; justify-content: center; min-height: 20em; padding: 1.5em; overflow: hidden; }
-:where(%SCOPE%) :where(.wp-block-cover__image-background, .wp-block-cover > img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-:where(%SCOPE%) :where(.wp-block-cover__inner-container) { position: relative; width: 100%; }
-:where(%SCOPE%) :where(.wp-block-media-text) { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5em; align-items: center; }
-:where(%SCOPE%) :where(.wp-block-media-text.has-media-on-the-right .wp-block-media-text__media) { order: 2; }
-:where(%SCOPE%) :where(.wp-block-media-text__media img, .wp-block-media-text__media video) { width: 100%; }
-:where(%SCOPE%) :where(.wp-block-separator) { border: 0; border-top: 1px solid currentColor; opacity: 0.35; margin: 2em auto; }
-:where(%SCOPE%) :where(.wp-block-separator.is-style-wide) { width: 100%; }
-:where(%SCOPE%) :where(.wp-has-aspect-ratio .wp-block-embed__wrapper, .is-type-video .wp-block-embed__wrapper) { aspect-ratio: 16 / 9; }
-:where(%SCOPE%) :where(.wp-embed-aspect-4-3 .wp-block-embed__wrapper) { aspect-ratio: 4 / 3; }
-:where(%SCOPE%) :where(.wp-embed-aspect-1-1 .wp-block-embed__wrapper) { aspect-ratio: 1 / 1; }
-:where(%SCOPE%) :where(.wp-block-embed__wrapper iframe, .wp-block-embed__wrapper video) { position: absolute; inset: 0; width: 100%; height: 100%; }
-:where(%SCOPE%) :where(.has-text-align-left) { text-align: left; }
-:where(%SCOPE%) :where(.wp-block-table figcaption) { margin-top: 0.4em; }
-:where(%SCOPE%) :where(.screen-reader-text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-@media (max-width: 600px) { :where(%SCOPE%) :where(.wp-block-media-text) { grid-template-columns: 1fr; } :where(%SCOPE%) :where(.alignleft, .alignright) { float: none; margin: 1em auto; display: block; } }
-:where(%SCOPE%)::after { content: ""; display: table; clear: both; }
+/* WYSite CMS & WordPress content compatibility defaults (zero specificity via :where) */
+:where(%SCOPE%) :where(img, video, svg, iframe) {
+  max-width: 100%;
+  height: auto;
+}
+
+:where(%SCOPE%) :where(figure) {
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(figcaption) {
+  font-size: 0.875em;
+  opacity: 0.78;
+  margin-top: 0.5rem;
+}
+
+:where(%SCOPE%) :where(.alignleft) {
+  float: left;
+  margin: 0.25rem 1.5rem 1rem 0;
+  max-width: 50%;
+}
+
+:where(%SCOPE%) :where(.alignright) {
+  float: right;
+  margin: 0.25rem 0 1rem 1.5rem;
+  max-width: 50%;
+}
+
+:where(%SCOPE%) :where(.aligncenter) {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+  text-align: center;
+}
+
+:where(%SCOPE%) :where(.alignwide, .alignfull) {
+  width: 100%;
+  max-width: 100%;
+}
+
+:where(%SCOPE%) :where(.wp-block-columns) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(.wp-block-column) {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+:where(%SCOPE%) :where(.wp-block-gallery, .blocks-gallery-grid) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 1rem;
+  list-style: none;
+  padding: 0;
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(.wp-block-buttons) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.25rem 0;
+}
+
+:where(%SCOPE%) :where(.wp-block-button__link) {
+  display: inline-block;
+  padding: 0.65rem 1.25rem;
+  border-radius: 6px;
+  text-decoration: none;
+  font-weight: 600;
+  border: 1px solid currentColor;
+}
+
+:where(%SCOPE%) :where(.wp-block-media-text) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1.5rem;
+  align-items: center;
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(.wp-block-cover) {
+  position: relative;
+  padding: 3rem 2rem;
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(.wp-block-embed__wrapper, .video-container) {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+}
+
+:where(%SCOPE%) :where(.wp-block-embed__wrapper iframe, .video-container iframe) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+:where(%SCOPE%) :where(table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(th, td) {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  text-align: left;
+}
+
+:where(%SCOPE%) :where(.wysite-audio) {
+  padding: 1rem 1.25rem;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 8px;
+  margin: 1.5rem 0;
+}
+
+:where(%SCOPE%) :where(.wysite-audio audio) {
+  width: 100%;
+  display: block;
+}
+
+:where(%SCOPE%) :where(.wysite-audio__meta) {
+  display: flex;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 640px) {
+  :where(%SCOPE%) :where(.alignleft, .alignright) {
+    float: none;
+    max-width: 100%;
+    margin: 1rem 0;
+  }
+}

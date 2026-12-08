@@ -1,68 +1,34 @@
-body.wysite-live-banner-visible {
-  padding-bottom: 72px;
-}
-
-.wysite-live-banner {
+/* WYSite Signed-in Visitor Quick Bar (only loaded when wysite_editor=1 hint cookie is present) */
+.ws-live-banner {
   position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 1200;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 20px;
-  background: rgba(17, 23, 20, 0.92);
-  color: #f7f6f1;
-  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(18px);
-  font: 600 14px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-
-.wysite-live-banner__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.wysite-live-banner__button {
+  right: 16px;
+  bottom: 16px;
+  z-index: 9999;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-height: 40px;
-  padding: 0 14px;
+  gap: 10px;
+  padding: 8px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.08);
-  color: #f7f6f1;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.35);
+  font: 500 13px/1 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.ws-live-banner__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #14b8a6;
+}
+.ws-live-banner__link {
+  padding: 5px 10px;
+  border-radius: 999px;
   text-decoration: none;
-  font-weight: 700;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: #1e293b;
 }
-
-.wysite-live-banner__button:hover,
-.wysite-live-banner__button:focus {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.wysite-live-banner__button--primary {
-  background: rgba(247, 246, 241, 0.96);
-  border-color: transparent;
-  color: #17231c;
-}
-
-.wysite-live-banner__button--primary:hover,
-.wysite-live-banner__button--primary:focus {
-  background: #ffffff;
-}
-
-@media (max-width: 720px) {
-  body.wysite-live-banner-visible {
-    padding-bottom: 108px;
-  }
-
-  .wysite-live-banner {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}
+.ws-live-banner__link:hover { background: #334155; color: #ffffff; }
+.ws-live-banner__link--primary { background: #0f766e; color: #ffffff; }
+.ws-live-banner__link--primary:hover { background: #0d625b; }

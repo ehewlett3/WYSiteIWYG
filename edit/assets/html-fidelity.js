@@ -442,8 +442,8 @@ function isRawInlineCandidate(node) {
  * Prepare a DOM subtree for parsing: register raw elements, record table
  * sections, and wrap inline runs inside block hosts in implicit paragraphs.
  */
-export function preprocess(root) {
-  markRaw(root);
+export function preprocess(root, createdIds = null) {
+  markRaw(root, createdIds);
   // Tag the paragraphs that exist in the source, so postprocess() can tell them
   // apart from paragraphs the user creates next to an implicit one.
   root.querySelectorAll("p").forEach((p) => p.setAttribute(ORIGINAL_P, "1"));
@@ -454,13 +454,17 @@ export function preprocess(root) {
 
 const BLOCK_HOST_SELECTOR = Array.from(BLOCK_HOST_TAGS).join(",");
 
-function markRaw(root) {
+const BLOCK_CHILD_SELECTOR = "div,section,article,aside,header,footer,nav,main,p,h1,h2,h3,h4,h5,h6,ul,ol,dl,table,figure,blockquote,pre,hr,form";
+
+function markRaw(root, createdIds = null) {
   const walk = (parent) => {
     for (const child of Array.from(parent.children)) {
       const tag = child.tagName.toLowerCase();
-      if (RAW_TAGS.has(tag) || !KNOWN_TAGS.has(tag) || isEmbedElement(child)) {
+      const isBlockLinkCard = tag === "a" && Boolean(child.querySelector(BLOCK_CHILD_SELECTOR));
+      if (RAW_TAGS.has(tag) || !KNOWN_TAGS.has(tag) || isEmbedElement(child) || isBlockLinkCard) {
         const id = `r${rawRegistry.size + 1}-${Math.random().toString(36).slice(2, 8)}`;
         rawRegistry.set(id, child.outerHTML);
+        if (createdIds) createdIds.push(id);
         child.setAttribute(RAW_MARK, id);
         continue; // never descend into raw content
       }
@@ -670,9 +674,14 @@ export function createDocument(schema, html) {
 
     let nodes = [];
     if (group.nodes.length) {
-      preprocess(holder);
-      nodes = [];
-      parser.parse(holder).content.forEach((child) => nodes.push(child));
+      const createdIds = [];
+      try {
+        preprocess(holder, createdIds);
+        nodes = [];
+        parser.parse(holder).content.forEach((child) => nodes.push(child));
+      } finally {
+        for (const id of createdIds) rawRegistry.delete(id);
+      }
     }
     segments.push({ html: original + trailingHolder.innerHTML, nodes });
     allNodes.push(...nodes);
@@ -713,28 +722,77 @@ export function serializeDocument(schema, doc, segments) {
     return nodes.every((node, offset) => children[position + offset].eq(node));
   };
 
-  let out = "";
-  let cursor = 0;
-  const reused = new Set();
-  segments.forEach((segment, index) => {
-    if (segment.nodes.length === 0) {
-      // Pure whitespace/comments between blocks: keep while neighbours are kept.
-      if (cursor === children.length || reused.has(index - 1)) out += segment.html;
-      return;
+  // Anchor matching from BOTH prefix and suffix first so duplicate sibling blocks
+  // don't misalign when the first occurrence is edited.
+  const nonEmptyIndices = [];
+  segments.forEach((seg, idx) => {
+    if (seg.nodes.length > 0) nonEmptyIndices.push(idx);
+  });
+
+  const matchedPos = new Map(); // segmentIndex -> start child index
+  let leftChild = 0;
+  let rightChild = children.length;
+  let leftPtr = 0;
+  let rightPtr = nonEmptyIndices.length - 1;
+
+  // Match unchanged prefix
+  while (leftPtr <= rightPtr) {
+    const segIdx = nonEmptyIndices[leftPtr];
+    const seg = segments[segIdx];
+    if (leftChild + seg.nodes.length <= rightChild && matchesAt(leftChild, seg.nodes)) {
+      matchedPos.set(segIdx, leftChild);
+      leftChild += seg.nodes.length;
+      leftPtr++;
+    } else {
+      break;
     }
-    for (let position = cursor; position <= children.length - segment.nodes.length; position++) {
-      if (matchesAt(position, segment.nodes)) {
-        out += serializeNodes(schema, children.slice(cursor, position));
-        out += segment.html;
-        cursor = position + segment.nodes.length;
-        reused.add(index);
-        return;
+  }
+
+  // Match unchanged suffix
+  while (rightPtr >= leftPtr) {
+    const segIdx = nonEmptyIndices[rightPtr];
+    const seg = segments[segIdx];
+    const start = rightChild - seg.nodes.length;
+    if (start >= leftChild && matchesAt(start, seg.nodes)) {
+      matchedPos.set(segIdx, start);
+      rightChild = start;
+      rightPtr--;
+    } else {
+      break;
+    }
+  }
+
+  // Match remaining interior segments greedily within [leftChild, rightChild)
+  let midCursor = leftChild;
+  for (let p = leftPtr; p <= rightPtr; p++) {
+    const segIdx = nonEmptyIndices[p];
+    const seg = segments[segIdx];
+    for (let pos = midCursor; pos <= rightChild - seg.nodes.length; pos++) {
+      if (matchesAt(pos, seg.nodes)) {
+        matchedPos.set(segIdx, pos);
+        midCursor = pos + seg.nodes.length;
+        break;
       }
     }
+  }
+
+  let out = "";
+  let cursor = 0;
+  segments.forEach((segment, index) => {
+    if (segment.nodes.length === 0) {
+      if (cursor === children.length || matchedPos.has(index - 1)) out += segment.html;
+      return;
+    }
+    if (!matchedPos.has(index)) return;
+    const position = matchedPos.get(index);
+    if (position < cursor) return;
+    out += serializeNodes(schema, children.slice(cursor, position));
+    out += segment.html;
+    cursor = position + segment.nodes.length;
   });
   out += serializeNodes(schema, children.slice(cursor));
 
-  const rewritten = segments.filter((segment, index) => segment.nodes.length && !reused.has(index));
+  const rewritten = segments.filter((segment, index) => segment.nodes.length && !matchedPos.has(index));
   return { html: out, rewritten };
 }
 

@@ -1,8 +1,6 @@
-# WYSiteIWYG is an editor application that lives in /edit/. The public site it
-# manages — root-level pages, generated section/tag directories, uploaded and
-# imported assets — is content/output, not application source. This repo is the
-# canonical source for the app, so it tracks the app and project infrastructure
-# only; generated site content is kept out.
+# WYSite is an editor application that lives in /edit/. The public site it manages
+# (root-level pages, generated folders, uploaded and imported assets) is content,
+# not application source, so this repo tracks the app and project infrastructure only.
 
 # Editor / OS noise (also matches nested copies)
 .DS_Store
@@ -14,44 +12,44 @@ Thumbs.db
 *.swo
 
 # Ignore everything at the repo root by default, then re-include just the app
-# and project infrastructure. Anything else at the root (generated public pages,
-# /assets/, local tooling such as /.claude/, and internal HANDOFF*.md dev notes)
-# is intentionally untracked.
+# and project infrastructure.
 /*
 !/.gitignore
 !/.gitattributes
 !/.htaccess
 !/README.md
 !/DEPLOYMENT.md
+!/REVIEW.md
 !/LICENSE
 !/edit/
 !/.github/
 !/dist/
 !/tools/
 
-# Per-install configuration and credentials must never enter the repository,
-# even if the root allowlist above is broadened later.
+# Per-install runtime state, credentials and generated output never enter the repo.
 /.claude/
 /doc/
 /HANDOFF*.md
-/OPUS_PROMPT.md
 **/.env
 **/.env.*
 !**/.env.example
 **/*.local.php
+**/*.local.json
+**/*.lock
 **/*.pem
 **/*.key
 **/*.p12
 **/*.pfx
-**/*.jks
-**/*.keystore
 **/id_rsa
-**/id_dsa
-**/id_ecdsa
 **/id_ed25519
-
-# Written into edit/ by the release build and the updater, never committed
+/edit/storage/*
+!/edit/storage/config.php
+!/edit/storage/.htaccess
+/edit/templates/*
+!/edit/templates/.htaccess
 /edit/src/release.json
 
-# Local browser test dependencies
+# Local test dependencies
 /edit/tests/browser/node_modules/
+/edit/tests/js/node_modules/
+/edit/tests/**/package-lock.json

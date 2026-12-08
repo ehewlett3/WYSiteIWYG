@@ -1,0 +1,12 @@
+{
+  "name": "Atelier",
+  "description": "Crisp architectural white, cool slate surfaces, geometric sans-serif headings, and sharp indigo accents.",
+  "swatches": ["#ffffff", "#0f172a", "#4338ca", "#f1f5f9"],
+  "content_scope": ".wysite-page-block, .post-body",
+  "variables": [
+    { "name": "site-bg", "label": "Page background", "type": "color", "default": "#ffffff" },
+    { "name": "site-surface", "label": "Surface panel", "type": "color", "default": "#f8fafc" },
+    { "name": "site-ink", "label": "Body text", "type": "color", "default": "#0f172a" },
+    { "name": "site-accent", "label": "Accent color", "type": "color", "default": "#4338ca" }
+  ]
+}

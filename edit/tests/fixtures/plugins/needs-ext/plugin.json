@@ -1,1 +1,0 @@
-{ "id": "needs-ext", "name": "Needs an extension", "version": "1.0.0", "api": 1, "requires": { "php": ["wysite_no_such_extension"] } }

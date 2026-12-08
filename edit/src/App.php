@@ -1,0 +1,546 @@
+<?php
+declare(strict_types=1);
+
+namespace WYSite;
+
+use WYSite\Ai\AiService;
+use WYSite\Content\BlogService;
+use WYSite\Content\ComponentService;
+use WYSite\Content\MediaService;
+use WYSite\Content\NavigationService;
+use WYSite\Content\PageIndex;
+use WYSite\Content\PageService;
+use WYSite\Content\PageVisibility;
+use WYSite\Content\PreviewRenderer;
+use WYSite\Content\TemplateRenderer;
+use WYSite\Import\AdoptionService;
+use WYSite\Import\AssetMirror;
+use WYSite\Import\HttpClient;
+use WYSite\Import\SiteCrawler;
+use WYSite\Import\StructureAnalyzer;
+use WYSite\Import\WordPressApiImporter;
+use WYSite\Import\WxrImporter;
+use WYSite\Jobs\CoreJobs;
+use WYSite\Jobs\JobRunner;
+use WYSite\Plugins\EmbedEngine;
+use WYSite\Plugins\PluginManager;
+use WYSite\Security\Auth;
+use WYSite\Security\EditLocks;
+use WYSite\Security\InstallGate;
+use WYSite\Storage\AuditLog;
+use WYSite\Storage\Backups;
+use WYSite\Storage\Filesystem;
+use WYSite\Storage\JsonStore;
+use WYSite\Storage\Revisions;
+use WYSite\Storage\SettingsStore;
+use WYSite\Storage\SitePath;
+use WYSite\Themes\ThemeCopier;
+use WYSite\Themes\ThemeImporter;
+use WYSite\Themes\ThemeManager;
+use WYSite\Themes\ThemePackage;
+use WYSite\Tools\RootHtaccess;
+use WYSite\Tools\SearchReplace;
+use WYSite\Tools\SecurityRescan;
+use WYSite\Tools\SiteReport;
+use WYSite\Tools\SystemCheck;
+use WYSite\Tools\Updater;
+use WYSite\View\View;
+
+/**
+ * Lightweight, zero-global lazy Dependency Injection container.
+ * Instantiates ONLY the services touched by the current request (fast session-status probes, fast CLI, clean testing!).
+ */
+final class App
+{
+    /** @var array<string, mixed> */
+    private array $config;
+
+    /** @var array<string, object> */
+    private array $services = [];
+
+    private readonly string $rootPath;
+    private readonly string $editPath;
+    private readonly string $storageDir;
+    private readonly string $appUrl;
+    private readonly string $siteUrl;
+
+    public function __construct(
+        ?string $rootPath = null,
+        ?string $editPath = null,
+        ?string $appUrl = null,
+        ?string $siteUrl = null,
+    ) {
+        $this->editPath = rtrim(str_replace('\\', '/', $editPath ?? dirname(__DIR__)), '/');
+        $this->rootPath = rtrim(str_replace('\\', '/', $rootPath ?? dirname($this->editPath)), '/');
+        $this->storageDir = $this->editPath . '/storage';
+
+        $cfgPath = $this->storageDir . '/config.php';
+        $this->config = is_file($cfgPath) ? (array) require $cfgPath : [];
+
+        // Auto-detect subdirectory-aware appUrl & siteUrl (e.g. "/wysite/edit" and "/wysite")
+        if ($appUrl !== null && $siteUrl !== null) {
+            $this->appUrl = rtrim($appUrl, '/');
+            $this->siteUrl = rtrim($siteUrl, '/');
+        } else {
+            $scriptDir = str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/edit/index.php')));
+            $scriptDir = rtrim($scriptDir, '/');
+            if ($scriptDir === '' || $scriptDir === '.') {
+                $scriptDir = '/edit';
+            }
+            $this->appUrl = $scriptDir;
+            $parent = rtrim(dirname($scriptDir), '/');
+            $this->siteUrl = ($parent === '.' || $parent === '/') ? '' : $parent;
+        }
+    }
+
+    public function rootPath(): string { return $this->rootPath; }
+    public function editPath(): string { return $this->editPath; }
+    public function storageDir(): string { return $this->storageDir; }
+    public function appUrl(): string { return $this->appUrl; }
+    public function siteUrl(): string { return $this->siteUrl; }
+    public function version(): string { return (string) ($this->config['version'] ?? '2.0.0'); }
+
+    /** @return array<string, mixed> */
+    public function config(): array { return $this->config; }
+
+    public function absoluteAppUrl(): string
+    {
+        $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+        if ($host === '') {
+            return '';
+        }
+        $https = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+            || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
+        return ($https ? 'https://' : 'http://') . $host . $this->appUrl;
+    }
+
+    public function absoluteSiteUrl(): string
+    {
+        $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+        if ($host === '') {
+            return '';
+        }
+        $https = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+            || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
+        return ($https ? 'https://' : 'http://') . $host . ($this->siteUrl !== '' ? $this->siteUrl : '');
+    }
+
+    public function fs(): Filesystem
+    {
+        return $this->get('fs', function (): Filesystem {
+            $fs = new Filesystem($this->rootPath, $this->editPath);
+            // Wire page write filters & revision snapshots cleanly on the instance (no static globals!)
+            $fs->addPageWriteFilter(function (string $absPath, string $html): string {
+                $html = $this->embeds()->processPageHtml($absPath, $html);
+                return PageVisibility::applyRobotsMeta($html);
+            });
+            $fs->addBeforePageChangeHook(function (string $absPath, string $previous): void {
+                $this->revisions()->snapshot($absPath, $previous);
+            });
+            return $fs;
+        });
+    }
+
+    public function jsonStore(): JsonStore
+    {
+        return $this->get('jsonStore', fn(): JsonStore => new JsonStore($this->fs()));
+    }
+
+    public function paths(): SitePath
+    {
+        return $this->get('paths', fn(): SitePath => new SitePath($this->rootPath, $this->editPath));
+    }
+
+    public function settings(): SettingsStore
+    {
+        return $this->get('settings', fn(): SettingsStore => new SettingsStore($this->jsonStore(), $this->storageDir, $this->config));
+    }
+
+    public function audit(): AuditLog
+    {
+        return $this->get('audit', fn(): AuditLog => new AuditLog($this->fs(), $this->storageDir));
+    }
+
+    public function revisions(): Revisions
+    {
+        return $this->get('revisions', fn(): Revisions => new Revisions(
+            $this->fs(),
+            $this->paths(),
+            $this->storageDir,
+            (int) ($this->config['max_revisions_per_page'] ?? 20)
+        ));
+    }
+
+    public function backups(): Backups
+    {
+        return $this->get('backups', fn(): Backups => new Backups(
+            $this->fs(),
+            $this->paths(),
+            $this->storageDir,
+            (int) ($this->config['max_backups'] ?? 10)
+        ));
+    }
+
+    public function auth(): Auth
+    {
+        return $this->get('auth', fn(): Auth => new Auth(
+            $this->jsonStore(),
+            $this->storageDir,
+            $this->config,
+            $this->appUrl,
+            $this->siteUrl
+        ));
+    }
+
+    public function installGate(): InstallGate
+    {
+        return $this->get('installGate', fn(): InstallGate => new InstallGate(
+            $this->jsonStore(),
+            $this->storageDir,
+            $this->editPath . '/index.php',
+            (int) ($this->config['install_window_seconds'] ?? 1800)
+        ));
+    }
+
+    public function locks(): EditLocks
+    {
+        return $this->get('locks', fn(): EditLocks => new EditLocks($this->jsonStore(), $this->storageDir));
+    }
+
+    public function pageIndex(): PageIndex
+    {
+        return $this->get('pageIndex', fn(): PageIndex => new PageIndex($this->fs(), $this->paths(), $this->settings()));
+    }
+
+    public function renderer(): TemplateRenderer
+    {
+        return $this->get('renderer', fn(): TemplateRenderer => new TemplateRenderer(
+            $this->settings(),
+            $this->paths(),
+            $this->appUrl,
+            $this->siteUrl
+        ));
+    }
+
+    public function navigation(): NavigationService
+    {
+        return $this->get('navigation', fn(): NavigationService => new NavigationService(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->settings(),
+            $this->siteUrl
+        ));
+    }
+
+    public function blog(): BlogService
+    {
+        return $this->get('blog', fn(): BlogService => new BlogService(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->settings(),
+            $this->renderer(),
+            $this->navigation()
+        ));
+    }
+
+    public function pages(): PageService
+    {
+        return $this->get('pages', fn(): PageService => new PageService(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->settings(),
+            $this->renderer(),
+            $this->navigation(),
+            $this->blog(),
+            $this->backups(),
+            $this->siteUrl
+        ));
+    }
+
+    public function preview(): PreviewRenderer
+    {
+        return $this->get('preview', fn(): PreviewRenderer => new PreviewRenderer(
+            $this->pages(),
+            $this->settings(),
+            $this->locks(),
+            $this->appUrl,
+            $this->siteUrl
+        ));
+    }
+
+    public function components(): ComponentService
+    {
+        return $this->get('components', fn(): ComponentService => new ComponentService(
+            $this->fs(),
+            $this->jsonStore(),
+            $this->paths(),
+            $this->settings(),
+            $this->storageDir
+        ));
+    }
+
+    public function media(): MediaService
+    {
+        return $this->get('media', function (): MediaService {
+            $m = new MediaService(
+                $this->fs(),
+                $this->paths(),
+                $this->pageIndex(),
+                $this->settings(),
+                $this->storageDir,
+                (int) ($this->config['max_upload_bytes'] ?? 16 * 1024 * 1024)
+            );
+            $m->addReferenceProvider(fn(): array => $this->plugins()->collectMediaReferences());
+            return $m;
+        });
+    }
+
+    public function themes(): ThemeManager
+    {
+        return $this->get('themes', fn(): ThemeManager => new ThemeManager(
+            $this->fs(),
+            $this->paths(),
+            $this->settings(),
+            $this->navigation(),
+            $this->pageIndex(),
+            $this->pages(),
+            $this->blog(),
+            $this->backups()
+        ));
+    }
+
+    public function themePackage(): ThemePackage
+    {
+        return $this->get('themePackage', fn(): ThemePackage => new ThemePackage(
+            $this->fs(),
+            $this->paths(),
+            $this->themes(),
+            $this->pageIndex()
+        ));
+    }
+
+    public function http(): HttpClient
+    {
+        return $this->get('http', static fn(): HttpClient => new HttpClient());
+    }
+
+    public function assetMirror(): AssetMirror
+    {
+        return $this->get('assetMirror', fn(): AssetMirror => new AssetMirror(
+            $this->fs(),
+            $this->jsonStore(),
+            $this->paths(),
+            $this->settings(),
+            $this->http(),
+            $this->storageDir
+        ));
+    }
+
+    public function crawler(): SiteCrawler
+    {
+        return $this->get('crawler', fn(): SiteCrawler => new SiteCrawler(
+            $this->fs(),
+            $this->jsonStore(),
+            $this->paths(),
+            $this->settings(),
+            $this->http(),
+            $this->assetMirror(),
+            $this->siteUrl,
+            $this->storageDir
+        ));
+    }
+
+    public function wpApiImporter(): WordPressApiImporter
+    {
+        return $this->get('wpApiImporter', fn(): WordPressApiImporter => new WordPressApiImporter(
+            $this->fs(),
+            $this->paths(),
+            $this->settings(),
+            $this->http(),
+            $this->assetMirror(),
+            $this->renderer(),
+            $this->navigation(),
+            $this->pages(),
+            $this->blog()
+        ));
+    }
+
+    public function wxrImporter(): WxrImporter
+    {
+        return $this->get('wxrImporter', fn(): WxrImporter => new WxrImporter(
+            $this->fs(),
+            $this->jsonStore(),
+            $this->paths(),
+            $this->settings(),
+            $this->assetMirror(),
+            $this->renderer(),
+            $this->navigation(),
+            $this->pages(),
+            $this->blog(),
+            $this->storageDir
+        ));
+    }
+
+    public function analyzer(): StructureAnalyzer
+    {
+        return $this->get('analyzer', static fn(): StructureAnalyzer => new StructureAnalyzer());
+    }
+
+    public function themeImporter(): ThemeImporter
+    {
+        return $this->get('themeImporter', fn(): ThemeImporter => new ThemeImporter(
+            $this->fs(),
+            $this->paths(),
+            $this->themes(),
+            $this->http()
+        ));
+    }
+
+    public function themeCopier(): ThemeCopier
+    {
+        return $this->get('themeCopier', fn(): ThemeCopier => new ThemeCopier(
+            $this->fs(),
+            $this->http(),
+            $this->analyzer(),
+            $this->themeImporter(),
+            $this->storageDir
+        ));
+    }
+
+    public function adoption(): AdoptionService
+    {
+        return $this->get('adoption', fn(): AdoptionService => new AdoptionService(
+            $this->fs(),
+            $this->jsonStore(),
+            $this->paths(),
+            $this->settings(),
+            $this->pageIndex(),
+            $this->pages(),
+            $this->navigation(),
+            $this->blog(),
+            $this->backups(),
+            $this->analyzer(),
+            $this->themes(),
+            $this->themeImporter(),
+            $this->storageDir
+        ));
+    }
+
+    public function jobs(): JobRunner
+    {
+        return $this->get('jobs', function (): JobRunner {
+            $runner = new JobRunner($this->fs(), $this->jsonStore(), $this->storageDir);
+            CoreJobs::registerAll($runner, $this);
+            $this->plugins()->registerJobsInto($runner);
+            return $runner;
+        });
+    }
+
+    public function searchReplace(): SearchReplace
+    {
+        return $this->get('searchReplace', fn(): SearchReplace => new SearchReplace(
+            $this->fs(),
+            $this->pageIndex(),
+            $this->navigation(),
+            $this->backups()
+        ));
+    }
+
+    public function siteReport(): SiteReport
+    {
+        return $this->get('siteReport', fn(): SiteReport => new SiteReport(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->backups()
+        ));
+    }
+
+    public function securityRescan(): SecurityRescan
+    {
+        return $this->get('securityRescan', fn(): SecurityRescan => new SecurityRescan(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->settings(),
+            $this->backups()
+        ));
+    }
+
+    public function rootHtaccess(): RootHtaccess
+    {
+        return $this->get('rootHtaccess', fn(): RootHtaccess => new RootHtaccess($this->fs(), $this->paths()));
+    }
+
+    public function systemCheck(): SystemCheck
+    {
+        return $this->get('systemCheck', fn(): SystemCheck => new SystemCheck($this->fs(), $this->paths()));
+    }
+
+    public function updater(): Updater
+    {
+        return $this->get('updater', fn(): Updater => new Updater(
+            $this->fs(),
+            $this->paths(),
+            $this->http(),
+            $this->storageDir
+        ));
+    }
+
+    public function ai(): AiService
+    {
+        return $this->get('ai', fn(): AiService => new AiService(
+            $this->jsonStore(),
+            $this->settings(),
+            $this->http(),
+            $this->themes(),
+            $this->pageIndex(),
+            $this->navigation(),
+            $this->storageDir
+        ));
+    }
+
+    public function plugins(): PluginManager
+    {
+        return $this->get('plugins', fn(): PluginManager => new PluginManager(
+            $this,
+            $this->fs(),
+            $this->jsonStore(),
+            $this->paths(),
+            $this->storageDir
+        ));
+    }
+
+    public function embeds(): EmbedEngine
+    {
+        return $this->get('embeds', fn(): EmbedEngine => new EmbedEngine(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->settings(),
+            $this->plugins()
+        ));
+    }
+
+    public function view(): View
+    {
+        return $this->get('view', fn(): View => new View($this->editPath . '/views', $this));
+    }
+
+    /**
+     * @template T of object
+     * @param callable(): T $factory
+     * @return T
+     */
+    private function get(string $key, callable $factory): object
+    {
+        if (!isset($this->services[$key])) {
+            $this->services[$key] = $factory();
+        }
+        /** @var T */
+        return $this->services[$key];
+    }
+}

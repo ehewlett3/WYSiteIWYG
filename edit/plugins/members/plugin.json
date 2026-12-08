@@ -1,8 +1,0 @@
-{
-  "id": "members",
-  "name": "Members",
-  "version": "1.0.0",
-  "api": 1,
-  "description": "Visitor accounts, sign-in, groups and members-only folders, stored in SQLite.",
-  "requires": { "php": ["pdo_sqlite"], "plugins": [] }
-}

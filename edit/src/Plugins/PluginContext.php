@@ -1,182 +1,128 @@
 <?php
 declare(strict_types=1);
 
-namespace WYSiteIWYG\Plugins;
+namespace WYSite\Plugins;
 
-use RuntimeException;
-use WYSiteIWYG\Csrf;
-use WYSiteIWYG\Flash;
-use function WYSiteIWYG\h;
+use WYSite\App;
+use WYSite\Import\HttpClient;
+use WYSite\Security\Csrf;
+use WYSite\Storage\JsonStore;
 
 /**
- * PLG-1: what every plugin callback receives — its identity, storage, settings,
- * a safe HTTP client, URL helpers, the signed-in editor (if any), other
- * plugins' services and the core objects (read-mostly; page writes go through
- * the generator so embeds, revisions and hooks apply).
+ * Safe, zero-database execution context handed to every plugin callback.
+ * Provides locked atomic JSON flat-file storage, plugin settings, SSRF-pinned HttpClient,
+ * CSRF fields, URL builders, plugin-to-plugin services, and read-safe access to WYSite core.
  */
 final class PluginContext
 {
-    private ?PluginStorage $storage = null;
-    private ?PluginSettings $settings = null;
+    private readonly string $dataDir;
+    private readonly string $settingsFile;
 
-    /** @param array<string, mixed>|null $user */
     public function __construct(
-        private PluginManager $manager,
-        private string $id,
-        private ?array $user = null,
+        public readonly string $id,
+        public readonly string $pluginDir,
+        private readonly App $app,
+        private readonly PluginManager $manager,
     ) {
+        $this->dataDir = $app->storageDir() . '/plugins/' . $id;
+        $this->settingsFile = $this->dataDir . '/settings.local.json';
     }
 
-    public function id(): string
+    public function dataDir(): string
     {
-        return $this->id;
+        $this->app->fs()->ensureDirectory($this->dataDir, true);
+        return $this->dataDir;
     }
 
-    /** Absolute path of the plugin's folder (edit/plugins/<id>). */
-    public function dir(): string
+    /** @return array<string, mixed> */
+    public function readJson(string $relativeName, array $default = []): array
     {
-        return $this->manager->pluginDir($this->id);
+        $clean = ltrim(str_replace(['..', '\\'], '', $relativeName), '/');
+        return $this->app->jsonStore()->read($this->dataDir() . '/' . $clean, $default);
     }
 
-    /** Dashboard URL of the plugin folder (only assets/ is web-readable there). */
-    public function url(string $page = '', array $params = []): string
+    /** @param array<string, mixed> $data */
+    public function writeJson(string $relativeName, array $data): void
     {
-        $query = ['action' => 'plugin', 'plugin' => $this->id] + ($page !== '' ? ['page' => $page] : []) + $params;
-
-        return $this->appUrl() . '/index.php?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        $clean = ltrim(str_replace(['..', '\\'], '', $relativeName), '/');
+        $this->app->jsonStore()->write($this->dataDir() . '/' . $clean, $data);
     }
 
-    /** ?action=plugin-do&plugin=<id>&do=<name> */
-    public function actionUrl(string $do, array $params = []): string
+    /**
+     * @param callable(array<string, mixed>): array<string, mixed> $mutator
+     * @return array<string, mixed>
+     */
+    public function updateJson(string $relativeName, callable $mutator, array $default = []): array
     {
-        $query = ['action' => 'plugin-do', 'plugin' => $this->id, 'do' => $do] + $params;
-
-        return $this->appUrl() . '/index.php?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        $clean = ltrim(str_replace(['..', '\\'], '', $relativeName), '/');
+        return $this->app->jsonStore()->update($this->dataDir() . '/' . $clean, $mutator, $default);
     }
 
-    /** URL of a file in the plugin's assets/ folder (dashboard side). */
-    public function assetUrl(string $file): string
+    /** @return array<string, mixed> */
+    public function settings(): array
     {
-        return $this->appUrl() . '/' . basename($this->manager->pluginsDir()) . '/' . $this->id . '/assets/' . ltrim($file, '/');
+        $schema = $this->manager->settingsSchema($this->id);
+        $defaults = [];
+        foreach ($schema as $field) {
+            if (!empty($field['key'])) {
+                $defaults[(string) $field['key']] = $field['default'] ?? '';
+            }
+        }
+        return array_merge($defaults, $this->app->jsonStore()->read($this->settingsFile, []));
     }
 
-    /** Site-relative URL of a file in the plugin's public/ folder once published. */
-    public function publicAssetPath(string $file): string
+    /** @param array<string, mixed> $values */
+    public function saveSettings(array $values): void
     {
-        return 'assets/plugins/' . $this->id . '/' . ltrim($file, '/');
-    }
-
-    public function appUrl(): string
-    {
-        return rtrim((string) $this->manager->app('appUrl', '/edit'), '/');
-    }
-
-    public function siteBaseUrl(): string
-    {
-        return (string) $this->manager->app('siteBaseUrl', '/');
-    }
-
-    public function rootPath(): string
-    {
-        return $this->manager->rootPath();
-    }
-
-    public function storage(): PluginStorage
-    {
-        return $this->storage ??= new PluginStorage($this->manager->storageDir() . '/plugins/' . $this->id);
-    }
-
-    public function settings(): PluginSettings
-    {
-        return $this->settings ??= $this->manager->settingsFor($this->id);
+        $this->app->jsonStore()->write($this->settingsFile, $values);
     }
 
     public function http(): HttpClient
     {
-        return $this->manager->http();
+        return $this->app->http();
     }
 
-    /** @return array<string, mixed>|null the signed-in editor (username, is_admin), null in cron/public */
-    public function user(): ?array
+    public function jsonStore(): JsonStore
     {
-        return $this->user;
+        return $this->app->jsonStore();
     }
 
-    public function isAdmin(): bool
+    public function app(): App
     {
-        return !empty($this->user['is_admin']);
-    }
-
-    public function csrfToken(): string
-    {
-        return Csrf::token();
+        return $this->app;
     }
 
     public function csrfField(): string
     {
-        return '<input type="hidden" name="csrf_token" value="' . h(Csrf::token()) . '">';
+        return Csrf::field();
     }
 
-    /** Another plugin's API (e.g. 'members'), or null when that plugin is not enabled. */
+    /** @param array<string, string> $params */
+    public function pageUrl(string $slug, array $params = []): string
+    {
+        $q = array_merge(['action' => 'plugin-page', 'plugin' => $this->id, 'page' => $slug], $params);
+        return $this->app->appUrl() . '/index.php?' . http_build_query($q);
+    }
+
+    /** @param array<string, string> $params */
+    public function actionUrl(string $do, array $params = []): string
+    {
+        $q = array_merge(['action' => 'plugin-do', 'plugin' => $this->id, 'do' => $do], $params);
+        return $this->app->appUrl() . '/index.php?' . http_build_query($q);
+    }
+
+    public function assetUrl(string $relPath): string
+    {
+        return $this->app->appUrl() . '/plugins/' . rawurlencode($this->id) . '/assets/' . ltrim($relPath, '/');
+    }
+
     public function service(string $name): ?object
     {
         return $this->manager->service($name);
     }
 
-    /** @return array<string, object> */
-    public function services(): array
+    public function rerenderEmbeds(string $embedType, ?string $embedId = null): int
     {
-        return $this->manager->services();
-    }
-
-    public function repository(): \WYSiteIWYG\BlockRepository
-    {
-        return $this->core('repository');
-    }
-
-    public function generator(): \WYSiteIWYG\SiteGenerator
-    {
-        return $this->core('generator');
-    }
-
-    public function siteSettings(): \WYSiteIWYG\SiteSettings
-    {
-        return $this->core('settings');
-    }
-
-    public function media(): \WYSiteIWYG\MediaLibrary
-    {
-        return $this->core('media');
-    }
-
-    public function embeds(): Embeds
-    {
-        return $this->manager->embeds();
-    }
-
-    /** Any other bootstrap object by its key (revisions, auth, themes, …). */
-    public function app(string $key): mixed
-    {
-        return $this->manager->app($key);
-    }
-
-    public function flash(string $type, string $message): void
-    {
-        Flash::push($type, $message);
-    }
-
-    public function redirect(string $url): never
-    {
-        \WYSiteIWYG\redirect($url);
-    }
-
-    private function core(string $key): mixed
-    {
-        $object = $this->manager->app($key);
-        if ($object === null) {
-            throw new RuntimeException('The core service "' . $key . '" is not available here.');
-        }
-
-        return $object;
+        return $this->app->embeds()->rerender($embedType, $embedId);
     }
 }

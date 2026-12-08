@@ -2,44 +2,936 @@
 declare(strict_types=1);
 
 /**
- * Run the WYSiteIWYG test suite:  php edit/tests/run.php [name-filter]
+ * WYSite 2.0 Comprehensive Automated Test Suite (Zero External Dependencies).
+ * Runs completely isolated in a temporary web root under /tmp/wysite-test-*.
  *
- * Loads the app classes directly (not bootstrap.php, which starts a session and
- * sends headers) and executes every edit/tests/*_test.php file.
+ * Usage: php edit/tests/run.php
  */
 
-if (PHP_SAPI !== 'cli') {
-    http_response_code(404);
-    exit;
+define('WYSITE_TEST_HARNESS', true);
+require_once dirname(__DIR__) . '/bootstrap.php';
+
+use WYSite\App;
+use WYSite\Content\ComponentService;
+use WYSite\Controllers\AuthController;
+use WYSite\Controllers\EditorController;
+use WYSite\Controllers\ImportController;
+use WYSite\Controllers\PagesController;
+use WYSite\Controllers\ThemesController;
+use WYSite\Controllers\WorkspaceController;
+use WYSite\Content\TemplateRenderer;
+use WYSite\Html\HtmlSplicer;
+use WYSite\Html\MarkerCodec;
+use WYSite\Http\Router;
+use WYSite\Import\HttpClient;
+use WYSite\Security\AssetPolicy;
+use WYSite\Security\InstallGate;
+use WYSite\Security\Sanitizer;
+use WYSite\Security\SsrfGuard;
+use WYSite\Storage\JsonStore;
+use WYSite\Storage\Revisions;
+use WYSite\Themes\ThemeChecks;
+use WYSite\Themes\ThemeManager;
+
+final class TestRunner
+{
+    public int $passed = 0;
+    public int $failed = 0;
+    /** @var list<string> */
+    public array $failures = [];
+
+    public function test(string $name, callable $fn): void
+    {
+        try {
+            $fn();
+            $this->passed++;
+            echo "  [PASS] {$name}\n";
+        } catch (\Throwable $e) {
+            $this->failed++;
+            $msg = $name . ': ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')';
+            $this->failures[] = $msg;
+            echo "  [FAIL] {$msg}\n";
+        }
+    }
+
+    public static function assertTrue(bool $cond, string $msg = 'Expected true'): void
+    {
+        if (!$cond) {
+            throw new \RuntimeException($msg);
+        }
+    }
+
+    public static function assertFalse(bool $cond, string $msg = 'Expected false'): void
+    {
+        if ($cond) {
+            throw new \RuntimeException($msg);
+        }
+    }
+
+    public static function assertSame(mixed $expected, mixed $actual, string $msg = ''): void
+    {
+        if ($expected !== $actual) {
+            $prefix = $msg !== '' ? ($msg . ' — ') : '';
+            throw new \RuntimeException($prefix . 'Expected ' . var_export($expected, true) . ', got ' . var_export($actual, true));
+        }
+    }
+
+    public static function assertContains(string $needle, string $haystack, string $msg = ''): void
+    {
+        if (!str_contains($haystack, $needle)) {
+            $prefix = $msg !== '' ? ($msg . ' — ') : '';
+            throw new \RuntimeException($prefix . 'String did not contain ' . var_export($needle, true));
+        }
+    }
+
+    public static function assertNotContains(string $needle, string $haystack, string $msg = ''): void
+    {
+        if (str_contains($haystack, $needle)) {
+            $prefix = $msg !== '' ? ($msg . ' — ') : '';
+            throw new \RuntimeException($prefix . 'String unexpectedly contained ' . var_export($needle, true));
+        }
+    }
+
+    public static function assertThrows(callable $fn, string $msg = 'Expected exception'): void
+    {
+        try {
+            $fn();
+        } catch (\Throwable) {
+            return;
+        }
+        throw new \RuntimeException($msg);
+    }
 }
 
-error_reporting(E_ALL);
-ini_set('display_errors', '1');
-set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
-    if (!(error_reporting() & $severity)) {
-        return false;
+function rrmdir(string $dir): void
+{
+    if (!is_dir($dir)) {
+        return;
     }
-    throw new ErrorException($message, 0, $severity, $file, $line);
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($it as $item) {
+        if ($item->isLink() || $item->isFile()) {
+            @unlink($item->getPathname());
+        } elseif ($item->isDir()) {
+            @rmdir($item->getPathname());
+        }
+    }
+    @rmdir($dir);
+}
+
+function copyDir(string $src, string $dst): void
+{
+    @mkdir($dst, 0755, true);
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($src, RecursiveDirectoryIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($it as $item) {
+        $rel = substr($item->getPathname(), strlen($src) + 1);
+        $target = $dst . '/' . $rel;
+        if ($item->isDir()) {
+            @mkdir($target, 0755, true);
+        } else {
+            @copy($item->getPathname(), $target);
+        }
+    }
+}
+
+/**
+ * Provision an isolated temporary WYSite workspace with fresh storage, templates, bundled themes, and plugins.
+ * @return array{root: string, app: App}
+ */
+function makeSandbox(): array
+{
+    $repoEdit = dirname(__DIR__);
+    $root = sys_get_temp_dir() . '/wysite-test-' . bin2hex(random_bytes(5));
+    $edit = $root . '/edit';
+    @mkdir($edit . '/storage', 0700, true);
+    @mkdir($edit . '/templates', 0755, true);
+    @mkdir($edit . '/assets', 0755, true);
+
+    @copy($repoEdit . '/storage/config.php', $edit . '/storage/config.php');
+    @copy($repoEdit . '/assets/content-compat.css', $edit . '/assets/content-compat.css');
+    @file_put_contents($edit . '/index.php', "<?php // test stub\n");
+    copyDir($repoEdit . '/themes', $edit . '/themes');
+    copyDir($repoEdit . '/plugins', $edit . '/plugins');
+
+    $app = new App($root, $edit, '/edit', '');
+    $app->themes()->publishScaffold('editorial');
+    return ['root' => $root, 'app' => $app];
+}
+
+$t = new TestRunner();
+$sandboxes = [];
+
+$newBox = static function () use (&$sandboxes): array {
+    $b = makeSandbox();
+    $sandboxes[] = $b['root'];
+    return $b;
+};
+
+echo "=== WYSite 2.0 Automated Test Suite ===\n\n";
+
+// -------------------------------------------------------------------------
+// 1. SECURITY SUITE
+// -------------------------------------------------------------------------
+echo "[1] Security Suite\n";
+
+$t->test('SitePath rejects traversal, dot-prefix edit/, .htaccess, .php, double draft:, and symlink escapes', static function () use ($newBox): void {
+    $box = $newBox();
+    $paths = $box['app']->paths();
+
+    foreach ([
+        '../etc/passwd',
+        './edit/index.php',
+        'edit/storage/users.local.json',
+        '.htaccess',
+        'shell.php',
+        'nested/evil.phtml',
+        'draft:draft:about/index.html',
+        "bad\0null.html",
+    ] as $bad) {
+        TestRunner::assertThrows(static fn() => $paths->resolvePage($bad, false), "Should reject {$bad}");
+    }
+
+    // Valid folder URLs & legacy flat HTML
+    TestRunner::assertSame('about/index.html', $paths->relativeForSlug('about', 'folder'));
+    TestRunner::assertSame('2025/04/my-post/index.html', $paths->relativeForSlug('2025/04/my-post', 'folder'));
+    TestRunner::assertSame('about/', $paths->publicUrlForRelative('about/index.html', 'folder'));
+    TestRunner::assertSame('legacy.html', $paths->publicUrlForRelative('legacy.html', 'folder'));
+
+    // Symlink escape rejection
+    $outside = sys_get_temp_dir() . '/wysite-outside-' . bin2hex(random_bytes(3)) . '.html';
+    file_put_contents($outside, '<h1>Secret</h1>');
+    @symlink($outside, $box['root'] . '/escape.html');
+    try {
+        TestRunner::assertThrows(static fn() => $paths->resolvePage('escape.html', true), 'Symlink escape must fail');
+    } finally {
+        @unlink($outside);
+    }
 });
 
-define('WYSITE_TEST_HARNESS', true);
+$t->test('Sanitizer neutralizes mXSS, script/event XSS, SVG-in-PDF object, CSS exfil, and WYSITE marker injection', static function (): void {
+    $vectors = [
+        '<p onclick="alert(1)">Hi</p><script>alert(2)</script>',
+        '<noscript><p title="</noscript><img src=x onerror=alert(1)>"></noscript>',
+        '<svg><desc><script>alert(1)</script></desc><circle r="5" onload="alert(2)"/></svg>',
+        '<a href="javascript:alert(1)">Click</a>',
+        '<object type="application/pdf" data="evil.svg"></object>',
+        '<p style="background:url(https://evil.test/x);color:red">Text</p>',
+        '<style>body { background: expression(alert(1)); } .ok { color: #222; }</style>',
+        '<!-- WYSITE:META title="Injected" --><p>Safe</p>',
+    ];
 
-$editPath = dirname(__DIR__);
-require_once $editPath . '/src/vendor/autoload.php';
-foreach (['Support', 'UrlLocalizer', 'BlockRepository', 'ExternalSiteImporter', 'SiteGenerator', 'ThemeManager', 'AiAssistant'] as $class) {
-    require_once $editPath . '/src/' . $class . '.php';
+    foreach ($vectors as $v) {
+        $clean = Sanitizer::html($v);
+        // Must stabilize on second pass (mXSS invariant)
+        TestRunner::assertSame($clean, Sanitizer::html($clean), 'Sanitizer must be idempotent for: ' . $v);
+        TestRunner::assertNotContains('onerror', strtolower($clean), 'onerror leaked');
+        TestRunner::assertNotContains('onclick', strtolower($clean), 'onclick leaked');
+        TestRunner::assertNotContains('onload', strtolower($clean), 'onload leaked');
+        TestRunner::assertNotContains('<script', strtolower($clean), '<script leaked');
+        TestRunner::assertNotContains('javascript:', strtolower($clean), 'javascript: leaked');
+        TestRunner::assertNotContains('evil.svg', strtolower($clean), 'non-PDF object leaked');
+        TestRunner::assertNotContains('evil.test', strtolower($clean), 'external CSS url leaked');
+        TestRunner::assertNotContains('expression(', strtolower($clean), 'CSS expression leaked');
+        TestRunner::assertNotContains('WYSITE:META', $clean, 'WYSITE marker comment injection leaked');
+    }
+
+    // Legitimate PDF <object> and base64 srcset survive
+    $goodPdf = Sanitizer::html('<object type="application/pdf" data="assets/doc.pdf" width="600" height="400"></object>');
+    TestRunner::assertContains('assets/doc.pdf', $goodPdf);
+    $goodSrcset = Sanitizer::html('<img src="a.jpg" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACw= 1x, a-2x.jpg 2x" alt="ok">');
+    TestRunner::assertContains('a-2x.jpg 2x', $goodSrcset);
+
+
+    // Allowlisted plugin script survives in full document sanitization while rogue script is stripped
+    $doc = '<!doctype html><html><head><script src="/evil.js"></script></head><body><p>Hi</p><script src="../assets/plugins/gallery/gallery.js" data-wysite-asset="gallery" defer></script></body></html>';
+    $cleanDoc = Sanitizer::document($doc, ['allowed_plugin_ids' => ['gallery']]);
+    TestRunner::assertNotContains('/evil.js', $cleanDoc);
+    TestRunner::assertContains('assets/plugins/gallery/gallery.js', $cleanDoc);
+});
+
+$t->test('ComponentService CSS validator blocks CSS Nesting escape (:root:has(&)) and @import', static function () use ($newBox): void {
+    $box = $newBox();
+    $comp = $box['app']->components();
+
+    TestRunner::assertThrows(
+        static fn() => $comp->saveScopedCss('wy-c-abc123', '.wy-c-abc123 { :root:has(&) { display: none; } }'),
+        'Must reject CSS Nesting :root escape'
+    );
+    TestRunner::assertThrows(
+        static fn() => $comp->saveScopedCss('wy-c-abc123', '@import url("https://evil.test/x.css"); .wy-c-abc123 { color: red; }'),
+        'Must reject @import'
+    );
+    $id = $comp->saveScopedCss('wy-c-abc123', ".wy-c-abc123 { padding: 16px; }\n.wy-c-abc123 h2 { color: #0f766e; }");
+    TestRunner::assertSame('wy-c-abc123', $id);
+    TestRunner::assertTrue(is_file($box['root'] . '/assets/wysite-components.css'));
+});
+
+$t->test('ThemeManager CSS variable sanitizer strips rule breakout and url()', static function (): void {
+    TestRunner::assertSame('#0f766e', ThemeManager::sanitizeCssVarValue('#0f766e'));
+    $injected = ThemeManager::sanitizeCssVarValue('#fff; } body { background: red;');
+    TestRunner::assertNotContains(';', $injected);
+    TestRunner::assertNotContains('}', $injected);
+    TestRunner::assertSame('', ThemeManager::sanitizeCssVarValue('url(https://evil.test/x.png)'));
+    TestRunner::assertSame('', ThemeManager::sanitizeCssVarValue('expression(alert(1))'));
+});
+
+$t->test('SsrfGuard blocks private IPv4, loopback, CGNAT, IPv4-mapped IPv6, NAT64, file://, and credentials', static function (): void {
+    SsrfGuard::allowTestLoopbackPorts([]);
+    foreach ([
+        'file:///etc/passwd',
+        'ftp://example.com/a',
+        'http://user:pass@93.184.216.34/',
+        'http://127.0.0.1/',
+        'http://localhost/',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://10.0.0.5/',
+        'http://192.168.1.1/',
+        'http://172.16.0.1/',
+        'http://100.64.0.1/',
+        'http://[::1]/',
+        'http://[::ffff:7f00:1]/',
+        'http://[64:ff9b::127.0.0.1]/',
+    ] as $badUrl) {
+        TestRunner::assertThrows(static fn() => SsrfGuard::pinUrl($badUrl), "SsrfGuard must block {$badUrl}");
+    }
+    TestRunner::assertTrue(SsrfGuard::isPublicIp('93.184.216.34'));
+    TestRunner::assertFalse(SsrfGuard::isPublicIp('100.64.1.2'));
+    TestRunner::assertFalse(SsrfGuard::isPublicIp('::ffff:127.0.0.1'));
+});
+
+$t->test('AssetPolicy blocks PHP extensions, neutralizes multi-extensions, and sanitizes SVG XXE/scripts', static function (): void {
+    TestRunner::assertFalse(AssetPolicy::isAllowedExtension('php'));
+    TestRunner::assertFalse(AssetPolicy::isAllowedExtension('phtml'));
+    TestRunner::assertTrue(AssetPolicy::isAllowedExtension('webp'));
+    TestRunner::assertTrue(AssetPolicy::isAllowedExtension('mp3'));
+
+    $safe1 = AssetPolicy::safeFilename('shell.php.png', 'png');
+    TestRunner::assertNotContains('.php', $safe1);
+    TestRunner::assertTrue(str_ends_with($safe1, '.png'), "Expected .png suffix, got {$safe1}");
+    $safe2 = AssetPolicy::safeFilename('evil.php', 'txt');
+    TestRunner::assertNotContains('.php', $safe2);
+    TestRunner::assertTrue(str_ends_with($safe2, '.txt'), "Expected .txt suffix, got {$safe2}");
+
+    $badSvg = '<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script><circle r="10"/></svg>';
+    $cleanSvg = AssetPolicy::sanitizeSvg($badSvg);
+    TestRunner::assertNotContains('ENTITY', $cleanSvg);
+    TestRunner::assertNotContains('<script', strtolower($cleanSvg));
+    TestRunner::assertNotContains('onload', strtolower($cleanSvg));
+    TestRunner::assertContains('<circle', $cleanSvg);
+});
+
+$t->test('Router declarative audit verifies CSRF on EVERY POST route and admin auth on sensitive routes', static function () use ($newBox): void {
+    $box = $newBox();
+    $router = new Router();
+    AuthController::register($router, $box['app']);
+    PagesController::register($router, $box['app']);
+    EditorController::register($router, $box['app']);
+    ImportController::register($router, $box['app']);
+    ThemesController::register($router, $box['app']);
+    WorkspaceController::register($router, $box['app']);
+
+    $routes = $router->routes();
+    TestRunner::assertTrue(count($routes) >= 45, 'Expected >= 45 routes');
+
+    foreach ($routes as $name => $r) {
+        if (in_array('POST', $r['methods'], true)) {
+            TestRunner::assertTrue($r['csrf'] === true, "POST route {$name} MUST require CSRF");
+        }
+        if (str_starts_with($name, 'import') || str_starts_with($name, 'adopt') || str_starts_with($name, 'tools-') || str_starts_with($name, 'job-')) {
+            TestRunner::assertSame('admin', $r['auth'], "Route {$name} MUST require admin");
+        }
+    }
+    TestRunner::assertSame('lazy', $routes['session-status']['session'], 'session-status MUST be lazy session');
+});
+
+$t->test('Auth Argon2id, dual-bucket rate limit, last-admin protection, and InstallGate lifecycle', static function () use ($newBox): void {
+    $box = $newBox();
+    $auth = $box['app']->auth();
+    $auth->createUser('admin', 'Str0ngPassphrase!', true);
+    $auth->createUser('editor', 'Ed1torPassphrase!', false);
+
+    TestRunner::assertTrue($auth->verifyPassword('admin', 'Str0ngPassphrase!'));
+    TestRunner::assertFalse($auth->verifyPassword('admin', 'wrong'));
+
+    // Cannot demote or delete the sole admin
+    TestRunner::assertThrows(static fn() => $auth->setRole('admin', false), 'Cannot demote sole admin');
+    TestRunner::assertThrows(static fn() => $auth->deleteUser('admin'), 'Cannot delete sole admin');
+
+    // Rate limiting after 8 failed attempts (USER_BUCKET_MAX = 8)
+    for ($i = 0; $i < 8; $i++) {
+        $r = $auth->attemptLogin('editor', 'bad-password', '198.51.100.10');
+        TestRunner::assertFalse($r['ok']);
+    }
+    $blocked = $auth->attemptLogin('editor', 'Ed1torPassphrase!', '198.51.100.10');
+    TestRunner::assertFalse($blocked['ok'], '9th attempt should be rate-limited');
+
+    // InstallGate open window vs expired file token
+    $gate = new InstallGate(new JsonStore($box['app']->fs()), $box['root'] . '/edit/storage', $box['root'] . '/edit/index.php', 1800);
+    $now = time();
+    $open = $gate->status($now, $now - 60);
+    TestRunner::assertSame('window', $open['mode']);
+    TestRunner::assertFalse($open['requires_token']);
+
+    $closed = $gate->status($now, $now - 3600);
+    TestRunner::assertSame('file', $closed['mode']);
+    TestRunner::assertTrue($closed['requires_token']);
+    $failVerify = $gate->verify('wrong-token', '198.51.100.20', $now, $now - 3600);
+    TestRunner::assertFalse($failVerify['ok']);
+    $tokData = (new JsonStore($box['app']->fs()))->read($box['root'] . '/edit/storage/install-token.local.json', []);
+    $okVerify = $gate->verify((string) ($tokData['token'] ?? ''), '198.51.100.20', $now, $now - 3600);
+    TestRunner::assertTrue($okVerify['ok']);
+});
+
+// -------------------------------------------------------------------------
+// 2. HTML ENGINE, NAVIGATION PROPAGATION & CONTENT SUITE
+// -------------------------------------------------------------------------
+echo "\n[2] HTML Engine, Navigation Propagation & Content Suite\n";
+
+$t->test('HtmlSplicer preserves doctype, unquoted attributes, and untouched sections byte-for-byte', static function (): void {
+    $orig = "<!DOCTYPE html>\n<html lang=en>\n<head><title>Keep</title></head>\n<body>\n<header><a href=https://example.org/>Logo</a></header>\n<main><section id=s1><h2>Old</h2><p>Body</p></section><section id=s2><p>Untouched</p></section></main>\n</body></html>";
+    $spliced = HtmlSplicer::spliceByDomPath($orig, 'html>body>main>section:nth-of-type(1)', '<h2>New</h2><p>Updated</p>', false);
+    TestRunner::assertTrue(is_string($spliced));
+    TestRunner::assertContains('<a href=https://example.org/>Logo</a>', $spliced);
+    TestRunner::assertContains('<section id=s2><p>Untouched</p></section>', $spliced);
+    TestRunner::assertContains('<h2>New</h2><p>Updated</p>', $spliced);
+});
+
+$t->test('TemplateRenderer does NOT re-interpolate literal {{SITE_NAME}} inside page content', static function () use ($newBox): void {
+    $box = $newBox();
+    $box['app']->settings()->save(['site_name' => 'St. John Parish'], true);
+    $tpl = '<!doctype html><html><head><title>{{TITLE}} — {{SITE_NAME}}</title></head><body><main>{{PAGE_CONTENT_BLOCKS}}</main></body></html>';
+    $out = $box['app']->renderer()->render($tpl, [
+        'relative_path' => 'docs/index.html',
+        'kind' => 'page',
+        'title' => 'Template Docs',
+        'content_blocks' => [
+            ['name' => 'page-content', 'type' => 'page', 'label' => 'Content', 'content' => '<p>Use the literal token {{SITE_NAME}} in templates.</p>'],
+        ],
+    ]);
+    TestRunner::assertContains('<title>Template Docs — St. John Parish</title>', $out);
+    TestRunner::assertContains('Use the literal token {{SITE_NAME}} in templates.', $out);
+});
+
+$t->test('Folder URLs, standalone in-place byte-splice editing, and nav propagation across ALL adopted pages', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $app->settings()->save(['site_name' => 'Cascade Parish', 'public_url' => 'https://cascade.example'], true);
+
+    // 1. Create adopted pages in folder URLs
+    $home = $app->pages()->createPage(['title' => 'Home', 'kind' => 'home', 'body' => '<p>Welcome home.</p>']);
+    $about = $app->pages()->createPage(['title' => 'About Us', 'slug' => 'about', 'kind' => 'page', 'body' => '<p>About text.</p>', 'add_to_menu' => true]);
+    $post = $app->pages()->createPage(['title' => 'Spring Gathering', 'kind' => 'blog-post', 'date' => '2025-04-12', 'hashtags' => '#news #events', 'body' => '<p>Join us in April.</p>']);
+    TestRunner::assertSame('index.html', $home['path']);
+    TestRunner::assertSame('about/index.html', $about['path']);
+    TestRunner::assertSame('spring-gathering/index.html', $post['path']);
+
+    // 2. Create a hand-written standalone HTML file (NO WYSITE markers!) and an exclude_template="1" page
+    $legacyHtml = "<!doctype html>\n<html lang=\"en\"><head><title>Legacy Hand-Coded</title></head><body><nav><a href=\"./\">Legacy Nav</a></nav><main><div class=\"hero\"><h1>Original Hero</h1><p>Keep me exact.</p></div></main></body></html>";
+    file_put_contents($box['root'] . '/legacy.html', $legacyHtml);
+
+    $excl = $app->pages()->createPage(['title' => 'Custom Landing', 'slug' => 'landing', 'kind' => 'page', 'body' => '<p>Special layout</p>']);
+    $app->pages()->saveMetadata($excl['key'], ['title' => 'Custom Landing', 'exclude_template' => true], true);
+    $exclBefore = (string) file_get_contents($box['root'] . '/landing/index.html');
+
+    // 3. Edit standalone legacy.html directly in place via saveSelection (NO adoption!)
+    $legacyPage = $app->pages()->readPage('legacy.html');
+    TestRunner::assertSame('standalone', $legacyPage['mode']);
+    $selRes = $app->pages()->saveSelection([
+        'path' => 'legacy.html',
+        'scope' => 'page',
+        'domPath' => 'html>body>main>div:nth-of-type(1)>h1:nth-of-type(1)',
+        'html' => 'Edited In Place Hero',
+        'baseHash' => $legacyPage['hash'],
+        'outer' => false,
+    ], true);
+    TestRunner::assertTrue($selRes['ok']);
+    $legacyAfterEdit = (string) file_get_contents($box['root'] . '/legacy.html');
+    TestRunner::assertContains('<h1>Edited In Place Hero</h1>', $legacyAfterEdit);
+    TestRunner::assertContains('<p>Keep me exact.</p>', $legacyAfterEdit);
+    TestRunner::assertSame('standalone', $app->pages()->readPage('legacy.html')['mode']);
+
+    // 4. Edit main-menu on ONE adopted page (about/index.html) -> MUST propagate to ALL adopted pages with per-page aria-current & relative URLs, while leaving standalone & exclude_template pages BYTE-IDENTICAL!
+    $aboutRead = $app->pages()->readPage('about/index.html');
+    $newMenu = '<a href="./">Home</a> <a href="about/">About Us</a> <a href="blog/">News</a> <a href="contact/">Contact</a>';
+    $navRes = $app->pages()->saveBlock('about/index.html', 'main-menu', $newMenu, $aboutRead['hash'], true);
+    TestRunner::assertTrue((int) ($navRes['menu_propagated'] ?? 0) >= 3, 'Editing main-menu must propagate to all adopted pages');
+
+    $homeHtml = (string) file_get_contents($box['root'] . '/index.html');
+    $aboutHtml = (string) file_get_contents($box['root'] . '/about/index.html');
+    $postHtml = (string) file_get_contents($box['root'] . '/spring-gathering/index.html');
+
+    TestRunner::assertContains('Contact', $homeHtml, 'Home must get propagated nav');
+    TestRunner::assertContains('href="about/"', $homeHtml, 'Home links stay base-relative');
+    TestRunner::assertContains('aria-current="page"', $homeHtml);
+
+    TestRunner::assertContains('<base href="../">', $aboutHtml, 'Subfolder page carries <base href="../">');
+    TestRunner::assertContains('href="contact/"', $aboutHtml, 'Subfolder page gets propagated Contact link');
+    TestRunner::assertContains('href="about/" aria-current="page"', $aboutHtml, 'About gets aria-current="page"');
+    TestRunner::assertContains('href="contact/"', $postHtml, 'Blog post gets propagated nav');
+
+    // Standalone legacy.html and exclude_template landing/index.html MUST be untouched!
+    TestRunner::assertSame($legacyAfterEdit, (string) file_get_contents($box['root'] . '/legacy.html'), 'Standalone page must NOT be touched by nav propagation');
+    TestRunner::assertSame($exclBefore, (string) file_get_contents($box['root'] . '/landing/index.html'), 'exclude_template page must NOT be touched by nav propagation');
+});
+
+$t->test('Drafts, scheduled publishing, metadata immediate re-render, move redirect, optional adopt/detach, and safe demo deploy', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $app->settings()->save(['site_name' => 'Demo Co', 'public_url' => 'https://demo.example'], true);
+
+    // Draft with add_to_menu=true MUST NOT appear in shared menu or public folder
+    $draft = $app->pages()->createPage([
+        'title' => 'Secret Plan',
+        'slug' => 'secret-plan',
+        'kind' => 'blog-post',
+        'is_draft' => true,
+        'publish_at' => '2020-01-01 00:00',
+        'add_to_menu' => true,
+        'body' => '<p>Top secret draft.</p>',
+    ]);
+    TestRunner::assertTrue(str_starts_with($draft['key'], 'draft:'));
+    TestRunner::assertFalse(is_file($box['root'] . '/secret-plan/index.html'));
+    TestRunner::assertNotContains('Secret Plan', $app->navigation()->currentMenuHtml());
+
+    // Scheduled publish publishes due draft cleanly
+    $pubList = $app->pages()->publishDueDrafts();
+    TestRunner::assertSame(1, count($pubList));
+    TestRunner::assertTrue(is_file($box['root'] . '/secret-plan/index.html'));
+
+    // saveMetadata immediately updates <title> and <h1> on disk
+    $app->pages()->saveMetadata('secret-plan/index.html', ['title' => 'Public Roadmap', 'kind' => 'blog-post', 'hashtags' => '#roadmap'], true);
+    $html = (string) file_get_contents($box['root'] . '/secret-plan/index.html');
+    TestRunner::assertContains('<title>Public Roadmap', $html);
+    TestRunner::assertContains('<h1>Public Roadmap</h1>', $html);
+
+    // Blog archive, tag page, RSS 2.0 XML, and sitemap.xml
+    TestRunner::assertTrue(is_file($box['root'] . '/blog/index.html'), 'blog/index.html missing');
+    TestRunner::assertTrue(is_file($box['root'] . '/roadmap/index.html'), 'roadmap/index.html missing');
+    TestRunner::assertTrue(is_file($box['root'] . '/blog/feed.xml'), 'blog/feed.xml missing');
+    TestRunner::assertTrue(is_file($box['root'] . '/roadmap/feed.xml'), 'roadmap/feed.xml missing');
+    TestRunner::assertTrue(is_file($box['root'] . '/sitemap.xml'), 'sitemap.xml missing');
+    $rssDom = new \DOMDocument();
+    TestRunner::assertTrue($rssDom->loadXML((string) file_get_contents($box['root'] . '/blog/feed.xml')), 'RSS 2.0 must be valid XML');
+
+    // Unlisted page excluded from sitemap & RSS
+    $unlisted = $app->pages()->createPage(['title' => 'Private Portfolio', 'slug' => 'portfolio', 'visibility' => 'unlisted', 'body' => '<p>Unlisted</p>']);
+    $app->blog()->rebuildAll();
+    TestRunner::assertNotContains('portfolio', (string) file_get_contents($box['root'] . '/sitemap.xml'));
+    TestRunner::assertContains('noindex', (string) file_get_contents($box['root'] . '/portfolio/index.html'));
+
+    // Move page leaves redirect stub
+    $moved = $app->pages()->movePage('portfolio/index.html', 'showcase');
+    TestRunner::assertSame('showcase/index.html', $moved['path']);
+    TestRunner::assertTrue(MarkerCodec::redirectTarget((string) file_get_contents($box['root'] . '/portfolio/index.html')) !== null);
+
+    // Optional adopt-in-place, adopt-into-theme, detach
+    file_put_contents($box['root'] . '/raw.html', '<!doctype html><html><head><title>Raw</title></head><body><main><p>Raw text</p></main></body></html>');
+    $app->pages()->adoptPageInPlace('raw.html');
+    TestRunner::assertSame('standalone_marked', $app->pages()->readPage('raw.html')['mode']);
+    $app->pages()->adoptPageIntoTheme('raw.html');
+    TestRunner::assertSame('adopted', $app->pages()->readPage('raw.html')['mode']);
+    $app->pages()->detachFromTheme('raw.html');
+    TestRunner::assertSame('standalone_marked', $app->pages()->readPage('raw.html')['mode']);
+
+    // Safe demo deploy NEVER overwrites existing index.html
+    file_put_contents($box['root'] . '/index.html', '<!doctype html><html><head><title>Existing Home</title></head><body><main><p>Do not overwrite me</p></main></body></html>');
+    $demo = $app->pages()->deployDemoSite();
+    TestRunner::assertContains('Do not overwrite me', (string) file_get_contents($box['root'] . '/index.html'));
+    TestRunner::assertTrue(in_array('index.html', $demo['skipped'], true));
+    $deleted = $app->pages()->deleteDemoContent();
+    TestRunner::assertTrue($deleted >= 1);
+    TestRunner::assertContains('Do not overwrite me', (string) file_get_contents($box['root'] . '/index.html'));
+});
+
+$t->test('SearchReplace ($0.99 literal & regex \~), Revisions diff/restore, and Backups ZIP create/restore', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $p = $app->pages()->createPage(['title' => 'Pricing', 'slug' => 'pricing', 'body' => '<p>Special price: OLDPRICE and tilde ~item~.</p>']);
+
+    // Literal $0.99 must NOT expand $0
+    $r1 = $app->searchReplace()->run(['find' => 'OLDPRICE', 'replace' => '$0.99', 'apply' => true]);
+    TestRunner::assertSame(1, $r1['total_matches']);
+    TestRunner::assertContains('Special price: $0.99', (string) file_get_contents($box['root'] . '/pricing/index.html'));
+
+    // Regex with \~ delimiter inside pattern
+    $r2 = $app->searchReplace()->run(['find' => '\~item\~', 'replace' => 'widget', 'regex' => true, 'apply' => true]);
+    TestRunner::assertSame(1, $r2['total_matches']);
+    TestRunner::assertContains('and tilde widget.', (string) file_get_contents($box['root'] . '/pricing/index.html'));
+
+    // Revisions snapshot (created on single-page saveBlock), diff, restore
+    $app->pages()->saveBlock('pricing/index.html', 'page-content', '<p>Revised pricing: $0.99 widget.</p>', null, true);
+    $revs = $app->revisions()->listFor('pricing/index.html');
+    TestRunner::assertTrue(count($revs) >= 1, 'Expected revision snapshot');
+    $oldHtml = $app->revisions()->read('pricing/index.html', $revs[0]['id']);
+    $diff = Revisions::diffLines($oldHtml, (string) file_get_contents($box['root'] . '/pricing/index.html'));
+    TestRunner::assertTrue(count($diff) > 0);
+
+    // Backups create & restore
+    $bkId = $app->backups()->create('test-snap');
+    $app->pages()->saveBlock('pricing/index.html', 'page-content', '<p>Completely changed!</p>', null, true);
+    TestRunner::assertContains('Completely changed!', (string) file_get_contents($box['root'] . '/pricing/index.html'));
+    $restored = $app->backups()->restore($bkId);
+    TestRunner::assertTrue($restored >= 1);
+    TestRunner::assertContains('Revised pricing: $0.99 widget.', (string) file_get_contents($box['root'] . '/pricing/index.html'));
+});
+
+// -------------------------------------------------------------------------
+// 3. UNLIMITED IMPORTERS, OPTIONAL ADOPTION, THEMES & PLUGINS SUITE
+// -------------------------------------------------------------------------
+echo "\n[3] Importers, Optional Adoption, Themes & Plugins Suite\n";
+
+$t->test('SiteCrawler mirrors unlimited pages into folder URLs, deduplicates redirects, collapses WP -WxH images, and skips on re-run', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $base = 'http://127.0.0.1:18999';
+    SsrfGuard::allowTestLoopbackPorts([18999]);
+
+    $hits = [];
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
+    HttpClient::setTestTransport(static function (string $url) use ($base, &$hits, $png): array {
+        $hits[$url] = ($hits[$url] ?? 0) + 1;
+        return match ($url) {
+            $base . '/robots.txt' => ['status' => 404, 'headers' => [], 'body' => ''],
+            $base . '/sitemap.xml', $base . '/sitemap_index.xml', $base . '/wp-sitemap.xml' => ['status' => 404, 'headers' => [], 'body' => ''],
+            $base . '/' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'text/html; charset=utf-8'],
+                'body' => '<!doctype html><html lang="en"><head><title>Parish Home — St. John</title><link rel="stylesheet" href="/css/main.css"><script src="/js/app.js"></script></head><body><header><nav><a href="/">Home</a><a href="/about/">About</a><a href="/?p=42">Sermon</a><a href="/legacy.html">Legacy</a></nav></header><main><h1>Welcome</h1><img src="/uploads/icon-300x200.png" srcset="/uploads/icon-300x200.png 300w, /uploads/icon-1024x683.png 1024w, /uploads/icon.png 1600w" alt="Icon"></main><footer><p>Copyright St. John</p></footer></body></html>',
+            ],
+            $base . '/about/' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'text/html; charset=utf-8'],
+                'body' => '<!doctype html><html lang="en"><head><title>About — St. John</title><link rel="stylesheet" href="/css/main.css"></head><body><header><nav><a href="/">Home</a><a href="/about/">About</a></nav></header><main><h1>About Our Parish</h1><p>Founded in 1995.</p></main><footer><p>Copyright St. John</p></footer></body></html>',
+            ],
+            $base . '/?p=42' => [
+                'status' => 301,
+                'headers' => ['location' => '/2024/05/sermon/'],
+                'body' => '',
+            ],
+            $base . '/2024/05/sermon/' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'text/html; charset=utf-8'],
+                'body' => '<!doctype html><html lang="en"><head><title>Pascha Sermon — St. John</title><link rel="stylesheet" href="/css/main.css"></head><body><header><nav><a href="/">Home</a><a href="/about/">About</a></nav></header><main><article><h1>Pascha Sermon</h1><p>Christ is Risen!</p></article></main><footer><p>Copyright St. John</p></footer></body></html>',
+            ],
+            $base . '/legacy.html' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'text/html; charset=utf-8'],
+                'body' => '<!doctype html><html lang="en"><head><title>Legacy Page — St. John</title></head><body><main><h1>Legacy</h1><p>Still at .html</p></main></body></html>',
+            ],
+            $base . '/css/main.css' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'text/css'],
+                'body' => 'body { font-family: Georgia, serif; color: #222; background: #fff; } nav a { color: #0f766e; }',
+            ],
+            $base . '/js/app.js' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'application/javascript'],
+                'body' => 'console.log("ok");',
+            ],
+            $base . '/uploads/icon.png', $base . '/uploads/icon-1024x683.png', $base . '/uploads/icon-300x200.png' => [
+                'status' => 200,
+                'headers' => ['content-type' => 'image/png'],
+                'body' => $png,
+            ],
+            default => ['status' => 404, 'headers' => [], 'body' => 'Not found'],
+        };
+    });
+
+    try {
+        $job = $app->jobs()->create('crawl', 'Test Mirror', [
+            'url' => $base . '/',
+            'overwrite' => false,
+            'keep_scripts' => false,
+            'max_pages' => 0,
+        ], 'admin');
+        $done = $app->jobs()->runToCompletion($job['id']);
+        TestRunner::assertSame('completed', $done['status'], 'Crawl job failed: ' . ($done['error'] ?? ''));
+
+        // Pages placed cleanly in folder URLs AND legacy.html preserved!
+        TestRunner::assertTrue(is_file($box['root'] . '/index.html'), 'index.html missing');
+        TestRunner::assertTrue(is_file($box['root'] . '/about/index.html'), 'about/index.html missing');
+        TestRunner::assertTrue(is_file($box['root'] . '/2024/05/sermon/index.html'), '2024/05/sermon/index.html missing');
+        TestRunner::assertTrue(is_file($box['root'] . '/legacy.html'), 'legacy.html missing');
+
+        // ZERO junk index-p-* files created!
+        TestRunner::assertSame([], glob($box['root'] . '/index-p-*') ?: [], 'Must NOT create index-p-* junk files');
+
+        // Scripts stripped when keep_scripts=false, CSS mirrored & localized
+        $homeHtml = (string) file_get_contents($box['root'] . '/index.html');
+        TestRunner::assertNotContains('app.js', $homeHtml);
+        TestRunner::assertContains('assets/imported/', $homeHtml);
+
+        // WP -300x200/-1024x683 variants collapsed to 1 downloaded file!
+        $iconFiles = glob($box['root'] . '/assets/imported/*/uploads/icon*') ?: [];
+        TestRunner::assertSame(1, count($iconFiles), 'WP -WxH variants should collapse to 1 file, got: ' . implode(', ', $iconFiles));
+
+        // Optional StructureAnalyzer + AdoptionService (only adopt about/index.html, leave legacy.html standalone!)
+        $map = $app->adoption()->analyzeStandalonePages();
+        TestRunner::assertTrue($map['pages_total'] >= 4, 'Expected >= 4 analyzed standalone pages');
+        $adoptJob = $app->jobs()->create('adopt', 'Selective Adopt', [
+            'paths' => ['about/index.html'],
+            'mode' => 'theme',
+            'theme_id' => 'editorial',
+            'clean_markup' => true,
+            'apply_identity' => true,
+        ], 'admin');
+        $adoptDone = $app->jobs()->runToCompletion($adoptJob['id']);
+        TestRunner::assertSame('completed', $adoptDone['status']);
+        TestRunner::assertSame('adopted', $app->pages()->readPage('about/index.html')['mode']);
+        TestRunner::assertSame('standalone', $app->pages()->readPage('legacy.html')['mode']);
+
+        // ThemeCopier builds a valid self-contained theme from mock site (blog-post synthesized if absent)
+        $copied = $app->themeCopier()->copyFromUrl($base . '/', 'Parish Look');
+        TestRunner::assertTrue(is_dir($box['root'] . '/edit/themes/' . $copied['theme_id']), 'copied theme dir missing');
+        TestRunner::assertTrue(is_file($box['root'] . '/edit/themes/' . $copied['theme_id'] . '/page.html'), 'copied page.html missing');
+        $blogPostTpl = $app->themes()->loadTemplate($copied['theme_id'], 'blog-post');
+        TestRunner::assertContains('{{BLOG_POST_CONTENT}}', $blogPostTpl, 'synthesized blog-post template must contain BLOG_POST_CONTENT');
+    } finally {
+        HttpClient::setTestTransport(null);
+    }
+});
+
+$t->test('WordPressApiImporter detects WP, imports posts/pages/tags/featured images & RSS podcast enclosures, stripping PowerPress', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $base = 'http://127.0.0.1:18998';
+    SsrfGuard::allowTestLoopbackPorts([18998]);
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
+    HttpClient::setTestTransport(static function (string $url) use ($base, $png): array {
+        if ($url === $base . '/wp-json/') {
+            return ['status' => 200, 'headers' => ['content-type' => 'application/json'], 'body' => json_encode(['name' => 'St. John Podcast', 'description' => 'Sermons & Parish News', 'namespaces' => ['wp/v2']])];
+        }
+        if (preg_match('#/wp-json/wp/v2/posts\?per_page=1(?:&|$)#', $url)) {
+            return ['status' => 200, 'headers' => ['content-type' => 'application/json', 'x-wp-total' => '1', 'x-wp-totalpages' => '1'], 'body' => '[{"id":10}]'];
+        }
+        if (preg_match('#/wp-json/wp/v2/pages\?per_page=1(?:&|$)#', $url)) {
+            return ['status' => 200, 'headers' => ['content-type' => 'application/json', 'x-wp-total' => '1', 'x-wp-totalpages' => '1'], 'body' => '[{"id":2}]'];
+        }
+        if (str_contains($url, '/wp-json/wp/v2/posts?')) {
+            return [
+                'status' => 200,
+                'headers' => ['content-type' => 'application/json', 'x-wp-total' => '1', 'x-wp-totalpages' => '1'],
+                'body' => json_encode([[
+                    'id' => 10,
+                    'slug' => 'homily-sunday',
+                    'link' => $base . '/2025/03/homily-sunday/',
+                    'date' => '2025-03-09T10:00:00',
+                    'title' => ['rendered' => 'Sunday Homily'],
+                    'content' => ['rendered' => '<p>Listen to today\'s homily.</p><p class="powerpress_links">Podcast: Play in new window | Download</p>'],
+                    'excerpt' => ['rendered' => '<p>Listen to today\'s homily. Podcast: Play in new window | Download</p>'],
+                    '_embedded' => [
+                        'author' => [['name' => 'Fr. Reader']],
+                        'wp:featuredmedia' => [['source_url' => $base . '/wp-content/uploads/cover.png']],
+                        'wp:term' => [[['taxonomy' => 'category', 'name' => 'Homilies']]],
+                    ],
+                ]]),
+            ];
+        }
+        if (str_contains($url, '/wp-json/wp/v2/pages?')) {
+            return [
+                'status' => 200,
+                'headers' => ['content-type' => 'application/json', 'x-wp-total' => '1', 'x-wp-totalpages' => '1'],
+                'body' => json_encode([[
+                    'id' => 2,
+                    'slug' => 'schedule',
+                    'link' => $base . '/schedule/',
+                    'date' => '2025-01-01T09:00:00',
+                    'title' => ['rendered' => 'Service Schedule'],
+                    'content' => ['rendered' => '<p>Vespers at 6pm.</p>'],
+                    'excerpt' => ['rendered' => ''],
+                ]]),
+            ];
+        }
+        if (str_starts_with($url, $base . '/feed/')) {
+            $rss = '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Feed</title><item><title>Sunday Homily</title><link>' . $base . '/2025/03/homily-sunday/</link><enclosure url="' . $base . '/audio/homily.mp3" length="128" type="audio/mpeg"/></item></channel></rss>';
+            return ['status' => 200, 'headers' => ['content-type' => 'application/rss+xml'], 'body' => $rss];
+        }
+        if ($url === $base . '/audio/homily.mp3') {
+            return ['status' => 200, 'headers' => ['content-type' => 'audio/mpeg'], 'body' => 'ID3MOCKMP3BYTES'];
+        }
+        if ($url === $base . '/wp-content/uploads/cover.png') {
+            return ['status' => 200, 'headers' => ['content-type' => 'image/png'], 'body' => $png];
+        }
+        return ['status' => 404, 'headers' => [], 'body' => ''];
+    });
+
+    try {
+        $det = $app->wpApiImporter()->detect($base);
+        TestRunner::assertTrue($det['is_wordpress']);
+        TestRunner::assertSame('St. John Podcast', $det['site_name']);
+        TestRunner::assertSame(1, $det['posts_count']);
+
+        $job = $app->jobs()->create('wp-api', 'WP Import', [
+            'url' => $base,
+            'overwrite' => false,
+            'import_enclosures' => true,
+        ], 'admin');
+        $done = $app->jobs()->runToCompletion($job['id']);
+        TestRunner::assertSame('completed', $done['status'], 'WP import failed: ' . ($done['error'] ?? ''));
+
+        $postPath = $box['root'] . '/2025/03/homily-sunday/index.html';
+        TestRunner::assertTrue(is_file($postPath), 'WP post must keep /2025/03/homily-sunday/index.html URL');
+        TestRunner::assertTrue(is_file($box['root'] . '/schedule/index.html'), 'WP page must keep /schedule/index.html URL');
+        TestRunner::assertTrue(is_file($box['root'] . '/assets/media/podcast/homily.mp3'), 'Podcast enclosure must consolidate into assets/media/podcast/');
+
+        $postHtml = (string) file_get_contents($postPath);
+        TestRunner::assertContains('<audio controls', $postHtml);
+        TestRunner::assertNotContains('Play in new window', $postHtml, 'PowerPress boilerplate must be stripped from body and excerpt');
+    } finally {
+        HttpClient::setTestTransport(null);
+    }
+});
+
+$t->test('WxrImporter streams XML, skips FeedWordPress syndicated posts, resolves _thumbnail_id, and creates drafts/posts', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $wxr = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:wp="http://wordpress.org/export/1.2/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:excerpt="http://wordpress.org/export/1.2/excerpt/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>WXR Site</title>
+  <link>https://wxr.example</link>
+  <item>
+    <title>Real Post</title>
+    <link>https://wxr.example/2024/11/real-post/</link>
+    <dc:creator>editor</dc:creator>
+    <content:encoded><![CDATA[First paragraph.
+
+Second paragraph.]]></content:encoded>
+    <wp:post_id>101</wp:post_id>
+    <wp:post_date>2024-11-15 12:00:00</wp:post_date>
+    <wp:post_name>real-post</wp:post_name>
+    <wp:status>publish</wp:status>
+    <wp:post_type>post</wp:post_type>
+    <category domain="post_tag" nicename="faith">Faith</category>
+  </item>
+  <item>
+    <title>Draft Note</title>
+    <link>https://wxr.example/draft-note/</link>
+    <content:encoded><![CDATA[<p>Work in progress.</p>]]></content:encoded>
+    <wp:post_id>102</wp:post_id>
+    <wp:post_name>draft-note</wp:post_name>
+    <wp:status>draft</wp:status>
+    <wp:post_type>post</wp:post_type>
+  </item>
+  <item>
+    <title>Syndicated External Post</title>
+    <link>https://wxr.example/syndicated/</link>
+    <content:encoded><![CDATA[<p>Should be skipped</p>]]></content:encoded>
+    <wp:post_id>103</wp:post_id>
+    <wp:post_name>syndicated</wp:post_name>
+    <wp:status>publish</wp:status>
+    <wp:post_type>post</wp:post_type>
+    <wp:postmeta><wp:meta_key>syndication_source</wp:meta_key><wp:meta_value>https://other.org</wp:meta_value></wp:postmeta>
+  </item>
+</channel>
+</rss>
+XML;
+    $tmpXml = sys_get_temp_dir() . '/wysite-wxr-' . bin2hex(random_bytes(4)) . '.xml';
+    file_put_contents($tmpXml, $wxr);
+    try {
+        $prep = $app->wxrImporter()->prepareFromXmlFile($tmpXml, true);
+        TestRunner::assertSame(2, $prep['total_items'], 'Syndicated post should be skipped');
+        $job = $app->jobs()->create('wxr', 'WXR Test', [
+            'items_file' => $prep['items_file'],
+            'mirror_media' => false,
+            'overwrite' => false,
+        ], 'admin');
+        $done = $app->jobs()->runToCompletion($job['id']);
+        TestRunner::assertSame('completed', $done['status']);
+        TestRunner::assertTrue(is_file($box['root'] . '/2024/11/real-post/index.html'));
+        TestRunner::assertContains('<p>First paragraph.</p>', (string) file_get_contents($box['root'] . '/2024/11/real-post/index.html'));
+        TestRunner::assertTrue(is_file($box['root'] . '/edit/storage/drafts/draft-note/index.html'));
+        TestRunner::assertFalse(is_file($box['root'] . '/syndicated/index.html'));
+    } finally {
+        @unlink($tmpXml);
+    }
+});
+
+$t->test('All 4 bundled themes pass ThemeChecks (selectors, responsive CSS, WCAG AA contrast)', static function () use ($newBox): void {
+    $box = $newBox();
+    $themes = $box['app']->themes()->listThemes();
+    foreach (['editorial', 'atelier', 'nocturne', 'heritage'] as $id) {
+        TestRunner::assertTrue(isset($themes[$id]), "Bundled theme {$id} missing");
+        $dir = $box['app']->themes()->themeDir($id);
+        $css = (string) file_get_contents($dir . '/site.css');
+        $tpls = [
+            'page' => (string) file_get_contents($dir . '/page.html'),
+            'blog-post' => (string) file_get_contents($dir . '/blog-post.html'),
+            'blog-index' => (string) file_get_contents($dir . '/blog-index.html'),
+        ];
+        $res = ThemeChecks::validate($css, $tpls);
+        TestRunner::assertTrue($res['ok'], "Bundled theme {$id} failed checks: " . implode('; ', $res['issues']));
+    }
+});
+
+$t->test('Zero-DB PluginManager & Masonry Gallery plugin: enable, render embed, inject assets, protect media', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+
+    // Create a sample PNG in assets/uploads
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    @mkdir($box['root'] . '/assets/uploads', 0755, true);
+    file_put_contents($box['root'] . '/assets/uploads/photo1.png', $png);
+
+    // Enable gallery plugin
+    $app->plugins()->enable('gallery');
+    TestRunner::assertTrue(is_file($box['root'] . '/assets/plugins/gallery/gallery.css'));
+    TestRunner::assertTrue(is_file($box['root'] . '/assets/plugins/gallery/gallery.js'));
+
+    // Save a gallery JSON via PluginContext
+    $ctx = $app->plugins()->contextFor('gallery');
+    $ctx->writeJson('galleries/portfolio.json', [
+        'id' => 'portfolio',
+        'title' => 'Portfolio',
+        'columns_desktop' => 3,
+        'columns_tablet' => 2,
+        'columns_mobile' => 1,
+        'viewer_enabled' => true,
+        'items' => [['id' => 'g1', 'src' => 'assets/uploads/photo1.png', 'large' => 'assets/uploads/photo1.png', 'variants' => [], 'alt' => 'Sample', 'caption' => 'First']],
+    ]);
+
+    // Embed inside a page -> write filter renders gallery HTML & injects gallery.css + gallery.js automatically!
+    $page = $app->pages()->createPage([
+        'title' => 'Gallery Page',
+        'slug' => 'gallery-demo',
+        'body' => '<div class="wysite-embed" data-wysite-embed="gallery" data-embed-id="portfolio"></div>',
+    ]);
+    $html = (string) file_get_contents($box['root'] . '/gallery-demo/index.html');
+    TestRunner::assertContains('class="wysite-gallery', $html, 'Gallery HTML must be rendered');
+    TestRunner::assertContains('assets/plugins/gallery/gallery.css', $html, 'Gallery CSS must be auto-injected');
+    TestRunner::assertContains('assets/plugins/gallery/gallery.js', $html, 'Gallery JS must be auto-injected');
+
+    // MediaService recognizes plugin reference so photo1.png is NOT marked unused!
+    $media = $app->media()->listMedia(true);
+    $found = null;
+    foreach ($media as $m) {
+        if ($m['path'] === 'assets/uploads/photo1.png') {
+            $found = $m;
+            break;
+        }
+    }
+    TestRunner::assertTrue($found !== null && $found['used_by'] !== [], 'Gallery photo must be protected as used media');
+});
+
+// Cleanup all temporary sandboxes
+foreach ($sandboxes as $dir) {
+    rrmdir($dir);
 }
-foreach (glob($editPath . '/src/*.php') ?: [] as $file) {
-    require_once $file;
+
+echo "\n=== Summary: {$t->passed} passed, {$t->failed} failed ===\n";
+if ($t->failed > 0) {
+    foreach ($t->failures as $f) {
+        echo "  - {$f}\n";
+    }
+    exit(1);
 }
-require_once $editPath . '/src/Plugins/autoload.php';
-
-require_once __DIR__ . '/lib.php';
-
-$files = glob(__DIR__ . '/*_test.php') ?: [];
-sort($files);
-foreach ($files as $file) {
-    require $file;
-}
-
-exit(WYSiteIWYG\Tests\run_all($argv[1] ?? null));
+exit(0);

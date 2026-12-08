@@ -1,220 +1,191 @@
+#!/usr/bin/env php
 <?php
 declare(strict_types=1);
 
-/**
- * UX-8: WYSiteIWYG from the command line, without web request time limits.
- *
- *   php edit/cli.php import <url> [--max-pages=500] [--overwrite] [--keep-scripts]
- *   php edit/cli.php migrate <url> [--theme=keep|<id>] [--api|--crawl]
- *                                            import, analyse, theme and convert in one go
- *   php edit/cli.php analyze                 analyse imported pages (Import map)
- *   php edit/cli.php publish-due             publish scheduled drafts (for cron)
- *   php edit/cli.php rescan [--apply]        security re-scan of saved content
- *   php edit/cli.php dedupe [--apply]        merge duplicate imported files
- *   php edit/cli.php rebuild                 re-render every page
- *   php edit/cli.php plugins list            installed plugins and their status
- *   php edit/cli.php plugins enable <id>     enable a plugin (disable <id> to turn it off)
- *   php edit/cli.php cron                    run due plugin schedules and scheduled drafts
- *   php edit/cli.php job list                bulk jobs (apply, convert, …) and their state
- *   php edit/cli.php job run <id>            run or resume a job to the end
- *   php edit/cli.php update                  check GitHub for a newer release
- *   php edit/cli.php update apply [--file=<zip>]   install it (or a release zip on disk)
- *   php edit/cli.php update rollback [<backup>]    undo the last (or the named) update
- */
 if (PHP_SAPI !== 'cli') {
-    http_response_code(404);
-    exit;
+    http_response_code(403);
+    exit("CLI only.\n");
 }
-require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of failing part-way
 
-$app = require __DIR__ . '/bootstrap.php';
+require_once __DIR__ . '/bootstrap.php';
+
+use WYSite\App;
+
+$app = new App(dirname(__DIR__), __DIR__, '/edit', '');
 $args = array_slice($argv, 1);
-$command = (string) array_shift($args);
-$options = [];
-$positional = [];
-foreach ($args as $arg) {
-    if (preg_match('/^--([a-z-]+)(?:=(.*))?$/', $arg, $m) === 1) {
-        $options[$m[1]] = $m[2] ?? true;
-    } else {
-        $positional[] = $arg;
+$cmd = $args[0] ?? 'help';
+
+$flag = static function (string $name, ?string $default = null) use ($args): ?string {
+    foreach ($args as $a) {
+        if ($a === '--' . $name) {
+            return '1';
+        }
+        if (str_starts_with($a, '--' . $name . '=')) {
+            return substr($a, strlen($name) + 3);
+        }
     }
-}
-$out = static function (string $line): void {
-    fwrite(STDOUT, $line . PHP_EOL);
+    return $default;
 };
 
 try {
-    switch ($command) {
+    switch ($cmd) {
         case 'import':
-            $url = (string) ($positional[0] ?? '');
+            $url = $args[1] ?? '';
             if ($url === '') {
-                throw new RuntimeException('Usage: php edit/cli.php import <url> [--max-pages=500] [--overwrite] [--keep-scripts]');
+                fwrite(STDERR, "Usage: php edit/cli.php import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]\n");
+                exit(1);
             }
-            $app['backups']->create('site-import');
-            $importer = $app['externalImporter'];
-            $result = $importer->importSite($url, (int) ($options['max-pages'] ?? 500), !empty($options['overwrite']), static function (array $event) use ($out): void {
-                if (in_array($event['type'] ?? '', ['page_saved', 'page_failed', 'page_duplicate', 'resource_saved'], true)) {
-                    $out(str_pad((string) $event['type'], 16) . ' ' . ($event['path'] ?? $event['url'] ?? '') . (isset($event['message']) ? ' — ' . $event['message'] : ''));
-                }
-            }, isset($options['keep-scripts']) ? true : null);
-            $app['generator']->writeMigrationRedirects($importer->queryRedirects());
-            $out(sprintf('Saved %d page(s)%s, %d asset(s); %d failed, %d duplicate(s) folded, %d left after the page limit.',
-                count($result['saved']), !empty($result['staged']) ? ' to staging (review them in Manager → Import map)' : '',
-                count($result['assets_saved']), count($result['failed']), count($result['duplicates']), count($result['limit_skipped'])));
-            break;
+            $forceApi = $flag('api') !== null;
+            $forceCrawl = $flag('crawl') !== null;
+            $useApi = $forceApi;
+            if (!$forceApi && !$forceCrawl) {
+                $probe = $app->wpApiImporter()->detect($url);
+                $useApi = $probe['is_wordpress'];
+                echo $useApi
+                    ? "Detected WordPress REST API ({$probe['posts_count']} posts, {$probe['pages_count']} pages).\n"
+                    : "Using full-site HTML mirror.\n";
+            }
+            $jobType = $useApi ? 'wp-api' : 'crawl';
+            $job = $app->jobs()->create($jobType, 'CLI Import ' . $url, [
+                'url' => $url,
+                'overwrite' => $flag('overwrite') !== null,
+                'keep_scripts' => $flag('keep-scripts') !== null,
+                'max_pages' => (int) ($flag('max-pages', '0') ?? '0'),
+            ], 'cli');
+            echo "Started job {$job['id']} ({$jobType})…\n";
+            $final = $app->jobs()->runToCompletion($job['id'], 20.0, static function (array $st): void {
+                echo sprintf("\r[%3d%%] %s (%d/%d)   ", $st['percent'], $st['phase'], $st['processed'], $st['total']);
+            });
+            echo "\n" . ($final['summary'] ?: $final['error']) . "\n";
+            exit($final['status'] === 'completed' ? 0 : 1);
 
-        case 'migrate':
-            require_once __DIR__ . '/src/WordPressApiImporter.php';
-            require_once __DIR__ . '/src/Migrate.php';
-            exit(WYSiteIWYG\Migrate::run($app, (string) ($positional[0] ?? ''), $options, $out));
-
-        case 'analyze':
-            $map = (new WYSiteIWYG\ImportMap($app['rootPath'], $app['editPath'], $app['repository'], $app['generator'], $app['externalImporter']))->analyze();
-            foreach ($map['clusters'] as $cluster) {
-                $out(strtoupper((string) $cluster['id']) . ' ' . $cluster['kind'] . ' (' . count($cluster['pages']) . ' pages)');
-                foreach ($cluster['roles'] as $role => $info) {
-                    $out('  ' . str_pad((string) $role, 20) . ' ' . $info['selector'] . '  ' . round(100 * (float) ($info['confidence'] ?? 0)) . '%');
-                }
+        case 'adopt':
+            echo "Analyzing standalone pages…\n";
+            $map = $app->adoption()->analyzeStandalonePages();
+            echo "Found {$map['pages_total']} standalone page(s) in " . count($map['clusters']) . " layout cluster(s).\n";
+            if ($flag('apply') !== null) {
+                $job = $app->jobs()->create('adopt', 'CLI Adopt', [
+                    'mode' => $flag('in-place') !== null ? 'in_place' : 'theme',
+                    'derive_theme_name' => (string) ($flag('derive-theme', '') ?? ''),
+                    'theme_id' => (string) ($flag('theme', '') ?? ''),
+                    'clean_markup' => $flag('clean') !== null,
+                    'apply_identity' => true,
+                ], 'cli');
+                $final = $app->jobs()->runToCompletion($job['id'], 20.0);
+                echo ($final['summary'] ?: $final['error']) . "\n";
+                exit($final['status'] === 'completed' ? 0 : 1);
             }
-            break;
-
-        case 'publish-due':
-            $published = $app['generator']->publishDueDrafts();
-            $out('Published ' . count($published) . ' scheduled draft(s).' . ($published !== [] ? ' ' . implode(', ', $published) : ''));
-            break;
-
-        case 'rescan':
-            $apply = !empty($options['apply']);
-            if ($apply) {
-                $app['backups']->create('rescan');
-            }
-            $report = $app['rescan']->run($app['externalImporter']->importedFiles(), $apply);
-            foreach ($report['blocks'] as $row) {
-                $out($row['path'] . ' [' . $row['block'] . ']: ' . implode(', ', $row['removed']));
-            }
-            foreach (array_merge($report['files'], $report['templates']) as $row) {
-                $out($row['path'] . ': ' . implode(', ', $row['removed']));
-            }
-            if ($apply) {
-                $app['generator']->rebuildAllPages();
-            }
-            $out(WYSiteIWYG\SecurityRescan::count($report) . ' item(s) ' . ($apply ? 'cleaned.' : 'need cleaning (run with --apply).'));
-            break;
-
-        case 'dedupe':
-            $scan = $app['dedupe']->scan();
-            $count = array_sum(array_map(static fn(array $g): int => count($g['duplicates']), $scan['groups']));
-            $out($count . ' duplicate file(s), ' . count($scan['pages']) . ' duplicate page(s), ' . round($scan['reclaimable'] / 1048576, 1) . ' MB reclaimable.');
-            if (!empty($options['apply'])) {
-                $app['backups']->create('dedupe');
-                $done = $app['dedupe']->apply($scan);
-                $out('Moved ' . $done['files_moved'] . ' file(s) to trash ' . $done['trash'] . ', updated ' . $done['files_rewritten'] . ' file(s), redirected ' . $done['pages_redirected'] . ' page(s).');
-            }
+            echo "Pass --apply to adopt pages (with optional --in-place or --derive-theme=\"Name\" or --theme=editorial).\n";
             break;
 
         case 'rebuild':
-            $out('Rebuilt ' . $app['generator']->rebuildAllPages() . ' page(s).');
+            $n = $app->pages()->rebuildAdoptedPages();
+            echo "Rebuilt {$n} adopted page(s), blog indexes, RSS feeds, and sitemap.\n";
             break;
 
-        case 'plugins':
-            $sub = (string) ($positional[0] ?? 'list');
-            $id = (string) ($positional[1] ?? '');
-            if ($sub === 'list') {
-                $list = $app['plugins']->plugins();
-                foreach ($list as $plugin) {
-                    $out(str_pad($plugin['id'], 20) . ' ' . str_pad($plugin['version'], 10) . ' ' . str_pad($plugin['status'], 13) . ' ' . $plugin['name'] . ($plugin['error'] !== '' ? ' — ' . $plugin['error'] : ''));
-                }
-                $out(count($list) . ' plugin(s) in ' . WYSiteIWYG\Filesystem::displayPath($app['plugins']->pluginsDir()) . '.');
-            } elseif (in_array($sub, ['enable', 'disable'], true) && $id !== '') {
-                $app['plugins']->{$sub}($id);
-                $out(($sub === 'enable' ? 'Enabled ' : 'Disabled ') . $id . '.');
-            } else {
-                throw new RuntimeException('Usage: php edit/cli.php plugins list|enable <id>|disable <id>');
-            }
+        case 'publish-due':
+            $pub = $app->pages()->publishDueDrafts();
+            echo 'Published ' . count($pub) . " scheduled draft(s).\n";
             break;
 
         case 'cron':
-            $published = $app['generator']->publishDueDrafts();
-            $ran = $app['plugins']->runDueSchedules();
-            $out('Published ' . count($published) . ' scheduled draft(s); ran ' . count($ran) . ' plugin task(s).' . ($ran !== [] ? ' ' . implode(', ', $ran) : ''));
+            $pub = $app->pages()->publishDueDrafts();
+            $ran = $app->plugins()->runDueSchedules();
+            echo 'Cron complete: ' . count($pub) . ' scheduled draft(s) published, ' . count($ran) . " plugin task(s) run.\n";
             break;
 
-        // THM-3: resumable bulk jobs.
+        case 'rescan':
+            $apply = $flag('apply') !== null;
+            $res = $app->securityRescan()->run($apply, $app->plugins()->enabledIds());
+            echo "Scanned {$res['scanned']} target(s): " . count($res['findings']) . " finding(s), {$res['fixed']} fixed.\n";
+            break;
+
+        case 'dedupe':
+            if ($flag('apply') !== null) {
+                $res = $app->media()->deduplicate();
+                echo "Deduplicated {$res['groups']} group(s): trashed {$res['files_trashed']} duplicate file(s) (" . round($res['bytes_reclaimed'] / 1048576, 2) . " MB), updated {$res['pages_updated']} page(s).\n";
+            } else {
+                $groups = $app->media()->findDuplicates();
+                echo 'Found ' . count($groups) . " duplicate asset group(s). Pass --apply to deduplicate.\n";
+            }
+            break;
+
         case 'job':
-            $jobs = WYSiteIWYG\Jobs::forApp($app);
-            $sub = (string) ($positional[0] ?? '');
-            if ($sub === 'list') {
-                foreach ($jobs->all() as $job) {
-                    $out(sprintf('%s  %-11s %3d%%  %s — %s%s', $job['id'], $job['status'], $job['percent'], $job['label'], $job['step_label'], $job['error'] !== '' ? ' (' . $job['error'] . ')' : ''));
+            $sub = $args[1] ?? 'list';
+            if ($sub === 'run' && !empty($args[2])) {
+                $final = $app->jobs()->runToCompletion($args[2], 20.0, static function (array $st): void {
+                    echo sprintf("\r[%3d%%] %s   ", $st['percent'], $st['phase']);
+                });
+                echo "\n" . ($final['summary'] ?: $final['error']) . "\n";
+                exit($final['status'] === 'completed' ? 0 : 1);
+            }
+            foreach ($app->jobs()->listRecent(20) as $j) {
+                echo sprintf("%s  %-14s %-10s %3d%%  %s\n", $j['id'], $j['type'], $j['status'], $j['percent'], $j['label']);
+            }
+            break;
+
+        case 'plugins':
+            $sub = $args[1] ?? 'list';
+            if ($sub === 'enable' && !empty($args[2])) {
+                $app->plugins()->enable($args[2]);
+                echo "Enabled plugin {$args[2]}.\n";
+            } elseif ($sub === 'disable' && !empty($args[2])) {
+                $app->plugins()->disable($args[2]);
+                echo "Disabled plugin {$args[2]}.\n";
+            } else {
+                foreach ($app->plugins()->listAll() as $p) {
+                    echo sprintf("%-18s %-10s v%-8s %s\n", $p['id'], $p['status'], $p['version'], $p['name']);
                 }
-                break;
-            }
-            if ($sub !== 'run' || ($id = (string) ($positional[1] ?? '')) === '') {
-                throw new RuntimeException('Usage: php edit/cli.php job list | job run <id>');
-            }
-            do {
-                $progress = $jobs->run($id);
-                if (!empty($progress['busy'])) {
-                    throw new RuntimeException('That job is running in another request.');
-                }
-                $out(sprintf('%3d%%  %s%s', $progress['percent'], $progress['step_label'], $progress['total'] > 0 ? ' (' . $progress['done'] . '/' . $progress['total'] . ')' : ''));
-            } while (!in_array($progress['status'], WYSiteIWYG\Jobs::FINISHED, true));
-            foreach ($progress['messages'] as $line) {
-                $out($line);
-            }
-            $out('Job ' . $progress['status'] . '.');
-            if ($progress['status'] !== 'done') {
-                exit(1);
             }
             break;
 
         case 'update':
-            require_once __DIR__ . '/src/Updater.php';
-            $updater = WYSiteIWYG\Updater::forApp($app);
-            $sub = (string) ($positional[0] ?? 'check');
-            if ($sub === 'check') {
-                $installed = $updater->installed();
-                $out('Installed: ' . ($installed !== null ? 'build ' . $installed['build'] . ' (' . $installed['date'] . ')' : 'no release.json (installed from Git or by hand)'));
-                foreach ($updater->blockers() as $problem) {
-                    $out('Cannot update here: ' . $problem);
-                }
-                $latest = $updater->check();
-                $out('Latest:    build ' . $latest['build'] . ' (' . $latest['date'] . ') from ' . $updater->repository() . ' ' . $updater->branch());
-                $out($latest['update_available'] ? 'An update is available: php edit/cli.php update apply' : 'Up to date.');
-                break;
-            }
+            $sub = $args[1] ?? 'check';
             if ($sub === 'apply') {
-                $file = isset($options['file']) && is_string($options['file']) ? $options['file'] : null;
-                if ($file !== null && !is_file($file)) {
-                    throw new RuntimeException('No such file: ' . $file);
+                $file = $flag('file');
+                if ($file !== null) {
+                    $r = $app->updater()->applyZip($file);
+                    echo "Applied local update: {$r['replaced']} file(s) replaced (backup {$r['backup_id']}).\n";
+                } else {
+                    $latest = $app->updater()->checkLatest();
+                    $tmp = sys_get_temp_dir() . '/wysite-update-' . bin2hex(random_bytes(4)) . '.zip';
+                    $dl = $app->http()->downloadToFile($latest['zip_url'], $tmp, 60);
+                    if (!$dl['ok']) {
+                        throw new RuntimeException('Failed to download update zip: ' . $dl['error']);
+                    }
+                    $r = $app->updater()->applyZip($tmp, $latest['sha256']);
+                    @unlink($tmp);
+                    echo "Updated to build {$latest['build']}: {$r['replaced']} file(s) replaced.\n";
                 }
-                $report = $updater->apply($file);
-                $out(WYSiteIWYG\Updater::summary($report));
-                foreach ($report['notes'] as $note) {
-                    $out('Note: ' . $note);
-                }
-                foreach ($report['kept'] as $path) {
-                    $out('Kept (changed on this site): ' . $path);
-                }
-                foreach ($report['replaced_changes'] as $path) {
-                    $out('Replaced a local change:     ' . $path);
-                }
-                if ($report['backup'] !== '') {
-                    $out('Backup: edit/storage/updates/backups/' . $report['backup']);
-                }
-                break;
+            } elseif ($sub === 'rollback') {
+                $n = $app->updater()->rollback();
+                echo "Rolled back {$n} file(s).\n";
+            } else {
+                $inst = $app->updater()->installedInfo();
+                echo 'Installed: ' . ($inst['version'] ?? '2.0.0') . ' (' . ($inst['build'] ?? 'dev') . ")\n";
             }
-            if ($sub === 'rollback') {
-                $out(WYSiteIWYG\Updater::summary($updater->rollback(isset($positional[1]) ? (string) $positional[1] : null)));
-                break;
-            }
-            throw new RuntimeException('Usage: php edit/cli.php update [check] | update apply [--file=<zip>] | update rollback [<backup>]');
+            break;
 
         default:
-            $out((string) preg_replace('/^.*?\/\*\*\n|\*\/.*$/s', '', (string) file_get_contents(__FILE__, false, null, 0, 2400)));
-            exit($command === '' || $command === 'help' ? 0 : 1);
+            echo <<<'HELP'
+WYSite 2.0 CLI
+
+Commands:
+  import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]
+  adopt [--apply] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
+  rebuild
+  publish-due
+  cron
+  rescan [--apply]
+  dedupe [--apply]
+  job list | job run <id>
+  plugins list | enable <id> | disable <id>
+  update [check | apply [--file=wysite.zip] | rollback]
+
+HELP;
+            break;
     }
-} catch (Throwable $error) {
-    fwrite(STDERR, 'Error: ' . $error->getMessage() . PHP_EOL);
+} catch (\Throwable $e) {
+    fwrite(STDERR, 'Error: ' . $e->getMessage() . "\n");
     exit(1);
 }

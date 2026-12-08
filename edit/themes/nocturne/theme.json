@@ -1,0 +1,12 @@
+{
+  "name": "Nocturne",
+  "description": "Deep obsidian canvas, elevated slate cards, warm alabaster typography, and refined amber-gold highlights.",
+  "swatches": ["#0f1117", "#171b24", "#ede9e0", "#e5a94c"],
+  "content_scope": ".wysite-page-block, .post-body",
+  "variables": [
+    { "name": "site-bg", "label": "Page background", "type": "color", "default": "#0f1117" },
+    { "name": "site-surface", "label": "Card surface", "type": "color", "default": "#171b24" },
+    { "name": "site-ink", "label": "Body text", "type": "color", "default": "#ede9e0" },
+    { "name": "site-accent", "label": "Accent color", "type": "color", "default": "#e5a94c" }
+  ]
+}

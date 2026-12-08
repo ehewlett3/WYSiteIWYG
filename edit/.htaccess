@@ -1,1 +1,13 @@
+# WYSite /edit/ Apache security rules
 Options -Indexes
+DirectoryIndex index.php
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set X-Frame-Options "SAMEORIGIN"
+</IfModule>
+
+<FilesMatch "^(bootstrap|cli)\.php$">
+  Require all denied
+</FilesMatch>

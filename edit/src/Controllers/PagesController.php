@@ -237,6 +237,7 @@ final class PagesController
             foreach ($selected as $key) {
                 $key = (string) $key;
                 try {
+                    $acted = true;
                     if ($op === 'delete') {
                         $app->pages()->deletePage($key);
                     } elseif ($op === 'publish' && $app->paths()->isDraftPath($key)) {
@@ -247,8 +248,10 @@ final class PagesController
                         $app->pages()->adoptPageIntoTheme($key);
                     } elseif ($op === 'detach' && $user['is_admin']) {
                         $app->pages()->detachFromTheme($key);
+                    } else {
+                        $acted = false; // not applicable (e.g. publishing a live page, or not an admin)
                     }
-                    $done++;
+                    $acted ? $done++ : $errors++;
                 } catch (\Throwable) {
                     $errors++;
                 }

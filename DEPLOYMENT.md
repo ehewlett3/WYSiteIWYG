@@ -61,10 +61,11 @@ UMask=0002
 
 ## First-Run Setup Gate
 
-When no users exist, `/edit/` opens the initial installer for **30 minutes** after `edit/bootstrap.php` was uploaded/unpacked.
+When no users exist, `/edit/` opens the initial installer for **30 minutes** after `edit/index.php` was uploaded/unpacked (its file change time).
 If that window has closed, unlock installation safely using either:
-- Environment variable: `WYSITE_INSTALL_TOKEN=your-random-secret`
-- Or a temporary file: `echo "your-random-secret" > edit/storage/install.token && chmod 600 edit/storage/install.token` (automatically deleted once setup completes).
+- Environment variable: `WYSITE_INSTALL_TOKEN=your-random-secret` (when set, it is always required, even inside the window)
+- Or the generated one-time token: once the window has closed, opening `/edit/` creates `edit/storage/install-token.local.json` (mode 0600). Read its `"token"` value over SSH/SFTP and paste it into the installer form. The file is deleted once setup completes.
+- Or re-upload/touch `edit/index.php` to reopen the 30-minute window.
 
 ## Optional Cron Job (Scheduled Publishing & Plugin Schedules)
 

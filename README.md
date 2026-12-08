@@ -22,7 +22,7 @@ Drop the `edit/` folder into any web root, visit `/edit/` to create your admin a
 
 1. Download and unzip `wysite.zip` into your website's document root so `/edit/` sits beside `index.html`.
 2. Visit `https://yourdomain.com/edit/` within 30 minutes of uploading to create your first administrator account.
-   - If more than 30 minutes have elapsed, set `WYSITE_INSTALL_TOKEN` in your server environment or place a one-time token file at `edit/storage/install.token`.
+   - If more than 30 minutes have elapsed, set `WYSITE_INSTALL_TOKEN` in your server environment, or copy the one-time token WYSite generates in `edit/storage/install-token.local.json` (see DEPLOYMENT.md).
 3. Create pages, edit existing standalone HTML files in place, or open **Import & Adopt** to mirror an existing website.
 
 ## CLI Automation

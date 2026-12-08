@@ -20,6 +20,7 @@ use WYSite\Controllers\PagesController;
 use WYSite\Controllers\ThemesController;
 use WYSite\Controllers\WorkspaceController;
 use WYSite\Content\TemplateRenderer;
+use WYSite\Html\HtmlParser;
 use WYSite\Html\HtmlSplicer;
 use WYSite\Html\MarkerCodec;
 use WYSite\Http\Router;
@@ -221,7 +222,8 @@ $t->test('Sanitizer neutralizes mXSS, script/event XSS, SVG-in-PDF object, CSS e
         '<svg><desc><script>alert(1)</script></desc><circle r="5" onload="alert(2)"/></svg>',
         '<a href="javascript:alert(1)">Click</a>',
         '<object type="application/pdf" data="evil.svg"></object>',
-        '<p style="background:url(https://evil.test/x);color:red">Text</p>',
+        '<p style="background:url(javascript:alert(1));color:red">Text</p>',
+        '<div><style>input[value^="a"] { background: url(https://evil.test/x); }</style><p>Text</p></div>',
         '<style>body { background: expression(alert(1)); } .ok { color: #222; }</style>',
         '<!-- WYSITE:META title="Injected" --><p>Safe</p>',
     ];
@@ -247,6 +249,14 @@ $t->test('Sanitizer neutralizes mXSS, script/event XSS, SVG-in-PDF object, CSS e
     $goodSrcset = Sanitizer::html('<img src="a.jpg" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACw= 1x, a-2x.jpg 2x" alt="ok">');
     TestRunner::assertContains('a-2x.jpg 2x', $goodSrcset);
 
+    // Fidelity: non-executable content survives (protocol-relative links, external inline backgrounds,
+    // iframes from common embed providers).
+    $fidelity = Sanitizer::html('<a href="//example.org/x">ext</a><div style="background-image:url(https://cdn.example.com/bg.jpg)">c</div>'
+        . '<iframe src="https://calendar.google.com/calendar/embed?src=x"></iframe>');
+    TestRunner::assertContains('href="//example.org/x"', $fidelity);
+    TestRunner::assertContains('url(https://cdn.example.com/bg.jpg)', $fidelity);
+    TestRunner::assertContains('calendar.google.com/calendar/embed', $fidelity);
+    TestRunner::assertSame($fidelity, Sanitizer::html($fidelity), 'Fidelity output must be stable');
 
     // Allowlisted plugin script survives in full document sanitization while rogue script is stripped
     $doc = '<!doctype html><html><head><script src="/evil.js"></script></head><body><p>Hi</p><script src="../assets/plugins/gallery/gallery.js" data-wysite-asset="gallery" defer></script></body></html>';
@@ -478,6 +488,37 @@ $t->test('Folder URLs, standalone in-place byte-splice editing, and nav propagat
     // Standalone legacy.html and exclude_template landing/index.html MUST be untouched!
     TestRunner::assertSame($legacyAfterEdit, (string) file_get_contents($box['root'] . '/legacy.html'), 'Standalone page must NOT be touched by nav propagation');
     TestRunner::assertSame($exclBefore, (string) file_get_contents($box['root'] . '/landing/index.html'), 'exclude_template page must NOT be touched by nav propagation');
+});
+
+$t->test('Shared-template section edits refuse to overwrite {{TOKENS}} or content blocks (no cross-page title/content leaks)', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $app->pages()->createPage(['title' => 'About Us', 'slug' => 'about', 'kind' => 'page', 'body' => '<p>About text.</p>']);
+    $app->pages()->createPage(['title' => 'Contact', 'slug' => 'contact', 'kind' => 'page', 'body' => '<p>Call 555-0100.</p>']);
+    $tplPath = $app->pages()->activeTemplatePath('page');
+    $tplBefore = (string) file_get_contents($tplPath);
+    $tplDom = HtmlParser::parseDocument($tplBefore);
+    $pathOf = static function (string $tag) use ($tplDom): string {
+        $el = $tplDom->getElementsByTagName($tag)->item(0);
+        TestRunner::assertTrue($el instanceof \DOMElement, 'template has <' . $tag . '>');
+        return implode(' > ', array_map(static fn(array $s): string => $s['tag'] . ':' . $s['index'], HtmlParser::domPath($el)));
+    };
+
+    // Editing the rendered <h1>{{TITLE}}</h1> or <main>{{PAGE_CONTENT_BLOCK}}</main> as "shared theme"
+    // used to stamp this page's title/content onto every adopted page of the kind.
+    foreach (['h1' => 'About Us EDITED', 'main' => '<p>Whole main</p>'] as $tag => $html) {
+        TestRunner::assertThrows(static fn() => $app->pages()->saveSelection([
+            'path' => 'about/index.html',
+            'scope' => 'template',
+            'domPath' => $pathOf($tag),
+            'tag' => $tag,
+            'html' => $html,
+        ], true), 'Template edit of <' . $tag . '> must be refused');
+    }
+    TestRunner::assertSame($tplBefore, (string) file_get_contents($tplPath), 'Template must be unchanged');
+    $contact = (string) file_get_contents($box['root'] . '/contact/index.html');
+    TestRunner::assertContains('<h1>Contact</h1>', $contact);
+    TestRunner::assertContains('Call 555-0100.', $contact);
 });
 
 $t->test('Drafts, scheduled publishing, metadata immediate re-render, move redirect, optional adopt/detach, and safe demo deploy', static function () use ($newBox): void {

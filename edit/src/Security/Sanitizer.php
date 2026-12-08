@@ -53,12 +53,26 @@ final class Sanitizer
 
     private const SAFE_DOCUMENT_COMMENT = '/^\s*WYSITE:(BEGIN|END|META|PAGINATION|COMPONENT|REDIRECT)\b[^<>]*$/';
 
-    /** @var list<string> */
-    private static array $defaultEmbedHosts = [
-        'youtube.com', 'www.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com',
-        'player.vimeo.com', 'open.spotify.com', 'w.soundcloud.com',
-        'www.openstreetmap.org', 'maps.google.com', 'www.google.com', 'codepen.io',
+    /**
+     * Default https iframe hosts (each also matches its subdomains, e.g. google.com covers
+     * calendar.google.com, docs.google.com and maps.google.com). Frames are always sandboxed.
+     */
+    public const DEFAULT_EMBED_HOSTS = [
+        // Video & streaming
+        'youtube.com', 'youtube-nocookie.com', 'vimeo.com', 'dailymotion.com', 'twitch.tv',
+        'loom.com', 'wistia.net', 'streamable.com', 'ted.com', 'facebook.com', 'instagram.com', 'tiktok.com',
+        // Audio & podcasts
+        'spotify.com', 'soundcloud.com', 'bandcamp.com', 'mixcloud.com', 'apple.com', 'libsyn.com',
+        'blubrry.com', 'buzzsprout.com', 'podbean.com', 'simplecast.com', 'anchor.fm',
+        // Maps, calendars, documents & forms
+        'google.com', 'openstreetmap.org', 'office.com', 'typeform.com', 'jotform.com', 'calendly.com',
+        'airtable.com', 'canva.com', 'figma.com', 'slideshare.net', 'issuu.com', 'scribd.com', 'archive.org',
+        // Newsletters & code
+        'substack.com', 'codepen.io',
     ];
+
+    /** @var list<string> */
+    private static array $defaultEmbedHosts = self::DEFAULT_EMBED_HOSTS;
 
     /**
      * Sanitize an HTML fragment (e.g. edited block or selection).
@@ -225,7 +239,9 @@ final class Sanitizer
         if (preg_match('/(?:javascript:|vbscript:|expression\(|behavior:|-moz-binding)/i', $inspected)) {
             return '';
         }
-        // Only allow local relative or raster data:image url() inside inline style (blocks external tracking exfiltration)
+        // Allow local, raster data:image and http(s)/protocol-relative url() in inline style. An inline style
+        // cannot use selectors, so it cannot exfiltrate page data (unlike <style>, which css() still
+        // restricts); an external background image is no different from <img src="https://...">.
         $clean = preg_replace_callback(
             '/url\(\s*(?:"([^"]*)"|\'([^\']*)\'|([^)]*))\s*\)/i',
             static function (array $m): string {
@@ -238,6 +254,9 @@ final class Sanitizer
                     return $m[0];
                 }
                 if (!str_contains($decoded, ':') && !str_starts_with($decoded, '//')) {
+                    return $m[0];
+                }
+                if (preg_match('~^(?:https?:)?//[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)~', $decoded)) {
                     return $m[0];
                 }
                 return 'none';
@@ -257,7 +276,9 @@ final class Sanitizer
             return true;
         }
         if (str_starts_with($stripped, '//')) {
-            return false; // Disallow protocol-relative ambiguity; use explicit https:// or local path
+            // Protocol-relative (//host/path) inherits http/https from the page: no new scheme risk, and
+            // common in imported sites. Reject only backslash/odd-host forms browsers may reinterpret.
+            return preg_match('~^//[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)~i', $stripped) === 1;
         }
         if (preg_match('/^([a-z][a-z0-9+.-]*):/i', $stripped, $m)) {
             $scheme = strtolower($m[1]);
@@ -468,7 +489,7 @@ final class Sanitizer
                 }
                 $node->removeAttribute('srcdoc');
                 if (!$node->hasAttribute('sandbox')) {
-                    $node->setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-presentation');
+                    $node->setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation allow-forms');
                 }
                 if (!$node->hasAttribute('loading')) {
                     $node->setAttribute('loading', 'lazy');

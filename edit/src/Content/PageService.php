@@ -257,6 +257,43 @@ final class PageService
         ];
     }
 
+    /** @return list<string> sorted names of the WYSITE:BEGIN/END blocks in a document */
+    private static function blockNames(string $html): array
+    {
+        $names = array_map(static fn(array $b): string => (string) $b['name'], MarkerCodec::parseBlocks($html));
+        sort($names);
+        return $names;
+    }
+
+    private static function assertBlocksPreserved(string $before, string $after): void
+    {
+        if (self::blockNames($before) !== self::blockNames($after)) {
+            throw new RuntimeException('This section contains editable blocks (page content or the shared menu), which a section edit would delete. Select a smaller element inside it, or edit those blocks directly.');
+        }
+    }
+
+    /** @return array<string, int> {{TOKEN}} placeholder counts in a theme template */
+    private static function templateTokens(string $html): array
+    {
+        preg_match_all('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/', $html, $m);
+        $counts = array_count_values($m[1]);
+        ksort($counts);
+        return $counts;
+    }
+
+    /**
+     * A shared-template edit must keep every content block and {{TOKEN}}: the editor submits the
+     * *rendered* element, so replacing e.g. <h1>{{TITLE}}</h1> would stamp this page's title onto every
+     * adopted page, and replacing <main> would drop {{PAGE_CONTENT_BLOCK}} and wipe their content.
+     */
+    private static function assertTemplateIntact(string $before, string $after): void
+    {
+        self::assertBlocksPreserved($before, $after);
+        if (self::templateTokens($before) !== self::templateTokens($after)) {
+            throw new RuntimeException('This part of the theme shows per-page or site-wide values (page title, page content, logo, footer…), so editing it here would copy this page\'s values onto every adopted page. Edit the title in Page details, content in its blocks, and site name/footer in Settings — or select a smaller element that holds only fixed theme text.');
+        }
+    }
+
     /**
      * Save an edit made via the Visual Section Selector!
      * - On standalone pages (or page-scoped selections): splices ONLY the target element's bytes into that page.
@@ -321,9 +358,6 @@ final class PageService
                 throw new RuntimeException('CONFLICT: The active template changed since you opened this page.');
             }
 
-            // Take a backup before propagating template changes
-            $this->backups->create('template-edit');
-
             $spliced = $tid >= 0 ? HtmlSplicer::spliceByStartTagOrdinal($tplRaw, $tid, $cleanHtml) : null;
             if ($spliced === null && $domPath !== '') {
                 $spliced = HtmlSplicer::spliceByDomPath($tplRaw, $domPath, $cleanHtml, $outer);
@@ -331,6 +365,10 @@ final class PageService
             if ($spliced === null) {
                 throw new RuntimeException('Unable to locate the selected section in the active template.');
             }
+            self::assertTemplateIntact($tplRaw, $spliced);
+
+            // Take a backup before propagating template changes
+            $this->backups->create('template-edit');
 
             $this->fs->atomicWrite($tplFile, $spliced);
             $updatedTemplates = 1;
@@ -354,7 +392,10 @@ final class PageService
                     if ($matches->length === 1 && $matches->item(0) instanceof DOMElement) {
                         $sibPath = HtmlParser::domPath($matches->item(0));
                         $sibSpliced = HtmlSplicer::spliceByDomPath($sibRaw, $sibPath, $cleanHtml, false);
-                        if ($sibSpliced !== null && $sibSpliced !== $sibRaw) {
+                        if ($sibSpliced !== null && $sibSpliced !== $sibRaw
+                            && self::blockNames($sibSpliced) === self::blockNames($sibRaw)
+                            && self::templateTokens($sibSpliced) === self::templateTokens($sibRaw)
+                        ) {
                             $this->fs->atomicWrite($sibFile, $sibSpliced);
                             $updatedTemplates++;
                             $affectedKinds[] = $sibKind;
@@ -408,6 +449,7 @@ final class PageService
             }
             $spliced = HtmlParser::saveDocument($dom);
         }
+        self::assertBlocksPreserved($page['html'], $spliced);
 
         if (str_contains($spliced, 'wy-c-')
             && !str_contains($spliced, 'wysite-components.css')
@@ -630,7 +672,7 @@ final class PageService
         $newUrl = $this->paths->publicUrlForRelative($newRel, $urlStyle);
 
         // Re-localize <base href> for the new folder depth!
-        $html = UrlLocalizer::localizeDocument($page['html'], $newRel, $this->siteBaseUrl, $urlStyle);
+        $html = $this->relocateHtml($page['html'], (string) $page['path'], $newRel, $urlStyle);
         $this->fs->writeSitePage($newAbs, $html);
 
         if ($page['is_draft']) {
@@ -644,6 +686,44 @@ final class PageService
         }
 
         return $this->readPage($newKey);
+    }
+
+    /**
+     * Re-point a moved/copied page's relative URLs at its new location. Pages carrying a <base> follow
+     * WYSite's site-root convention and are re-localized. Hand-made pages without one resolve relative
+     * URLs against their own folder (docs/guide.html -> img/pic.png is docs/img/pic.png), so they get a
+     * <base> pointing back at that original folder and nothing else is rewritten.
+     */
+    private function relocateHtml(string $html, string $oldRel, string $newRel, string $urlStyle): string
+    {
+        $head = preg_split('/<\/head\s*>/i', $html, 2)[0] ?? $html;
+        if (preg_match('/<base\b[^>]*\bhref\s*=/i', $head) === 1) {
+            return UrlLocalizer::localizeDocument($html, $newRel, $this->siteBaseUrl, $urlStyle);
+        }
+        $dirParts = static function (string $rel): array {
+            $dir = dirname(str_replace('\\', '/', $rel));
+            return ($dir === '.' || $dir === '' || $dir === '/') ? [] : array_values(array_filter(explode('/', $dir), 'strlen'));
+        };
+        $from = $dirParts($newRel);
+        $to = $dirParts($oldRel);
+        if ($from === $to) {
+            return $html;
+        }
+        $common = 0;
+        while ($common < count($from) && $common < count($to) && $from[$common] === $to[$common]) {
+            $common++;
+        }
+        $rest = array_slice($to, $common);
+        $href = str_repeat('../', count($from) - $common) . ($rest !== [] ? implode('/', $rest) . '/' : '');
+        $tag = '<base href="' . h($href === '' ? './' : $href) . '">';
+        if (preg_match('/<head\b[^>]*>/i', $html, $m, PREG_OFFSET_CAPTURE)) {
+            $pos = $m[0][1] + strlen($m[0][0]);
+            if (preg_match('/^\s*<meta\s+charset=[^>]*>/i', substr($html, $pos, 300), $cs)) {
+                $pos += strlen($cs[0]);
+            }
+            return substr($html, 0, $pos) . "\n  " . $tag . substr($html, $pos);
+        }
+        return $tag . "\n" . $html;
     }
 
     public function duplicatePage(string $pageKey, string $newSlug): array
@@ -664,7 +744,7 @@ final class PageService
         }
         unset($meta['demo']);
         $html = MarkerCodec::writeMeta($page['html'], $meta);
-        $html = UrlLocalizer::localizeDocument($html, $newRel, $this->siteBaseUrl, $urlStyle);
+        $html = $this->relocateHtml($html, (string) $page['path'], $newRel, $urlStyle);
         $this->fs->writeSitePage($newAbs, $html);
 
         if (!$page['is_draft']) {

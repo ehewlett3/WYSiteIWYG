@@ -468,6 +468,11 @@ final class WorkspaceController
         $router->add('job-tick', static function (Request $req) use ($app): Response {
             try {
                 $id = $req->inputString('id') ?: $req->queryString('id');
+                // Release the session lock: an 8-second tick otherwise blocks every other request from
+                // this browser (page loads, previews, saves) while a job runs.
+                if (session_status() === PHP_SESSION_ACTIVE) {
+                    session_write_close();
+                }
                 $view = $app->jobs()->tick($id, 8.0);
                 return Response::json(['ok' => true, 'job' => $view]);
             } catch (\Throwable $e) {

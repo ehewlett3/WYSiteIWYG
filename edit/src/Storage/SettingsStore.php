@@ -56,19 +56,7 @@ final class SettingsStore
             'import_byte_budget_mb' => (int) ($this->config['default_import_budget_mb'] ?? 2048),
             'keep_imported_scripts' => false,
             'exclude_paths' => [],
-            'embed_hosts' => [
-                'youtube.com',
-                'www.youtube.com',
-                'youtube-nocookie.com',
-                'www.youtube-nocookie.com',
-                'player.vimeo.com',
-                'open.spotify.com',
-                'w.soundcloud.com',
-                'www.openstreetmap.org',
-                'maps.google.com',
-                'www.google.com',
-                'codepen.io',
-            ],
+            'embed_hosts' => \WYSite\Security\Sanitizer::DEFAULT_EMBED_HOSTS,
             'theme_variables' => [],
             'customized' => [],
         ];
@@ -79,6 +67,10 @@ final class SettingsStore
     {
         if ($this->siteCache === null) {
             $saved = $this->store->read($this->siteFile, []);
+            // save() persists merged defaults; let an embed host list nobody customized follow new releases.
+            if (empty($saved['customized']['embed_hosts'])) {
+                unset($saved['embed_hosts']);
+            }
             $this->siteCache = array_merge($this->defaults(), $saved);
         }
         return $this->siteCache;

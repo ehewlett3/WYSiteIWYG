@@ -5,6 +5,7 @@ namespace WYSite\Content;
 
 use WYSite\Html\HtmlSplicer;
 use WYSite\Html\MarkerCodec;
+use WYSite\Html\UrlLocalizer;
 use WYSite\Security\Csrf;
 use WYSite\Security\EditLocks;
 use WYSite\Security\Sanitizer;
@@ -39,6 +40,9 @@ final class PreviewRenderer
         $page = $this->pages->readPage($pageKey);
         $html = $page['html'];
         $nonce = bin2hex(random_bytes(16));
+        // Resolve relative URLs exactly as the live page does (its own <base>, else its folder) — computed
+        // before stripPublicCspAndBase() removes the page's <base>.
+        $previewBaseHref = $this->pageBaseHref($html, (string) $page['url']);
 
         $isAdopted = ($page['mode'] ?? '') === 'adopted';
         $templateHash = '';
@@ -116,8 +120,7 @@ final class PreviewRenderer
         // JSON_HEX_TAG prevents </script> breakout!
         $contextJson = json_encode($context, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP);
 
-        $headInjection = "\n  <base href=\"" . h($siteBaseHref) . "\">\n"
-            . "  <link rel=\"stylesheet\" href=\"" . h($appBase . '/assets/prosemirror-editor.css') . "\">\n"
+        $headInjection = "\n  <link rel=\"stylesheet\" href=\"" . h($appBase . '/assets/prosemirror-editor.css') . "\">\n"
             . "  <link rel=\"stylesheet\" href=\"" . h($appBase . '/assets/editor-chrome.css') . "\">\n"
             . "  <script nonce=\"" . h($nonce) . "\">window.WYSITE_PREVIEW_CONTEXT = " . $contextJson . ";</script>\n"
             . "  <script type=\"module\" nonce=\"" . h($nonce) . "\" src=\"" . h($appBase . '/assets/editor-shell.js') . "\"></script>\n";
@@ -127,6 +130,9 @@ final class PreviewRenderer
         } else {
             $html = $headInjection . $html;
         }
+        // <base> must precede every URL-bearing element: browsers fetch a <link>/<img> as soon as it is
+        // parsed, so a <base> injected just before </head> left page stylesheets resolving against /edit/.
+        $html = $this->injectBaseFirst($html, $previewBaseHref);
 
         // Inject bottom-docked Studio Editor Bar (never covers fixed top navbars!) unless inside viewport-width iframe
         if (!$inFrame) {
@@ -347,6 +353,53 @@ final class PreviewRenderer
 </div>
 <div class="ws-toast-stack" id="ws-toast-stack" aria-live="polite"></div>
 HTML;
+    }
+
+    /**
+     * The URL a live page resolves its relative links against: its own `<base href>` resolved against
+     * the folder it is served from, or that folder when it has none (hand-made standalone pages).
+     */
+    private function pageBaseHref(string $rawHtml, string $pageUrl): string
+    {
+        $siteBaseHref = rtrim($this->siteBaseUrl, '/') . '/';
+        $pageUrl = ltrim($pageUrl, '/');
+        $slash = strrpos($pageUrl, '/');
+        $dirUrl = $siteBaseHref . ($slash === false ? '' : substr($pageUrl, 0, $slash + 1));
+
+        $head = preg_split('/<\/head\s*>/i', $rawHtml, 2)[0] ?? $rawHtml;
+        if (!preg_match('/<base\b[^>]*?\bhref\s*=\s*(["\'])(.*?)\1/is', $head, $m)) {
+            return $dirUrl;
+        }
+        $own = html_entity_decode(trim($m[2]), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        if ($own === '' || preg_match('#^(?:[a-z][a-z0-9+.-]*:|//)#i', $own)) {
+            return $dirUrl; // absolute bases point at another host: keep the preview on local files
+        }
+        $origin = 'http://wysite.invalid';
+        $absoluteDir = preg_match('#^https?://#i', $dirUrl) === 1;
+        $resolved = UrlLocalizer::resolveUrl($absoluteDir ? $dirUrl : $origin . $dirUrl, $own);
+        if ($resolved === null) {
+            return $dirUrl;
+        }
+        if (!$absoluteDir) {
+            if (!str_starts_with($resolved, $origin)) {
+                return $dirUrl;
+            }
+            $resolved = substr($resolved, strlen($origin));
+        }
+        return $resolved !== '' ? $resolved : '/';
+    }
+
+    private function injectBaseFirst(string $html, string $href): string
+    {
+        $tag = "\n  <base href=\"" . h($href) . "\">";
+        if (preg_match('/<head\b[^>]*>/i', $html, $m, PREG_OFFSET_CAPTURE)) {
+            $pos = $m[0][1] + strlen($m[0][0]);
+            if (preg_match('/^\s*<meta\s+charset=[^>]*>/i', substr($html, $pos, 300), $cs)) {
+                $pos += strlen($cs[0]);
+            }
+            return substr($html, 0, $pos) . $tag . substr($html, $pos);
+        }
+        return ltrim($tag) . "\n" . $html;
     }
 
     private function stripPublicCspAndBase(string $html): string

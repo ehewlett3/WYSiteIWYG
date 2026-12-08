@@ -14,7 +14,22 @@ final class CoreJobs
     public static function registerAll(JobRunner $runner, App $app): void
     {
         // 1. Unlimited full-site HTML mirror / crawler
-        $runner->registerHandler('crawl', static fn(array $job, float $deadline): array => $app->crawler()->tick($job, $deadline));
+        $runner->registerHandler('crawl', static function (array $job, float $deadline) use ($app): array {
+            $job = $app->crawler()->tick($job, $deadline);
+            if (($job['status'] ?? '') === 'completed') {
+                // Publish recorded WordPress ?p= / ?page_id= permalinks as 301s in the root .htaccess
+                // (RootHtaccess probes the site afterwards and rolls back on HTTP 500).
+                $redirects = $app->crawler()->queryRedirects();
+                if ($redirects !== []) {
+                    $probe = $app->absoluteSiteUrl();
+                    $ok = $app->rootHtaccess()->syncQueryRedirects($redirects, $probe !== '' ? $probe . '/' : null);
+                    $job = JobRunner::appendLog($job, $ok
+                        ? 'Published ' . count($redirects) . ' old ?p= / ?page_id= link(s) as 301 redirects in .htaccess.'
+                        : 'Could not write the ?p= redirects to .htaccess (rolled back); they are kept in storage.');
+                }
+            }
+            return $job;
+        });
 
         // 2. WordPress REST API importer
         $runner->registerHandler('wp-api', static fn(array $job, float $deadline): array => $app->wpApiImporter()->tick($job, $deadline));

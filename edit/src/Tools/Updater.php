@@ -119,7 +119,12 @@ final class Updater
                 }
                 $dest = $editRoot . '/' . $rel;
                 if (is_file($dest)) {
-                    $backupZip->addFile($dest, $rel);
+                    // addFromString, not addFile: addFile reads lazily at close(), after the overwrite
+                    // below, which made every rollback archive contain the NEW files.
+                    $previous = @file_get_contents($dest);
+                    if (is_string($previous)) {
+                        $backupZip->addFromString($rel, $previous);
+                    }
                 }
                 $contents = $zip->getFromIndex($i);
                 if (is_string($contents)) {

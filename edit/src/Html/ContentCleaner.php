@@ -154,6 +154,10 @@ final class ContentCleaner
     public static function excerptFromHtml(string $html, int $maxChars = 180): string
     {
         $cleaned = self::stripPodcastPluginBloat($html);
+        // Drop non-text elements, then put a space at block/line boundaries so strip_tags() doesn't
+        // run words together ("<h1>About</h1><p>Our team" must not become "AboutOur team").
+        $cleaned = preg_replace('/<(style|script|template|noscript)\b[^>]*>.*?<\/\1\s*>/is', ' ', $cleaned) ?? $cleaned;
+        $cleaned = preg_replace('/<\/?(?:p|div|h[1-6]|li|ul|ol|dt|dd|dl|blockquote|pre|section|article|header|footer|aside|nav|figure|figcaption|table|tr|td|th|br|hr)\b[^>]*>/i', ' $0', $cleaned) ?? $cleaned;
         $text = html_entity_decode(strip_tags($cleaned), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         // Strip leading bare URLs (common in auto-generated WordPress excerpts with PowerPress)
         $text = preg_replace('/^\s*https?:\/\/\S+\s*/i', '', $text) ?? $text;

@@ -5,7 +5,20 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { JSDOM } = require("/var/www/html/WYSite/edit/tests/js/node_modules/jsdom");
+// Resolve jsdom portably: $WYSITE_JSDOM, then a local install (npm install jsdom in edit/tests/js),
+// then the original WYSite checkout this suite was first run against.
+function loadJsdom() {
+  const candidates = [process.env.WYSITE_JSDOM, "jsdom", "/var/www/html/WYSite/edit/tests/js/node_modules/jsdom"];
+  for (const candidate of candidates.filter(Boolean)) {
+    try {
+      return require(candidate);
+    } catch {
+      // try the next location
+    }
+  }
+  throw new Error("jsdom not found: run `npm install jsdom` in edit/tests/js, or set WYSITE_JSDOM=/path/to/node_modules/jsdom");
+}
+const { JSDOM } = loadJsdom();
 
 const dom = new JSDOM("<!doctype html><html><head></head><body><div id='host'></div></body></html>", {
   url: "http://localhost/wysite/edit/index.php?action=preview&path=index.html",

@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace WYSite\Import;
 
+use DOMDocument;
 use DOMElement;
+use DOMXPath;
 use WYSite\Content\PageService;
 use WYSite\Html\HtmlParser;
 use WYSite\Html\UrlCanonicalizer;
@@ -553,6 +555,11 @@ final class SiteCrawler
             }
         }
 
+        // 3b. Collect url() references in style="" attributes and <style> blocks (backgrounds, @font-face)
+        foreach ($this->inlineCssAssetUrls($dom, $pageUrl) as $abs) {
+            $assetUrls[] = $abs;
+        }
+
         // 4. Collect internal page links & linked downloadable assets (PDFs, audio, images) from <a>
         foreach ($dom->getElementsByTagName('a') as $a) {
             if (!$a instanceof DOMElement) {
@@ -666,6 +673,8 @@ final class SiteCrawler
             }
         }
 
+        $this->rewriteInlineCssUrls($dom, $pageUrl, $mapped);
+
         $serialized = HtmlParser::saveDocument($dom);
         $sanitized = Sanitizer::document($serialized, [
             'embed_hosts' => (array) $this->settings->get('embed_hosts', []),
@@ -685,6 +694,105 @@ final class SiteCrawler
             'bytes' => $mirrorRes['bytes'],
             'budget_exhausted' => $mirrorRes['budget_exhausted'],
         ];
+    }
+
+    /**
+     * WordPress query permalinks recorded by past crawls, e.g. ['p=123' => 'my-post/'].
+     *
+     * @return array<string, string>
+     */
+    public function queryRedirects(): array
+    {
+        $map = $this->store->read($this->redirectsFile, []);
+        return array_filter($map, static fn($v, $k): bool => is_string($k) && is_string($v), ARRAY_FILTER_USE_BOTH);
+    }
+
+    private const CSS_URL_PATTERN = '/url\(\s*(["\']?)([^"\')]+)\1\s*\)/i';
+
+    /**
+     * Absolute URLs of mirrorable files (images, fonts, media) referenced by url() in style="" attributes
+     * and <style> blocks: they would otherwise keep pointing at the old host, and the sanitizer turns
+     * external url() inside <style> into `none`.
+     *
+     * @return list<string>
+     */
+    private function inlineCssAssetUrls(DOMDocument $dom, string $pageUrl): array
+    {
+        $found = [];
+        foreach ($this->inlineCssNodes($dom) as $node) {
+            $css = $node instanceof DOMElement && strtolower($node->tagName) !== 'style'
+                ? $node->getAttribute('style')
+                : $node->textContent;
+            if (preg_match_all(self::CSS_URL_PATTERN, $css, $m)) {
+                foreach ($m[2] as $ref) {
+                    $abs = $this->cssAssetUrl($pageUrl, $ref);
+                    if ($abs !== null) {
+                        $found[] = $abs;
+                    }
+                }
+            }
+        }
+        return array_values(array_unique($found));
+    }
+
+    /** @param array<string, string> $mapped absolute URL => mirrored site-relative path */
+    private function rewriteInlineCssUrls(DOMDocument $dom, string $pageUrl, array $mapped): void
+    {
+        $rewrite = function (string $css) use ($pageUrl, $mapped): string {
+            return preg_replace_callback(self::CSS_URL_PATTERN, function (array $m) use ($pageUrl, $mapped): string {
+                $abs = $this->cssAssetUrl($pageUrl, $m[2]);
+                return $abs !== null && isset($mapped[$abs])
+                    ? 'url(' . $m[1] . '/' . ltrim($mapped[$abs], '/') . $m[1] . ')'
+                    : $m[0];
+            }, $css) ?? $css;
+        };
+        foreach ($this->inlineCssNodes($dom) as $node) {
+            if ($node instanceof DOMElement && strtolower($node->tagName) !== 'style') {
+                $old = $node->getAttribute('style');
+                $new = $rewrite($old);
+                if ($new !== $old) {
+                    $node->setAttribute('style', $new);
+                }
+            } else {
+                $old = $node->textContent;
+                $new = $rewrite($old);
+                if ($new !== $old) {
+                    $node->textContent = $new;
+                }
+            }
+        }
+    }
+
+    /** @return list<DOMElement> elements carrying style="" plus every <style> element */
+    private function inlineCssNodes(DOMDocument $dom): array
+    {
+        $nodes = [];
+        $xpath = new DOMXPath($dom);
+        foreach ([$xpath->query('//*[@style]'), $dom->getElementsByTagName('style')] as $list) {
+            if ($list === false) {
+                continue;
+            }
+            foreach ($list as $node) {
+                if ($node instanceof DOMElement) {
+                    $nodes[] = $node;
+                }
+            }
+        }
+        return $nodes;
+    }
+
+    private function cssAssetUrl(string $pageUrl, string $ref): ?string
+    {
+        $ref = trim($ref);
+        if ($ref === '' || str_starts_with($ref, '#') || stripos($ref, 'data:') === 0) {
+            return null;
+        }
+        $abs = UrlLocalizer::resolveUrl($pageUrl, $ref);
+        if ($abs === null || !preg_match('/^https?:\/\//i', $abs)) {
+            return null;
+        }
+        $ext = strtolower(pathinfo((string) parse_url($abs, PHP_URL_PATH), PATHINFO_EXTENSION));
+        return in_array($ext, self::ASSET_EXTS, true) && !in_array($ext, ['css', 'js', 'mjs'], true) ? $abs : null;
     }
 
     /**

@@ -1868,6 +1868,8 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
         TestRunner::assertContains('DirectoryIndex index.html index.htm index.php index.xml', $read('.htaccess'));
         TestRunner::assertNotContains('BEGIN WYSite legacy-media', $read('.htaccess'), 'an earlier import\'s audio 301s (to files no longer known) are removed');
         TestRunner::assertContains('RewriteCond %{QUERY_STRING} ^p\\=10$', $read('.htaccess'), 'old ?p= links are 301s');
+        TestRunner::assertContains('RewriteCond %{QUERY_STRING} ^page_id\\=2$', $read('.htaccess'), '…and ?page_id= links to pages');
+        TestRunner::assertContains('RewriteCond %{QUERY_STRING} ^p\\=2$', $read('.htaccess'), '…and ?p= links to pages (WordPress answers both)');
 
         // The look: theme scripts kept locally, WordPress noise gone, only the page's own scripts may run.
         $home = $read('index.html');

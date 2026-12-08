@@ -393,7 +393,11 @@ final class WordPressMirror
                 'author' => (string) ($wp['users'][(string) ($row['author'] ?? '')] ?? ''),
             ];
             $wp['seeds'][] = $link;
-            $wp['query_redirects'][($isPost ? 'p=' : 'page_id=') . $row['id']] = $rel;
+            // WordPress answers ?p=<id> for any post type (a page's own shortlink uses it), ?page_id= for pages.
+            $wp['query_redirects']['p=' . $row['id']] = $rel;
+            if (!$isPost) {
+                $wp['query_redirects']['page_id=' . $row['id']] = $rel;
+            }
             if ($isPost && $date !== '') {
                 $wp['months'][substr($date, 0, 4) . '/' . substr($date, 5, 2)] = true;
             }

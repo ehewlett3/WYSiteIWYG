@@ -56,15 +56,26 @@ Each fix stays within Neon's design. Both suites pass: PHP **19/19** (one new te
 | 11 | **Install docs named the wrong token file and the wrong window anchor** (`install.token` / `bootstrap.php`). | `README.md` and `DEPLOYMENT.md` now describe `edit/storage/install-token.local.json` (generated; read its `token`) and the `edit/index.php` change time. |
 | 12 | **JS tests only ran on this machine** (they hard-coded the original repo's `node_modules/jsdom`). | `edit/tests/js/run.mjs` looks in `$WYSITE_JSDOM`, then a local `jsdom`, then the old path, and prints an install hint if none is found. |
 
+## Follow-up on the v2 branch (2026-12-08)
+
+After the review the rewrite became the `v2` branch, and these were done (commits on `v2`):
+
+- **Sanitizer on the 1.x rules** (`7019a36`): only executable code is removed. `<style>` (byte-for-byte, external `url()` and `@import` included), stylesheet links, iframes from any external host (no sandbox or other attributes added), external objects, SVG links/markers/filters and MathML are kept, in imports and in section saves alike. This supersedes the iframe allowlist and sandbox changes in fix 6. Correction to item 2 below: 1.x did *not* keep comments (only WYSITE markers), and neither does v2.
+- **Title and template fields** (`3e507a2`, item 1): the page title is renamed in place (double-click it); footer, logo, content areas, dates and mixed containers are read-only and say where they are edited; only fixed theme markup is offered as a shared section. On adopted pages nothing falls through to a page-scoped edit any more (non-admins used to get one, and the next rebuild discarded it), and the server refuses such a splice of theme chrome.
+- **Resumable jobs** (`5d48223`, item 4): saving Site settings, rebuild-all, search-and-replace and security re-scan run as cursor-based jobs; `apply-theme` records the theme up front and a cancelled run says how to finish.
+- **301s for moved pages** (`61f3135`, `c956521`, item 5): a `moved-pages` block recomputed from the redirect stubs on disk (chains collapse, never shadows a real page); "Convert to folder URLs" is a resumable job. Correction to fix 8: on real Apache the `?p=` rules (and the first cut of these) redirected to the *filesystem* path, because a relative `.htaccess` target gets Apache's per-directory prefix; every rule now captures the site's URL base. Verified on Apache in a subfolder install.
+- **Dashboard updater** (`dc3c731`): Settings → System → Updates (check, install, roll back), a major-version guard, and rollback that deletes files an update added (item 6, last sentence).
+- **Browser tests and CI** (`bc035b5`, `b18c70a`): 11 Playwright suites (1.x checks ported plus preview fidelity, in-place round-trip, shared nav, public CSP, template tokens), a 2.x workflow, a reproducible release builder, and the old-PHP message. They found Arrange mode writing its selection class (and `class=""`) into pages; fixed.
+
 ## Not fixed: needs a decision or more than a minor change
 
-Most important first.
+Most important first. Items 1, 2, 4 and 5 are done (see the follow-up above); 3, 6 (apart from updater rollback), 7 and 8 stand.
 
-1. **Template-scope editing UX.** Fix 2 stops the damage, but the editor still offers "Edit shared theme `<h1>`" for the page title. In the bundled Editorial theme nearly every template element contains a token, so most "shared section" clicks now end in a refusal. Recommendations:
+1. **[Done]** **Template-scope editing UX.** Fix 2 stops the damage, but the editor still offers "Edit shared theme `<h1>`" for the page title. In the bundled Editorial theme nearly every template element contains a token, so most "shared section" clicks now end in a refusal. Recommendations:
    - Don't stamp `data-wysite-tid` on elements whose content holds a `{{TOKEN}}` (`PreviewRenderer::annotateTemplateWithTids`).
    - Route a click on the title to Page details (or edit `title` metadata inline).
    - Route a click on the footer or brand to Settings.
-2. **Fidelity policy still stricter than the owner's stated preference.** All of these remain in the sanitizer:
+2. **[Done, 1.x rules]** **Fidelity policy still stricter than the owner's stated preference.** All of these remain in the sanitizer:
    - external `url()` inside `<style>` becomes `none` (on import as well);
    - non-Google `@import` is removed;
    - **all HTML comments** are removed;
@@ -83,14 +94,14 @@ Most important first.
    - `@import`-ed CSS isn't mirrored.
    - With the default "largest image" setting, `srcset`/`sizes` are removed by design.
    - The `?p=` redirects (fix 8) only work on Apache; nginx/Caddy users need to copy them from `edit/storage/migration-redirects.local.json`.
-4. **Long synchronous requests.** Each of these runs in one request and could time out on big sites:
+4. **[Done]** **Long synchronous requests.** Each of these runs in one request and could time out on big sites:
    - Saving site settings rebuilds every adopted page.
    - "Convert to folder URLs" calls `movePage()` per page, and each call runs `blog->rebuildAll()`, so the work is quadratic.
    - Search-and-replace, security re-scan and "rebuild all" are single-shot "jobs".
    - `PageIndex` re-reads the whole tree after any change.
 
    They belong on the `JobRunner`, as the importers already are. `apply-theme` publishes the new theme's assets first and records the new theme only at the end, so an abandoned job leaves a mix of themes.
-5. **Moved pages use meta-refresh stubs, not 301s.** The `moved-pages` and `directory-index` `.htaccess` blocks are declared in `RootHtaccess` but never written. The original wrote real 301s.
+5. **[Done]** **Moved pages use meta-refresh stubs, not 301s.** The `moved-pages` and `directory-index` `.htaccess` blocks are declared in `RootHtaccess` but never written. The original wrote real 301s.
 6. **Backups cover less than their name suggests.** They hold HTML pages, active templates and custom themes only: no `assets/` or uploads, no settings, menu, users or plugin data. A restore doesn't remove pages created since the backup. The updater's rollback also doesn't remove files that an update *added*.
 7. **Public CSP meta (on by default).** Pages get `script-src 'self' <hashes> <origins>` without `'strict-dynamic'`, so:
    - loaders such as Google Tag Manager can't pull in their next scripts;

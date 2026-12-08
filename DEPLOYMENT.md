@@ -53,16 +53,18 @@ When a page is moved or renamed (or "Convert to folder URLs" runs), WYSite leave
 
 - The stubs on disk are the only source of truth. The block is recomputed from them after a page is moved, created, overwritten or deleted, when a crawl finishes, when a folder conversion finishes, and from **Tools → Rebuild**. Never edit the block by hand.
 - Chains are collapsed (A to B to C becomes A to C), loops are ignored, and a rule is dropped when its final page no longer exists. A new page created at an old address removes that address's rule at once, so a rule can never hide a real page.
-- Rules use relative substitutions and no `RewriteBase`, so subdirectory installs and WordPress's own `RewriteBase` keep working.
+- Each rule first captures the site's URL path from the request (a `RewriteCond %{REQUEST_URI}` whose `%1` prefixes the target), so the rules work at any install depth without a `RewriteBase`, and WordPress's own `RewriteBase` keeps working.
 - Paths with anything other than letters, digits, `.`, `_`, `~` and `-` (spaces, quotes, non-ASCII) get no rule and keep the meta-refresh fallback.
 
 ### Nginx / Caddy
 
-These servers ignore `.htaccess`, so only the meta-refresh stubs apply. To get real 301s, translate each `RewriteRule` of the block by hand. A rule such as:
+These servers ignore `.htaccess`, so only the meta-refresh stubs apply. To get real 301s, translate each `RewriteRule` of the block by hand (its `RewriteCond` only supplies the install path, as `%1`). A rule pair such as:
 
 ```apache
-RewriteRule ^old(?:/(?:index\.html)?)?$ new/ [R=301,L]
-RewriteRule ^legacy\.html$ about/ [R=301,L]
+RewriteCond %{REQUEST_URI} ^(.*/)old(?:/(?:index\.html)?)?$
+RewriteRule ^old(?:/(?:index\.html)?)?$ %1new/ [R=301,L]
+RewriteCond %{REQUEST_URI} ^(.*/)legacy\.html$
+RewriteRule ^legacy\.html$ %1about/ [R=301,L]
 ```
 
 becomes, for a site at the domain root:

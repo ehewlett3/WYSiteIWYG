@@ -47,6 +47,39 @@ respond @assets_php 403
 
 You can verify protection anytime in **Settings → System** — WYSite probes `edit/storage/.htaccess` over HTTP and warns immediately if it is reachable.
 
+## Moved-Page Redirects (301s)
+
+When a page is moved or renamed (or "Convert to folder URLs" runs), WYSite leaves a small meta-refresh stub (`<!-- WYSITE:REDIRECT to="..." -->`) at the old address. That works on every server, but it is not a real redirect. On Apache, WYSite also publishes **real 301s** from those stubs in a `# BEGIN WYSite moved-pages` block at the top of the site-root `.htaccess`.
+
+- The stubs on disk are the only source of truth. The block is recomputed from them after a page is moved, created, overwritten or deleted, when a crawl finishes, when a folder conversion finishes, and from **Tools → Rebuild**. Never edit the block by hand.
+- Chains are collapsed (A to B to C becomes A to C), loops are ignored, and a rule is dropped when its final page no longer exists. A new page created at an old address removes that address's rule at once, so a rule can never hide a real page.
+- Rules use relative substitutions and no `RewriteBase`, so subdirectory installs and WordPress's own `RewriteBase` keep working.
+- Paths with anything other than letters, digits, `.`, `_`, `~` and `-` (spaces, quotes, non-ASCII) get no rule and keep the meta-refresh fallback.
+
+### Nginx / Caddy
+
+These servers ignore `.htaccess`, so only the meta-refresh stubs apply. To get real 301s, translate each `RewriteRule` of the block by hand. A rule such as:
+
+```apache
+RewriteRule ^old(?:/(?:index\.html)?)?$ new/ [R=301,L]
+RewriteRule ^legacy\.html$ about/ [R=301,L]
+```
+
+becomes, for a site at the domain root:
+
+```nginx
+location ~ ^/old(?:/(?:index\.html)?)?$ { return 301 /new/; }
+location = /legacy.html { return 301 /about/; }
+```
+
+```caddyfile
+@old path_regexp ^/old(?:/(?:index\.html)?)?$
+redir @old /new/ permanent
+redir /legacy.html /about/ permanent
+```
+
+For an install in a subdirectory, prefix the source and destination paths with that directory. Re-translate after moving pages again.
+
 ## Shared-Group / Setgid Permissions
 
 If your web root is shared between your SSH user and the web server group (`chmod g+ws`), WYSite automatically respects your PHP process umask. To guarantee group-writable public files (`0664` files / `0775` directories) while keeping `edit/storage/` strictly `0600`/`0700`, set:

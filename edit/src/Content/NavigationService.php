@@ -262,11 +262,26 @@ final class NavigationService
      */
     public function replaceLink(string $oldPublicUrl, string $newPublicUrl): void
     {
-        $menu = $this->currentMenuHtml();
-        $oldKey = $this->canonicalLinkKey($oldPublicUrl);
-        $newHref = $newPublicUrl === '' ? './' : ltrim($newPublicUrl, '/');
+        $this->replaceLinks([$oldPublicUrl => $newPublicUrl]);
+    }
 
-        $dom = HtmlParser::parseFragment($menu);
+    /**
+     * Re-point many menu links with ONE menu propagation (bulk moves would otherwise rewrite every
+     * adopted page once per link).
+     *
+     * @param array<string, string> $oldToNew old public URL => new public URL
+     */
+    public function replaceLinks(array $oldToNew): void
+    {
+        $byKey = [];
+        foreach ($oldToNew as $old => $new) {
+            $byKey[$this->canonicalLinkKey((string) $old)] = $new === '' ? './' : ltrim((string) $new, '/');
+        }
+        if ($byKey === []) {
+            return;
+        }
+
+        $dom = HtmlParser::parseFragment($this->currentMenuHtml());
         $container = HtmlParser::fragmentContainer($dom);
         if (!$container instanceof DOMElement) {
             return;
@@ -274,8 +289,9 @@ final class NavigationService
 
         $changed = false;
         foreach ($container->getElementsByTagName('a') as $a) {
-            if ($a instanceof DOMElement && $this->canonicalLinkKey($a->getAttribute('href')) === $oldKey) {
-                $a->setAttribute('href', $newHref);
+            $key = $a instanceof DOMElement ? $this->canonicalLinkKey($a->getAttribute('href')) : null;
+            if ($key !== null && isset($byKey[$key])) {
+                $a->setAttribute('href', $byKey[$key]);
                 $changed = true;
             }
         }

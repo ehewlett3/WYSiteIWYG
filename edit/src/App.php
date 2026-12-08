@@ -38,6 +38,7 @@ use WYSite\Themes\ThemeCopier;
 use WYSite\Themes\ThemeImporter;
 use WYSite\Themes\ThemeManager;
 use WYSite\Themes\ThemePackage;
+use WYSite\Tools\MovedPages;
 use WYSite\Tools\RootHtaccess;
 use WYSite\Tools\SearchReplace;
 use WYSite\Tools\SecurityRescan;
@@ -137,6 +138,8 @@ final class App
             $fs->addBeforePageChangeHook(function (string $absPath, string $previous): void {
                 $this->revisions()->snapshot($absPath, $previous);
             });
+            // A page written over (or deleted from) a moved address must drop that address's 301 rule.
+            $fs->addAfterPageChangeHook(fn(string $absPath) => $this->movedPages()->onPageChange($absPath));
             return $fs;
         });
     }
@@ -473,6 +476,21 @@ final class App
     public function rootHtaccess(): RootHtaccess
     {
         return $this->get('rootHtaccess', fn(): RootHtaccess => new RootHtaccess($this->fs(), $this->paths()));
+    }
+
+    public function movedPages(): MovedPages
+    {
+        return $this->get('movedPages', function (): MovedPages {
+            $siteUrl = fn(): ?string => $this->absoluteSiteUrl() ?: null;
+            return new MovedPages(
+                $this->fs(),
+                $this->pageIndex(),
+                $this->rootHtaccess(),
+                $this->jsonStore(),
+                $this->storageDir . '/moved-pages.local.json',
+                $siteUrl
+            );
+        });
     }
 
     public function systemCheck(): SystemCheck

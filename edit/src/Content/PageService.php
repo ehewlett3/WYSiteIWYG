@@ -110,7 +110,8 @@ final class PageService
 
         $targetKey = $isDraft ? $this->paths->toDraftPath($relPath) : $relPath;
         $targetAbs = $this->paths->resolvePage($targetKey, false);
-        if (is_file($targetAbs) && empty($input['overwrite'])) {
+        // A redirect stub is a moved page's old address, not a page: a new page may take it over.
+        if (is_file($targetAbs) && empty($input['overwrite']) && !self::isRedirectStub($targetAbs)) {
             throw new RuntimeException('A page already exists at "' . $relPath . '".');
         }
         if (!$isDraft && $tags !== []) {
@@ -652,11 +653,15 @@ final class PageService
     /**
      * Move/rename a page to a new slug/path, leaving a WYSITE:REDIRECT stub at the old address
      * and updating shared navigation links automatically.
+     *
+     * Bulk callers pass $rebuild = false and do the menu update and blog rebuild once at the end
+     * (each is a whole-site pass, so doing them per page is quadratic). $urlStyle overrides the saved
+     * setting, so a conversion to folder URLs can run while the setting still says "flat".
      */
-    public function movePage(string $pageKey, string $newSlug): array
+    public function movePage(string $pageKey, string $newSlug, bool $rebuild = true, ?string $urlStyle = null): array
     {
         $page = $this->readPage($pageKey);
-        $urlStyle = (string) $this->settings->get('url_style', 'folder');
+        $urlStyle ??= (string) $this->settings->get('url_style', 'folder');
         $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
         if ($newRel === $page['path']) {
             return $page;
@@ -664,7 +669,7 @@ final class PageService
 
         $newKey = $page['is_draft'] ? $this->paths->toDraftPath($newRel) : $newRel;
         $newAbs = $this->paths->resolvePage($newKey, false);
-        if (is_file($newAbs)) {
+        if (is_file($newAbs) && !self::isRedirectStub($newAbs)) {
             throw new RuntimeException('Destination "' . $newRel . '" already exists.');
         }
 
@@ -681,8 +686,10 @@ final class PageService
             // Write redirect stub at the old path so old bookmarks/links keep working on every server!
             $stub = self::redirectStubHtml($page['path'], $newRel, $newUrl, $urlStyle);
             $this->fs->writeSitePage((string) $page['abs_path'], $stub, false);
-            $this->navigation->replaceLink($oldUrl, $newUrl);
-            $this->blog->rebuildAll();
+            if ($rebuild) {
+                $this->navigation->replaceLink($oldUrl, $newUrl);
+                $this->blog->rebuildAll();
+            }
         }
 
         return $this->readPage($newKey);
@@ -985,38 +992,61 @@ final class PageService
     }
 
     /**
-     * Convert flat `.html` pages (`about.html`) into clean folder URLs (`about/index.html`)
-     * leaving redirect stubs at the old addresses and updating menu links.
+     * Flat `.html` pages (`about.html`) that "Convert to folder URLs" should move, as site-relative paths.
+     * Folder indexes (`x/index.html`) and the home page are already clean.
      *
-     * @return array{moved: int, skipped: int, details: list<string>}
+     * @return list<string>
      */
-    public function convertFlatToFolders(): array
+    public function flatPagesToConvert(): array
     {
-        $this->backups->create('convert-folder-urls');
-        $moved = 0;
-        $skipped = 0;
-        $details = [];
-
+        $out = [];
         foreach ($this->index->allPublicPages(false) as $page) {
             $rel = (string) $page['path'];
-            if ($rel === 'index.html' || $rel === 'index.htm' || preg_match('#/index\.html?$#i', $rel)) {
-                continue;
+            if (!preg_match('#(^|/)index\.html?$#i', $rel)) {
+                $out[] = $rel;
             }
-            $stem = preg_replace('/\.html?$/i', '', $rel) ?? $rel;
-            $targetRel = $stem . '/index.html';
-            $targetAbs = $this->paths->rootPath() . '/' . $targetRel;
-            if (is_file($targetAbs)) {
-                $skipped++;
-                $details[] = 'Skipped ' . $rel . ' (' . $targetRel . ' already exists)';
-                continue;
-            }
-            $this->movePage($rel, $stem);
-            $moved++;
-            $details[] = $rel . ' → ' . $targetRel;
         }
+        return $out;
+    }
 
+    /**
+     * Move one flat page to `<name>/index.html`, leaving a redirect stub. Skips menu/blog work: the caller
+     * rebuilds once via finishFolderConversion() using the returned links.
+     *
+     * @return array{moved: bool, detail: string, old_url: string, new_url: string}
+     */
+    public function convertFlatPage(string $rel): array
+    {
+        $stem = preg_replace('/\.html?$/i', '', $rel) ?? $rel;
+        $targetRel = $stem . '/index.html';
+        $none = ['old_url' => '', 'new_url' => ''];
+        if (is_file($this->paths->rootPath() . '/' . $targetRel)) {
+            return ['moved' => false, 'detail' => 'Skipped ' . $rel . ' (' . $targetRel . ' already exists)'] + $none;
+        }
+        try {
+            $this->movePage($rel, $stem, false, 'folder');
+        } catch (\Throwable $e) {
+            return ['moved' => false, 'detail' => 'Skipped ' . $rel . ' (' . $e->getMessage() . ')'] + $none;
+        }
+        return [
+            'moved' => true,
+            'detail' => $rel . ' → ' . $targetRel,
+            'old_url' => $this->paths->publicUrlForRelative($rel, 'folder'),
+            'new_url' => $this->paths->publicUrlForRelative($targetRel, 'folder'),
+        ];
+    }
+
+    /**
+     * Last step of a folder-URL conversion: one menu update, one blog/feed rebuild, then switch the site
+     * to folder URLs.
+     *
+     * @param array<string, string> $links old public URL => new public URL
+     */
+    public function finishFolderConversion(array $links): void
+    {
+        $this->navigation->replaceLinks($links);
+        $this->blog->rebuildAll();
         $this->settings->save(['url_style' => 'folder'], false);
-        return ['moved' => $moved, 'skipped' => $skipped, 'details' => $details];
     }
 
     /**
@@ -1090,6 +1120,12 @@ final class PageService
             $this->blog->rebuildAll();
         }
         return $deleted;
+    }
+
+    private static function isRedirectStub(string $absPath): bool
+    {
+        $head = @file_get_contents($absPath, false, null, 0, 600);
+        return is_string($head) && MarkerCodec::redirectTarget($head) !== null;
     }
 
     public static function redirectStubHtml(string $fromRelPath, string $toRelPath, string $toPublicUrl, string $urlStyle = 'folder'): string

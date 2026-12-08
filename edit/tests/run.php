@@ -1272,6 +1272,270 @@ $t->test('Convert to folder URLs runs as a resumable job: N pages over many tick
     TestRunner::assertNotContains('post-one.html', $blog);
 });
 
+// -------------------------------------------------------------------------
+// 4. RESUMABLE BULK JOBS (rebuild-all, search-replace, security-rescan, apply-theme)
+// -------------------------------------------------------------------------
+echo "\n[4] Resumable Bulk Jobs Suite\n";
+
+/** Create $n pages in a sandbox site; every body carries "foo foo" for search & replace. */
+$makeManyPages = static function (App $app, int $n): void {
+    for ($i = 1; $i <= $n; $i++) {
+        $app->pages()->createPage(['title' => 'Page ' . $i, 'slug' => 'page-' . $i, 'body' => '<p>Item ' . $i . ': foo and foo again.</p>']);
+    }
+};
+
+/** Tick a job with a tiny deadline until it ends; returns the final view and how many ticks it took. */
+$tickToEnd = static function (App $app, string $id, float $seconds = 0.01): array {
+    $ticks = 0;
+    do {
+        $view = $app->jobs()->tick($id, $seconds);
+        $ticks++;
+    } while (in_array($view['status'], ['queued', 'running'], true) && $ticks < 5000);
+    return [$view, $ticks];
+};
+
+/** Raw HTML of every page file under the sandbox root, keyed by path (excluding edit/). */
+$snapshotPages = static function (string $root): array {
+    $out = [];
+    foreach (glob($root . '/page-*/index.html') ?: [] as $f) {
+        $out[basename(dirname($f))] = (string) file_get_contents($f);
+    }
+    ksort($out);
+    return $out;
+};
+
+$t->test('rebuild-all job re-renders 36 pages across many ticks and matches the synchronous rebuild', static function () use ($newBox, $makeManyPages, $tickToEnd, $snapshotPages): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $makeManyPages($app, 36);
+    $app->settings()->save(['site_name' => 'Rebuilt Name'], true);
+    TestRunner::assertNotContains('Rebuilt Name', $snapshotPages($box['root'])['page-7'], 'Pages must be stale before the rebuild');
+
+    $job = $app->jobs()->create('rebuild-all', 'test', ['backup' => 0], 'tester');
+    [$view, $ticks] = $tickToEnd($app, $job['id'], 0.01);
+    TestRunner::assertSame('completed', $view['status'], (string) $view['error']);
+    TestRunner::assertTrue($ticks >= 3, 'Expected several ticks, got ' . $ticks);
+    TestRunner::assertSame(36, $view['stats']['updated']);
+    TestRunner::assertContains('Rebuilt 36 adopted page(s)', $view['summary']);
+    $afterJob = $snapshotPages($box['root']);
+    TestRunner::assertContains('Rebuilt Name', $afterJob['page-7']);
+    TestRunner::assertContains('Rebuilt Name', $afterJob['page-36']);
+
+    // Same end state as the old single-shot method
+    $app->pages()->rebuildAdoptedPages();
+    TestRunner::assertSame($snapshotPages($box['root']), $afterJob, 'Job output must equal synchronous rebuild output');
+});
+
+$t->test('a second settings-save restarts the running rebuild job instead of running two; the save itself is immediate', static function () use ($newBox, $makeManyPages, $tickToEnd, $snapshotPages): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $makeManyPages($app, 32);
+    $router = new Router();
+    WorkspaceController::register($router, $app);
+    $handler = $router->routes()['settings-save-site']['handler'];
+    $user = ['username' => 'tester', 'is_admin' => true, 'role' => 'admin'];
+    $save = static fn(string $name): \WYSite\Http\Response => $handler(
+        new \WYSite\Http\Request('POST', ['action' => 'settings-save-site'], ['site_name' => $name, 'permalink_pattern' => '{slug}'], []),
+        $user
+    );
+
+    $r1 = $save('First Name');
+    TestRunner::assertSame('First Name', $app->settings()->get('site_name'), 'Settings must be saved before any rebuild tick');
+    TestRunner::assertNotContains('First Name', $snapshotPages($box['root'])['page-5'], 'No page may be re-rendered inside the save request');
+    TestRunner::assertTrue(preg_match('/job=([0-9a-f-]+)/', (string) ($r1->headers['Location'] ?? ''), $m1) === 1, 'Redirect must carry the job id');
+    $first = $m1[1];
+    $app->jobs()->tick($first, 0.001);
+    TestRunner::assertSame('running', $app->jobs()->status($first)['status']);
+
+    $r2 = $save('Second Name');
+    TestRunner::assertTrue(preg_match('/job=([0-9a-f-]+)/', (string) ($r2->headers['Location'] ?? ''), $m2) === 1);
+    $second = $m2[1];
+    TestRunner::assertTrue($first !== $second);
+    TestRunner::assertSame('cancelled', $app->jobs()->status($first)['status'], 'The older rebuild must be cancelled');
+    $active = array_filter($app->jobs()->listRecent(), static fn(array $j): bool => $j['type'] === 'rebuild-all' && in_array($j['status'], ['queued', 'running'], true));
+    TestRunner::assertSame(1, count($active), 'Exactly one rebuild job may be active');
+
+    [$view] = $tickToEnd($app, $second);
+    TestRunner::assertSame('completed', $view['status']);
+    $pages = $snapshotPages($box['root']);
+    foreach (['page-1', 'page-17', 'page-32'] as $k) {
+        TestRunner::assertContains('Second Name', $pages[$k], $k . ' must carry the latest settings');
+        TestRunner::assertNotContains('First Name', $pages[$k]);
+    }
+});
+
+$t->test('search-replace job: one backup, totals accumulate across ticks, summary in log, same result as a dry-run preview', static function () use ($newBox, $makeManyPages, $tickToEnd, $snapshotPages): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $makeManyPages($app, 34);
+    file_put_contents($box['root'] . '/legacy.html', '<!doctype html><html><head><title>Legacy</title></head><body><p>foo here</p><a href="/x" title="foo">l</a></body></html>');
+
+    $opts = ['find' => 'foo', 'replace' => 'bar$0', 'scope' => 'all'];
+    $preview = $app->searchReplace()->run($opts);
+    TestRunner::assertSame(34 * 2 + 2, $preview['total_matches']);
+    TestRunner::assertSame(35, $preview['pages_affected']);
+    TestRunner::assertSame('', $preview['backup_id'], 'A preview must not take a backup');
+    TestRunner::assertFalse($preview['truncated']);
+
+    // A deadline-bounded preview reports that it stopped early
+    $partial = $app->searchReplace()->run($opts, microtime(true) - 1.0);
+    TestRunner::assertTrue($partial['truncated']);
+    TestRunner::assertSame(1, $partial['pages_scanned'], 'A past deadline still scans one page so it makes progress');
+
+    $backupsBefore = count($app->backups()->list());
+    $job = $app->jobs()->create('search-replace', 'test', $opts, 'tester');
+    [$view, $ticks] = $tickToEnd($app, $job['id'], 0.0001);
+    TestRunner::assertSame('completed', $view['status'], (string) $view['error']);
+    TestRunner::assertTrue($ticks >= 3, 'Expected several ticks, got ' . $ticks);
+    TestRunner::assertSame(count($app->backups()->list()), $backupsBefore + 1, 'Exactly one backup for the whole job');
+    TestRunner::assertSame($preview['total_matches'], $view['stats']['total_matches']);
+    TestRunner::assertSame($preview['pages_affected'], $view['stats']['pages_affected']);
+    TestRunner::assertContains('Replaced 70 occurrence(s) across 35 page(s). Backup: ', $view['summary']);
+    TestRunner::assertContains('Replaced 70 occurrence(s)', implode("\n", $view['log']));
+
+    $pages = $snapshotPages($box['root']);
+    TestRunner::assertContains('bar$0 and bar$0 again.', $pages['page-20']);
+    $legacy = (string) file_get_contents($box['root'] . '/legacy.html');
+    TestRunner::assertContains('bar$0 here', $legacy);
+    TestRunner::assertContains('title="bar$0"', $legacy);
+    TestRunner::assertSame(0, $app->searchReplace()->run(['find' => 'foo'])['total_matches'], 'Nothing left to replace');
+});
+
+$t->test('search-replace route: apply starts a job (bad regex rejected up front), preview stays synchronous', static function () use ($newBox, $makeManyPages): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $makeManyPages($app, 3);
+    copyDir(dirname(__DIR__) . '/views', $box['root'] . '/edit/views'); // the preview renders the tools page
+    $router = new Router();
+    WorkspaceController::register($router, $app);
+    $handler = $router->routes()['tools-search-replace']['handler'];
+    $user = ['username' => 'tester', 'is_admin' => true, 'role' => 'admin'];
+    $post = static fn(array $p): \WYSite\Http\Response => $handler(new \WYSite\Http\Request('POST', ['action' => 'tools-search-replace'], $p, []), $user);
+
+    $before = count($app->jobs()->listRecent());
+    $bad = $post(['find' => '(unclosed', 'regex' => '1', 'apply' => '1']);
+    TestRunner::assertSame($before, count($app->jobs()->listRecent()), 'An invalid regex must not queue a job');
+    TestRunner::assertNotContains('job=', (string) ($bad->headers['Location'] ?? ''));
+
+    $ok = $post(['find' => 'foo', 'replace' => 'baz', 'apply' => '1']);
+    TestRunner::assertContains('action=tools&job=', (string) ($ok->headers['Location'] ?? ''));
+    TestRunner::assertSame($before + 1, count($app->jobs()->listRecent()));
+    TestRunner::assertContains('foo and foo', (string) file_get_contents($box['root'] . '/page-1/index.html'), 'Nothing may change inside the request');
+
+    $preview = $post(['find' => 'foo', 'replace' => 'baz', 'apply' => '0']);
+    TestRunner::assertSame(200, $preview->status);
+    TestRunner::assertContains('Found <strong>6</strong>', $preview->body);
+});
+
+$t->test('security-rescan job cleans 40 pages across ticks and ends identical to the synchronous scan', static function () use ($newBox, $tickToEnd): void {
+    $box = $newBox();
+    $app = $box['app'];
+    for ($i = 1; $i <= 40; $i++) {
+        $app->pages()->createPage(['title' => 'Sec ' . $i, 'slug' => 'sec-' . $i, 'body' => '<p>Safe ' . $i . '</p>']);
+    }
+    $dirty = 0;
+    for ($i = 1; $i <= 40; $i += 3) {
+        $f = $box['root'] . '/sec-' . $i . '/index.html';
+        $raw = (string) file_get_contents($f);
+        $injected = str_replace('<p>Safe', '<p onclick="alert(1)">Safe<script>alert(2)</script>', $raw);
+        TestRunner::assertTrue($injected !== $raw, 'Injection must change page ' . $i);
+        file_put_contents($f, $injected);
+        $dirty++;
+    }
+
+    $dry = $app->securityRescan()->run(false, []);
+    TestRunner::assertSame($dirty, count($dry['findings']));
+    TestRunner::assertFalse($dry['truncated']);
+    TestRunner::assertTrue($app->securityRescan()->run(false, [], microtime(true) - 1.0)['truncated'], 'A bounded dry-run reports early stop');
+
+    // A dry-run job changes nothing
+    $dryJob = $app->jobs()->create('security-rescan', 'dry', ['apply' => false], 'tester');
+    [$dryView] = $tickToEnd($app, $dryJob['id']);
+    TestRunner::assertSame($dirty, $dryView['stats']['findings_total']);
+    TestRunner::assertSame(0, $dryView['stats']['fixed']);
+    TestRunner::assertContains('onclick', (string) file_get_contents($box['root'] . '/sec-1/index.html'));
+
+    $job = $app->jobs()->create('security-rescan', 'apply', ['apply' => true], 'tester');
+    [$view, $ticks] = $tickToEnd($app, $job['id'], 0.0001);
+    TestRunner::assertSame('completed', $view['status'], (string) $view['error']);
+    TestRunner::assertTrue($ticks >= 3, 'Expected several ticks, got ' . $ticks);
+    TestRunner::assertSame($dirty, $view['stats']['fixed']);
+    TestRunner::assertSame($dry['scanned'], $view['stats']['scanned']);
+    TestRunner::assertContains(sprintf('%d finding(s), %d fixed', $dirty, $dirty), $view['summary']);
+    TestRunner::assertNotContains('onclick', (string) file_get_contents($box['root'] . '/sec-1/index.html'));
+    TestRunner::assertNotContains('<script>alert', (string) file_get_contents($box['root'] . '/sec-37/index.html'));
+    TestRunner::assertSame([], $app->securityRescan()->run(false, [])['findings'], 'Site is clean afterwards');
+});
+
+$t->test('tools-rescan-apply starts a job; tools-rebuild restarts rather than duplicates', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $router = new Router();
+    WorkspaceController::register($router, $app);
+    $user = ['username' => 'tester', 'is_admin' => true, 'role' => 'admin'];
+    $call = static fn(string $route): \WYSite\Http\Response => $router->routes()[$route]['handler'](new \WYSite\Http\Request('POST', ['action' => $route], [], []), $user);
+
+    $r = $call('tools-rescan-apply');
+    TestRunner::assertContains('action=tools&job=', (string) ($r->headers['Location'] ?? ''));
+    $types = array_column($app->jobs()->listRecent(), 'type');
+    TestRunner::assertSame(['security-rescan'], $types);
+
+    $call('tools-rebuild');
+    $call('tools-rebuild');
+    $rebuilds = array_values(array_filter($app->jobs()->listRecent(), static fn(array $j): bool => $j['type'] === 'rebuild-all'));
+    TestRunner::assertSame(2, count($rebuilds));
+    $statuses = array_column($rebuilds, 'status');
+    sort($statuses);
+    TestRunner::assertSame(['cancelled', 'queued'], $statuses);
+});
+
+$t->test('apply-theme records the theme at init; cancel leaves a state that rebuild-all completes, and the log says so', static function () use ($newBox, $makeManyPages, $tickToEnd, $snapshotPages): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $makeManyPages($app, 36);
+    TestRunner::assertSame('editorial', $app->themes()->activeThemeId());
+
+    $job = $app->jobs()->create('apply-theme', 'to heritage', ['theme_id' => 'heritage'], 'tester');
+    $first = $app->jobs()->tick($job['id'], 0.001);
+    TestRunner::assertSame('running', $first['status']);
+    TestRunner::assertTrue($first['processed'] < $first['total'], 'Job must still have pages left after the first tiny tick');
+    TestRunner::assertSame('heritage', $app->themes()->activeThemeId(), 'Theme must be recorded as soon as its assets are published');
+
+    $cancelled = $app->jobs()->cancel($job['id']);
+    TestRunner::assertSame('cancelled', $cancelled['status']);
+    $log = implode("\n", $cancelled['log']);
+    TestRunner::assertContains('Cancelled part-way', $log);
+    TestRunner::assertContains('Rebuild', $log);
+    TestRunner::assertSame('heritage', $app->themes()->activeThemeId(), 'Cancel keeps the new theme active (templates and assets are already the new theme\'s)');
+
+    // A later rebuild-all completes the switch: every page equals what a full synchronous apply would render
+    $rebuild = $app->jobs()->create('rebuild-all', 'finish', ['backup' => 0], 'tester');
+    [$view] = $tickToEnd($app, $rebuild['id']);
+    TestRunner::assertSame('completed', $view['status'], (string) $view['error']);
+    $afterRebuild = $snapshotPages($box['root']);
+    $app->pages()->rebuildAdoptedPages();
+    TestRunner::assertSame($snapshotPages($box['root']), $afterRebuild);
+
+    // An uninterrupted job reaches the same state in many ticks; a job cancelled before init says nothing
+    $box2 = $newBox();
+    $app2 = $box2['app'];
+    $makeManyPages($app2, 36);
+    $j2 = $app2->jobs()->create('apply-theme', 'to heritage', ['theme_id' => 'heritage'], 'tester');
+    [$done, $ticks] = $tickToEnd($app2, $j2['id'], 0.01);
+    TestRunner::assertSame('completed', $done['status'], (string) $done['error']);
+    TestRunner::assertTrue($ticks >= 3, 'Expected several ticks, got ' . $ticks);
+    TestRunner::assertSame(36, $done['stats']['updated']);
+    TestRunner::assertSame('heritage', $app2->themes()->activeThemeId());
+    $stylesheet = static fn(string $root): string => (string) file_get_contents($root . '/assets/site.css');
+    TestRunner::assertSame($stylesheet($box['root']), $stylesheet($box2['root']), 'Both paths publish the same theme assets');
+    TestRunner::assertSame($snapshotPages($box['root']), $snapshotPages($box2['root']), 'Cancel + rebuild-all equals an uninterrupted apply');
+
+    $j3 = $app2->jobs()->create('apply-theme', 'never started', ['theme_id' => 'atelier'], 'tester');
+    $c3 = $app2->jobs()->cancel($j3['id']);
+    TestRunner::assertNotContains('part-way', implode("\n", $c3['log']));
+    TestRunner::assertSame('heritage', $app2->themes()->activeThemeId(), 'A job cancelled before init changes nothing');
+});
+
 // Cleanup all temporary sandboxes
 foreach ($sandboxes as $dir) {
     rrmdir($dir);

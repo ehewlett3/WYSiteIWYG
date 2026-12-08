@@ -914,6 +914,37 @@ final class PageService
     }
 
     /**
+     * Resumable variant of rebuildAdoptedPages(): re-render the pages in $keys from $cursor until
+     * the deadline. Blog indexes and feeds are left to the caller so a job rebuilds them once at
+     * the end rather than once per chunk. A page that fails to render is reported, not fatal, so
+     * one broken file cannot stall a rebuild of thousands.
+     *
+     * @param list<string> $keys
+     * @return array{cursor: int, rebuilt: int, failed: list<string>}
+     */
+    public function rebuildAdoptedChunk(array $keys, int $cursor, float $deadline): array
+    {
+        $rebuilt = 0;
+        $failed = [];
+        $total = count($keys);
+        $this->fs->withoutRevisions(function () use ($keys, $total, $deadline, &$cursor, &$rebuilt, &$failed): void {
+            while ($cursor < $total && microtime(true) < $deadline) {
+                $key = (string) $keys[$cursor];
+                $cursor++;
+                try {
+                    $page = $this->readPage($key);
+                    $rendered = $this->renderExistingPageFromTemplate($page, $page['meta'], $page['kind'], $page['tags']);
+                    $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
+                    $rebuilt++;
+                } catch (\Throwable) {
+                    $failed[] = $key;
+                }
+            }
+        });
+        return ['cursor' => $cursor, 'rebuilt' => $rebuilt, 'failed' => $failed];
+    }
+
+    /**
      * Re-render a single already-adopted page using the active template (preserving all content blocks!).
      *
      * @param array<string, mixed> $page

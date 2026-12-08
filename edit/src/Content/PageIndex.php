@@ -214,6 +214,24 @@ final class PageIndex
     }
 
     /**
+     * Summary of one page looked up by key, without listing the whole tree.
+     * Resumable jobs keep a list of keys and call this per item: `all()` would rescan
+     * the tree after every write (each write bumps the cache generation).
+     *
+     * @return array<string, mixed>|null null when the file has gone away since the key was listed
+     */
+    public function inspectKey(string $pageKey): ?array
+    {
+        try {
+            $norm = $this->paths->normalizePageKey($pageKey);
+            $abs = $this->paths->resolvePage($norm, true);
+        } catch (\InvalidArgumentException) {
+            return null;
+        }
+        return $this->inspectFile($abs, $this->paths->stripDraftPrefix($norm), $this->paths->isDraftPath($norm));
+    }
+
+    /**
      * Build a single page summary record by inspecting only the head/markers of a file.
      *
      * @return array<string, mixed>

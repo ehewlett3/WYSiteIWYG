@@ -33,7 +33,10 @@ final class SearchReplace
     ) {}
 
     /**
-     * Dry-run or apply search & replace across all site pages and drafts.
+     * Dry-run or apply search & replace across all site pages and drafts, in one call.
+     * Used for previews (pass a $deadline so a huge site cannot time out the request: the
+     * result then carries `truncated`) and by callers that want everything done at once.
+     * The `search-replace` job uses start()/advance() so it can span many requests instead.
      *
      * @param array{
      *   find: string,
@@ -43,109 +46,107 @@ final class SearchReplace
      *   scope?: 'all'|'text'|'links'|'attrs',
      *   apply?: bool
      * } $opts
-     * @return array{total_matches: int, pages_affected: int, matches: list<array{path: string, title: string, count: int, samples: list<array{before: string, after: string}>}>, backup_id: string}
+     * @return array{total_matches: int, pages_affected: int, matches: list<array<string, mixed>>, backup_id: string, truncated: bool, pages_scanned: int}
      */
-    public function run(array $opts): array
+    public function run(array $opts, ?float $deadline = null): array
     {
-        $find = (string) ($opts['find'] ?? '');
-        if ($find === '') {
-            throw new InvalidArgumentException('Search pattern cannot be empty.');
-        }
-        $replace = (string) ($opts['replace'] ?? '');
-        $isRegex = !empty($opts['regex']);
-        $caseSensitive = !empty($opts['case_sensitive']);
-        $scope = (string) ($opts['scope'] ?? 'all');
-        $apply = !empty($opts['apply']);
+        $st = $this->start($opts, true);
+        $this->advance($opts, $st, $deadline ?? PHP_FLOAT_MAX);
+        return [
+            'total_matches' => $st['total_matches'],
+            'pages_affected' => $st['pages_affected'],
+            'matches' => $st['matches'],
+            'backup_id' => $st['backup_id'],
+            'truncated' => $st['cursor'] < count($st['keys']),
+            'pages_scanned' => $st['cursor'],
+        ];
+    }
 
-        $compiledRegex = $isRegex ? $this->compileRegex($find, $caseSensitive) : null;
+    /**
+     * Reject an empty or invalid pattern up front, so a job is never queued that cannot run.
+     *
+     * @param array<string, mixed> $opts
+     */
+    public function validate(array $opts): void
+    {
+        $this->compile($opts);
+    }
+
+    /**
+     * Begin a cursor-based run: validates, takes the one backup (apply only), updates the shared
+     * menu once, and lists the page keys to visit. Persist the returned state and feed it back to advance().
+     *
+     * @param array<string, mixed> $opts
+     * @param bool $collect keep per-page match details (previews); jobs leave this off so state stays small
+     * @return array{keys: list<string>, cursor: int, total_matches: int, pages_affected: int, menu_matches: int, backup_id: string, collect: bool, matches: list<array<string, mixed>>}
+     */
+    public function start(array $opts, bool $collect = false): array
+    {
+        $o = $this->compile($opts);
+        $apply = !empty($opts['apply']);
         $backupId = $apply ? $this->backups->create('search-replace') : '';
 
-        $totalMatches = 0;
-        $pagesAffected = 0;
-        $matchesOut = [];
+        // The shared menu lives in one place and syncMenu() propagates it to every adopted page,
+        // so it is replaced once here and menu blocks are skipped per page in advance().
+        $menuMatches = 0;
+        if ($apply) {
+            $this->fs->withoutRevisions(function () use ($o, &$menuMatches): void {
+                $res = $this->replaceInFragment($this->navigation->currentMenuHtml(), $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                if ($res['count'] > 0) {
+                    $this->navigation->syncMenu($res['html']);
+                    $menuMatches = $res['count'];
+                }
+            });
+        }
 
-        $work = function () use ($find, $replace, $compiledRegex, $caseSensitive, $scope, $apply, &$totalMatches, &$pagesAffected, &$matchesOut): void {
-            // 1. Check shared menu once if applying
-            $menuChanged = false;
-            $curMenu = $this->navigation->currentMenuHtml();
-            $menuRes = $this->replaceInFragment($curMenu, $find, $replace, $compiledRegex, $caseSensitive, $scope);
-            if ($apply && $menuRes['count'] > 0) {
-                $this->navigation->syncMenu($menuRes['html']);
-                $menuChanged = true;
-            }
+        return [
+            'keys' => array_values(array_map(static fn(array $p): string => (string) $p['key'], $this->index->all(false))),
+            'cursor' => 0,
+            'total_matches' => 0,
+            'pages_affected' => 0,
+            'menu_matches' => $menuMatches,
+            'backup_id' => $backupId,
+            'collect' => $collect,
+            'matches' => [],
+        ];
+    }
 
-            // 2. Scan every page & draft
-            foreach ($this->index->all(false) as $page) {
-                $abs = (string) $page['abs_path'];
-                $raw = @file_get_contents($abs);
-                if (!is_string($raw)) {
+    /**
+     * Process pages from the state's cursor until the deadline (always at least one, so a tiny
+     * deadline still makes progress). Totals accumulate in $state; the caller persists it.
+     *
+     * @param array<string, mixed> $opts
+     * @param array<string, mixed> $state as returned by start()
+     */
+    public function advance(array $opts, array &$state, float $deadline): void
+    {
+        $o = $this->compile($opts);
+        $apply = !empty($opts['apply']);
+        $total = count($state['keys']);
+
+        $work = function () use ($o, $apply, $deadline, $total, &$state): void {
+            $first = true;
+            while ($state['cursor'] < $total && ($first || microtime(true) < $deadline)) {
+                $first = false;
+                $key = (string) $state['keys'][$state['cursor']];
+                $state['cursor']++;
+                $page = $this->index->inspectKey($key);
+                if ($page === null) {
                     continue;
                 }
-                $blocks = MarkerCodec::parseBlocks($raw);
-                $adminBlocks = MarkerCodec::parseAdminBlocks((array) ($page['meta'] ?? []));
-
-                $pageCount = 0;
-                $samples = [];
-                $updatedRaw = $raw;
-
-                if ($blocks !== []) {
-                    // Replace only inside non-admin, non-menu blocks (menu already handled once!)
-                    $edits = [];
-                    foreach ($blocks as $b) {
-                        if ($b['type'] === 'menu' || $b['name'] === 'main-menu') {
-                            if (!$menuChanged && !$apply) {
-                                $mr = $this->replaceInFragment($b['content'], $find, $replace, $compiledRegex, $caseSensitive, $scope);
-                                $pageCount += $mr['count'];
-                                $samples = array_merge($samples, $mr['samples']);
-                            }
-                            continue;
-                        }
-                        if (in_array($b['name'], $adminBlocks, true)) {
-                            continue;
-                        }
-                        $r = $this->replaceInFragment($b['content'], $find, $replace, $compiledRegex, $caseSensitive, $scope);
-                        if ($r['count'] > 0) {
-                            $pageCount += $r['count'];
-                            $samples = array_merge($samples, $r['samples']);
-                            $edits[] = [
-                                'start' => $b['content_start'],
-                                'end' => $b['content_end'],
-                                'replacement' => "\n" . trim($r['html']) . "\n",
-                            ];
-                        }
-                    }
-                    if ($apply && $edits !== []) {
-                        usort($edits, static fn(array $a, array $b): int => $b['start'] <=> $a['start']);
-                        foreach ($edits as $e) {
-                            $updatedRaw = substr_replace($updatedRaw, $e['replacement'], $e['start'], $e['end'] - $e['start']);
-                        }
-                    }
-                } else {
-                    // Standalone page: operate on <body> cleanly
-                    $dom = HtmlParser::parseDocument($raw);
-                    $body = $dom->getElementsByTagName('body')->item(0);
-                    if ($body instanceof DOMElement) {
-                        $r = $this->walkAndReplace($body, $find, $replace, $compiledRegex, $caseSensitive, $scope);
-                        $pageCount = $r['count'];
-                        $samples = $r['samples'];
-                        if ($apply && $pageCount > 0) {
-                            $updatedRaw = HtmlParser::saveDocument($dom);
-                        }
-                    }
+                $r = $this->processPage($page, $o, $apply);
+                if ($r === null || $r['count'] === 0) {
+                    continue;
                 }
-
-                if ($pageCount > 0) {
-                    $totalMatches += $pageCount;
-                    $pagesAffected++;
-                    $matchesOut[] = [
+                $state['total_matches'] += $r['count'];
+                $state['pages_affected']++;
+                if ($state['collect']) {
+                    $state['matches'][] = [
                         'path' => (string) $page['key'],
                         'title' => (string) $page['title'],
-                        'count' => $pageCount,
-                        'samples' => array_slice($samples, 0, 5),
+                        'count' => $r['count'],
+                        'samples' => array_slice($r['samples'], 0, 5),
                     ];
-                    if ($apply && $updatedRaw !== $raw) {
-                        $this->fs->writeSitePage($abs, $updatedRaw, false);
-                    }
                 }
             }
         };
@@ -155,12 +156,98 @@ final class SearchReplace
         } else {
             $work();
         }
+    }
 
+    /**
+     * Search (and, when applying, rewrite) one page.
+     *
+     * @param array<string, mixed> $page
+     * @param array{find: string, replace: string, regex: ?string, case: bool, scope: string} $o
+     * @return array{count: int, samples: list<array{before: string, after: string}>}|null null when the file is unreadable
+     */
+    private function processPage(array $page, array $o, bool $apply): ?array
+    {
+        $abs = (string) $page['abs_path'];
+        $raw = @file_get_contents($abs);
+        if (!is_string($raw)) {
+            return null;
+        }
+        $blocks = MarkerCodec::parseBlocks($raw);
+        $adminBlocks = MarkerCodec::parseAdminBlocks((array) ($page['meta'] ?? []));
+
+        $pageCount = 0;
+        $samples = [];
+        $updatedRaw = $raw;
+
+        if ($blocks !== []) {
+            // Replace only inside non-admin, non-menu blocks (the menu is handled once, in start())
+            $edits = [];
+            foreach ($blocks as $b) {
+                if ($b['type'] === 'menu' || $b['name'] === 'main-menu') {
+                    if (!$apply) {
+                        $mr = $this->replaceInFragment($b['content'], $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                        $pageCount += $mr['count'];
+                        $samples = array_merge($samples, $mr['samples']);
+                    }
+                    continue;
+                }
+                if (in_array($b['name'], $adminBlocks, true)) {
+                    continue;
+                }
+                $r = $this->replaceInFragment($b['content'], $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                if ($r['count'] > 0) {
+                    $pageCount += $r['count'];
+                    $samples = array_merge($samples, $r['samples']);
+                    $edits[] = [
+                        'start' => $b['content_start'],
+                        'end' => $b['content_end'],
+                        'replacement' => "\n" . trim($r['html']) . "\n",
+                    ];
+                }
+            }
+            if ($apply && $edits !== []) {
+                usort($edits, static fn(array $a, array $b): int => $b['start'] <=> $a['start']);
+                foreach ($edits as $e) {
+                    $updatedRaw = substr_replace($updatedRaw, $e['replacement'], $e['start'], $e['end'] - $e['start']);
+                }
+            }
+        } else {
+            // Standalone page: operate on <body> cleanly
+            $dom = HtmlParser::parseDocument($raw);
+            $body = $dom->getElementsByTagName('body')->item(0);
+            if ($body instanceof DOMElement) {
+                $r = $this->walkAndReplace($body, $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                $pageCount = $r['count'];
+                $samples = $r['samples'];
+                if ($apply && $pageCount > 0) {
+                    $updatedRaw = HtmlParser::saveDocument($dom);
+                }
+            }
+        }
+
+        if ($apply && $pageCount > 0 && $updatedRaw !== $raw) {
+            $this->fs->writeSitePage($abs, $updatedRaw, false);
+        }
+        return ['count' => $pageCount, 'samples' => $samples];
+    }
+
+    /**
+     * @param array<string, mixed> $opts
+     * @return array{find: string, replace: string, regex: ?string, case: bool, scope: string}
+     */
+    private function compile(array $opts): array
+    {
+        $find = (string) ($opts['find'] ?? '');
+        if ($find === '') {
+            throw new InvalidArgumentException('Search pattern cannot be empty.');
+        }
+        $caseSensitive = !empty($opts['case_sensitive']);
         return [
-            'total_matches' => $totalMatches,
-            'pages_affected' => $pagesAffected,
-            'matches' => $matchesOut,
-            'backup_id' => $backupId,
+            'find' => $find,
+            'replace' => (string) ($opts['replace'] ?? ''),
+            'regex' => !empty($opts['regex']) ? $this->compileRegex($find, $caseSensitive) : null,
+            'case' => $caseSensitive,
+            'scope' => (string) ($opts['scope'] ?? 'all'),
         ];
     }
 

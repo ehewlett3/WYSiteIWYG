@@ -23,6 +23,9 @@ final class JobRunner
     /** @var array<string, callable(array<string, mixed>, float): array<string, mixed>> */
     private array $handlers = [];
 
+    /** @var array<string, callable(array<string, mixed>): string> */
+    private array $cancelNotes = [];
+
     private readonly string $jobsDir;
 
     public function __construct(
@@ -43,6 +46,35 @@ final class JobRunner
     public function registerHandler(string $type, callable $handler): void
     {
         $this->handlers[$type] = $handler;
+    }
+
+    /**
+     * Register a note to write into a job's log when it is cancelled part-way, for job types whose
+     * early steps change the site (the note should say how to finish or undo). Return '' for nothing.
+     *
+     * @param callable(array<string, mixed>): string $note receives the stored job
+     */
+    public function registerCancelNote(string $type, callable $note): void
+    {
+        $this->cancelNotes[$type] = $note;
+    }
+
+    /**
+     * Start a job of $type, first cancelling any queued/running job of the same type.
+     * For jobs where only the newest request matters (e.g. rebuild-all after another settings
+     * save): two concurrent runs would just race to write the same pages.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public function startReplacing(string $type, string $label, array $params = [], string $actor = 'system'): array
+    {
+        foreach ($this->listRecent(self::MAX_STORED_JOBS) as $existing) {
+            if ($existing['type'] === $type && in_array($existing['status'], ['queued', 'running', 'paused'], true)) {
+                $this->cancel((string) $existing['id']);
+            }
+        }
+        return $this->create($type, $label, $params, $actor);
     }
 
     /**
@@ -104,9 +136,7 @@ final class JobRunner
                 return $this->publicView($job);
             }
             if ($this->isCancelFlagged($job['id'])) {
-                $job['status'] = 'cancelled';
-                $job['phase'] = 'Cancelled';
-                $job['updated_at'] = gmdate('Y-m-d\TH:i:s\Z');
+                $job = $this->markCancelled($job, 'Cancelled');
                 $this->store->write($file, $job);
                 return $this->publicView($job);
             }
@@ -169,13 +199,25 @@ final class JobRunner
         return $this->fs->withLock($file, function () use ($file): array {
             $job = $this->store->read($file, []);
             if (in_array($job['status'] ?? '', ['queued', 'running', 'paused'], true)) {
-                $job['status'] = 'cancelled';
-                $job['phase'] = 'Cancelled by user';
-                $job['updated_at'] = gmdate('Y-m-d\TH:i:s\Z');
+                $job = $this->markCancelled($job, 'Cancelled by user');
                 $this->store->write($file, $job);
             }
             return $this->publicView($job);
         });
+    }
+
+    /**
+     * @param array<string, mixed> $job
+     * @return array<string, mixed>
+     */
+    private function markCancelled(array $job, string $phase): array
+    {
+        $job['status'] = 'cancelled';
+        $job['phase'] = $phase;
+        $job['updated_at'] = gmdate('Y-m-d\TH:i:s\Z');
+        $type = (string) ($job['type'] ?? '');
+        $note = isset($this->cancelNotes[$type]) ? ($this->cancelNotes[$type])($job) : '';
+        return $note !== '' ? self::appendLog($job, $note) : $job;
     }
 
     /** @return array<string, mixed> */

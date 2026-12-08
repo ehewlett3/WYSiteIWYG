@@ -29,12 +29,15 @@ final class Sanitizer
         'portal' => true, 'noscript' => true, 'noembed' => true, 'noframes' => true,
         'xmp' => true, 'plaintext' => true, 'template' => true, 'mglyph' => true,
         'malignmark' => true, 'annotation-xml' => true, 'foreignobject' => true,
-        'title' => false, // kept in document mode, dropped in fragment mode
     ];
 
+    /**
+     * Document wrappers never belong in a fragment. Everything else that styles or structures content
+     * (<style>, <link rel=stylesheet>, <meta>, <title>) is kept, as in 1.x: filters remove executable
+     * vectors only, never styling or structure.
+     */
     private const FRAGMENT_EXTRA_DROP = [
-        'html' => true, 'head' => true, 'body' => true, 'meta' => true, 'link' => true,
-        'title' => true, 'style' => true,
+        'html' => true, 'head' => true, 'body' => true,
     ];
 
     private const URL_ATTRIBUTES = [
@@ -49,13 +52,34 @@ final class Sanitizer
         'tspan' => true, 'defs' => true, 'lineargradient' => true, 'radialgradient' => true,
         'stop' => true, 'clippath' => true, 'mask' => true, 'pattern' => true, 'symbol' => true,
         'use' => true, 'title' => true, 'desc' => true, 'metadata' => true, 'image' => true,
+        'a' => true, 'marker' => true, 'textpath' => true, 'view' => true, 'switch' => true, 'filter' => true,
+        // Filter primitives: inert drawing operations (feImage's href goes through the URL check).
+        'feblend' => true, 'fecolormatrix' => true, 'fecomponenttransfer' => true, 'fecomposite' => true,
+        'feconvolvematrix' => true, 'fediffuselighting' => true, 'fedisplacementmap' => true,
+        'fedistantlight' => true, 'fedropshadow' => true, 'feflood' => true, 'fefunca' => true, 'fefuncb' => true,
+        'fefuncg' => true, 'fefuncr' => true, 'fegaussianblur' => true, 'feimage' => true, 'femerge' => true,
+        'femergenode' => true, 'femorphology' => true, 'feoffset' => true, 'fepointlight' => true,
+        'fespecularlighting' => true, 'fespotlight' => true, 'fetile' => true, 'feturbulence' => true,
     ];
+
+    /** Elements allowed inside <math> (annotation-xml, mglyph and malignmark are mXSS staples). */
+    private const MATH_ALLOWED = [
+        'math' => true, 'mi' => true, 'mo' => true, 'mn' => true, 'ms' => true, 'mtext' => true, 'mrow' => true,
+        'msup' => true, 'msub' => true, 'msubsup' => true, 'mfrac' => true, 'msqrt' => true, 'mroot' => true,
+        'mtable' => true, 'mtr' => true, 'mtd' => true, 'mspace' => true, 'mstyle' => true, 'mover' => true,
+        'munder' => true, 'munderover' => true, 'mpadded' => true, 'mphantom' => true, 'menclose' => true,
+        'semantics' => true, 'annotation' => true, 'merror' => true, 'mmultiscripts' => true,
+        'mprescripts' => true, 'none' => true,
+    ];
+
+    /** @var list<string> Hostnames of this site: absolute URLs to them count as same-origin. */
+    private static array $siteHosts = [];
 
     private const SAFE_DOCUMENT_COMMENT = '/^\s*WYSITE:(BEGIN|END|META|PAGINATION|COMPONENT|REDIRECT)\b[^<>]*$/';
 
     /**
-     * Default https iframe hosts (each also matches its subdomains, e.g. google.com covers
-     * calendar.google.com, docs.google.com and maps.google.com). Frames are always sandboxed.
+     * Well-known embed providers (each also matches its subdomains). Iframes from ANY external host are
+     * kept, as in 1.x; this list is reference data for reporting unfamiliar embeds, not a filter.
      */
     public const DEFAULT_EMBED_HOSTS = [
         // Video & streaming
@@ -71,13 +95,12 @@ final class Sanitizer
         'substack.com', 'codepen.io',
     ];
 
-    /** @var list<string> */
-    private static array $defaultEmbedHosts = self::DEFAULT_EMBED_HOSTS;
 
     /**
      * Sanitize an HTML fragment (e.g. edited block or selection).
      *
-     * @param array{embed_hosts?: list<string>, allowed_plugin_ids?: list<string>, allow_style?: bool} $options
+     * @param array{embed_hosts?: list<string>, allowed_plugin_ids?: list<string>} $options embed_hosts is
+     *        accepted for compatibility; iframes are no longer restricted to it (see isAllowedIframeSrc()).
      */
     public static function html(string $fragment, array $options = []): string
     {
@@ -85,8 +108,6 @@ final class Sanitizer
             return '';
         }
 
-        $embedHosts = $options['embed_hosts'] ?? self::$defaultEmbedHosts;
-        $allowStyle = !empty($options['allow_style']);
 
         $current = self::preStrip($fragment);
         for ($pass = 0; $pass < self::MAX_STABILIZE_PASSES; $pass++) {
@@ -95,7 +116,7 @@ final class Sanitizer
             if (!$container instanceof DOMElement) {
                 return htmlspecialchars(strip_tags($fragment), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
             }
-            $removals = self::cleanSubtree($container, false, $embedHosts, [], $allowStyle);
+            $removals = self::cleanSubtree($container, false, []);
             $next = self::finish(HtmlParser::innerHtml($container));
             if ($removals === 0 && $next === $current) {
                 return $next;
@@ -106,7 +127,7 @@ final class Sanitizer
         // One final verification pass to guarantee idempotence (mXSS defense)
         $dom = HtmlParser::parseFragment($current);
         $container = HtmlParser::fragmentContainer($dom);
-        if ($container instanceof DOMElement && self::cleanSubtree($container, false, $embedHosts, [], $allowStyle) === 0) {
+        if ($container instanceof DOMElement && self::cleanSubtree($container, false, []) === 0) {
             return self::finish(HtmlParser::innerHtml($container));
         }
 
@@ -122,7 +143,6 @@ final class Sanitizer
      */
     public static function document(string $html, array $options = []): string
     {
-        $embedHosts = $options['embed_hosts'] ?? self::$defaultEmbedHosts;
         $allowedPluginIds = $options['allowed_plugin_ids'] ?? [];
         $allowScripts = !empty($options['allow_scripts']);
 
@@ -137,7 +157,7 @@ final class Sanitizer
             if (!$root instanceof DOMElement) {
                 throw new RuntimeException('Unable to sanitize malformed HTML document.');
             }
-            $removals = self::cleanSubtree($root, true, $embedHosts, $allowedPluginIds, true, $allowScripts);
+            $removals = self::cleanSubtree($root, true, $allowedPluginIds, $allowScripts);
             $saved = HtmlParser::saveDocument($dom);
             $savedNoDoc = preg_replace('/^\s*<!doctype[^>]*>\s*/i', '', $saved) ?? $saved;
             $next = self::finish($savedNoDoc);
@@ -149,7 +169,7 @@ final class Sanitizer
 
         $dom = HtmlParser::parseDocument('<!DOCTYPE html>' . $current);
         $root = $dom->documentElement;
-        if (!$root instanceof DOMElement || self::cleanSubtree($root, true, $embedHosts, $allowedPluginIds, true, $allowScripts) > 0) {
+        if (!$root instanceof DOMElement || self::cleanSubtree($root, true, $allowedPluginIds, $allowScripts) > 0) {
             throw new RuntimeException('HTML document failed sanitizer stabilization (possible mXSS payload).');
         }
         $saved = preg_replace('/^\s*<!doctype[^>]*>\s*/i', '', HtmlParser::saveDocument($dom)) ?? '';
@@ -364,17 +384,14 @@ final class Sanitizer
     }
 
     /**
-     * @param list<string> $embedHosts
      * @param list<string> $allowedPluginIds
      */
     private static function cleanSubtree(
         DOMNode $parent,
         bool $isDocument,
-        array $embedHosts,
         array $allowedPluginIds,
-        bool $allowStyle,
         bool $allowScripts = false,
-        bool $inSvg = false
+        ?string $foreign = null
     ): int {
         $removals = 0;
         $children = [];
@@ -424,23 +441,56 @@ final class Sanitizer
                 continue;
             }
 
-            // Fragment-only drops
-            if (!$isDocument && isset(self::FRAGMENT_EXTRA_DROP[$tag])) {
-                if ($tag === 'style' && $allowStyle) {
-                    $node->textContent = self::css($node->textContent);
-                    continue;
-                }
+            // SVG / MathML foreign content allowlists. Checked before <style>: inside <svg> or <math>
+            // a <style> is parsed as markup, not raw text, which is a classic mXSS breakout.
+            $childForeign = $foreign ?? (($tag === 'svg' || $tag === 'math') ? $tag : null);
+            if (($childForeign === 'svg' && !isset(self::SVG_ALLOWED[$tag]))
+                || ($childForeign === 'math' && !isset(self::MATH_ALLOWED[$tag]))
+            ) {
                 $parent->removeChild($node);
                 $removals++;
                 continue;
             }
 
-            // Document-mode <style> sanitization
+            // Fragment-only drops (document wrappers)
+            if (!$isDocument && isset(self::FRAGMENT_EXTRA_DROP[$tag])) {
+                $parent->removeChild($node);
+                $removals++;
+                continue;
+            }
+
+            // <style> is kept (1.x rule): only markup inside it (which parsers may read differently)
+            // removes it, and legacy script vectors are neutralized. External url()/@import stay.
             if ($tag === 'style') {
-                $sanitizedCss = self::css($node->textContent);
-                if ($sanitizedCss !== $node->textContent) {
-                    $node->textContent = $sanitizedCss;
+                $text = $node->textContent;
+                $hasChildElements = false;
+                foreach ($node->childNodes as $styleChild) {
+                    if (!$styleChild instanceof \DOMText) {
+                        $hasChildElements = true;
+                        break;
+                    }
+                }
+                if ($hasChildElements || preg_match('/<[\/!?a-z]/i', $text) === 1) {
+                    $parent->removeChild($node);
                     $removals++;
+                    continue;
+                }
+                $safe = self::styleElementCss($text);
+                if ($safe !== $text) {
+                    $node->textContent = $safe;
+                    $removals++;
+                }
+                continue;
+            }
+
+            // <title> / <textarea> are text-only in browsers: flatten any parsed markup to text.
+            if ($tag === 'title' || $tag === 'textarea') {
+                foreach ($node->childNodes as $textChild) {
+                    if (!$textChild instanceof \DOMText) {
+                        $node->textContent = $node->textContent;
+                        $removals++;
+                        break;
+                    }
                 }
                 continue;
             }
@@ -471,37 +521,39 @@ final class Sanitizer
                 }
             }
 
-            // SVG foreign content allowlist
-            $childInSvg = $inSvg || $tag === 'svg';
-            if ($childInSvg && !isset(self::SVG_ALLOWED[$tag])) {
-                $parent->removeChild($node);
-                $removals++;
-                continue;
-            }
-
-            // <iframe> allowlist
+            // <iframe>: any external host is kept as written (a cross-origin frame can't reach this
+            // site); frames pointing back at this site may only show pages, since a same-origin SVG or
+            // XML document would run its script here. Nothing is added: the markup stays the author's.
             if ($tag === 'iframe') {
                 $src = trim($node->getAttribute('src'));
-                if (!self::isAllowedIframeSrc($src, $embedHosts)) {
+                if (!self::isAllowedIframeSrc($src)) {
                     $parent->removeChild($node);
                     $removals++;
                     continue;
                 }
-                $node->removeAttribute('srcdoc');
-                if (!$node->hasAttribute('sandbox')) {
-                    $node->setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation allow-forms');
+                // Browsers treat iframe content as text and never render it; drop parsed markup.
+                // (libxml gives every iframe an empty text child: that alone is not a removal.)
+                $hasContent = false;
+                foreach ($node->childNodes as $frameChild) {
+                    if (!$frameChild instanceof \DOMText || $frameChild->data !== '') {
+                        $hasContent = true;
+                        break;
+                    }
                 }
-                if (!$node->hasAttribute('loading')) {
-                    $node->setAttribute('loading', 'lazy');
+                if ($hasContent) {
+                    while ($node->firstChild !== null) {
+                        $node->removeChild($node->firstChild);
+                    }
+                    $removals++;
                 }
             }
 
-            // <object> / <embed>: STRICT same-origin PDF only (BOTH .pdf path AND safe MIME type!)
+            // <object> / <embed>: external sources are kept (cross-origin); same-site only as a PDF.
             if ($tag === 'object' || $tag === 'embed') {
                 $srcAttr = $tag === 'object' ? 'data' : 'src';
                 $src = trim($node->getAttribute($srcAttr));
                 $type = strtolower(trim($node->getAttribute('type')));
-                if (!self::isAllowedPdfObject($src, $type)) {
+                if (!self::isAllowedObjectSrc($src, $type)) {
                     $parent->removeChild($node);
                     $removals++;
                     continue;
@@ -555,7 +607,7 @@ final class Sanitizer
             }
 
             // Recurse into children
-            $removals += self::cleanSubtree($node, $isDocument, $embedHosts, $allowedPluginIds, $allowStyle, $allowScripts, $childInSvg);
+            $removals += self::cleanSubtree($node, $isDocument, $allowedPluginIds, $allowScripts, $childForeign);
         }
 
         return $removals;
@@ -585,50 +637,90 @@ final class Sanitizer
         return true;
     }
 
-    /** @param list<string> $embedHosts */
-    private static function isAllowedIframeSrc(string $src, array $embedHosts): bool
+    /**
+     * Register this site's hostnames so absolute URLs pointing back at it count as same-origin
+     * (a same-origin frame showing an SVG/XML document would run its script on this site).
+     *
+     * @param list<string> $hosts
+     */
+    public static function setSiteHosts(array $hosts): void
     {
-        if ($src === '' || !self::isSafeUrl($src, false)) {
-            return false;
-        }
-        $parts = parse_url($src);
-        if (!is_array($parts)) {
-            return false;
-        }
-        if (empty($parts['scheme']) && empty($parts['host'])) {
-            // Same-site iframe: only HTML pages or clean folder URLs
-            $path = strtolower((string) ($parts['path'] ?? ''));
-            return $path === '' || str_ends_with($path, '/') || str_ends_with($path, '.html') || str_ends_with($path, '.htm');
-        }
-        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        $host = strtolower((string) ($parts['host'] ?? ''));
-        if ($scheme !== 'https' || $host === '') {
-            return false;
-        }
-        foreach ($embedHosts as $allowed) {
-            $allowed = strtolower(trim($allowed));
-            if ($allowed !== '' && ($host === $allowed || str_ends_with($host, '.' . $allowed))) {
-                return true;
+        $clean = [];
+        foreach ($hosts as $host) {
+            $host = strtolower(trim((string) $host));
+            $host = preg_replace('/:\d+$/', '', $host) ?? $host;
+            if ($host !== '' && preg_match('/^[a-z0-9.-]+$/', $host)) {
+                $clean[$host] = true;
             }
         }
-        return false;
+        self::$siteHosts = array_keys($clean);
     }
 
-    private static function isAllowedPdfObject(string $src, string $type): bool
+    /** Relative URLs, and absolute or protocol-relative URLs to one of this site's hosts. */
+    private static function isSameSiteUrl(string $url): bool
+    {
+        $decoded = trim(html_entity_decode($url, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        if (str_starts_with($decoded, '//')) {
+            $decoded = 'https:' . $decoded;
+        }
+        if (preg_match('#^[a-z][a-z0-9+.-]*:#i', $decoded) !== 1) {
+            return true;
+        }
+        $host = strtolower((string) parse_url($decoded, PHP_URL_HOST));
+        return $host !== '' && in_array($host, self::$siteHosts, true);
+    }
+
+    private static function isAllowedIframeSrc(string $src): bool
+    {
+        if ($src === '') {
+            return true; // about:blank, e.g. a named form/link target
+        }
+        if (!self::isSafeUrl($src, false)) {
+            return false;
+        }
+        if (!self::isSameSiteUrl($src)) {
+            return true;
+        }
+        $path = strtolower((string) (parse_url(str_starts_with($src, '//') ? 'https:' . $src : $src, PHP_URL_PATH) ?? ''));
+        $ext = pathinfo($path, PATHINFO_EXTENSION);
+        return $path === '' || str_ends_with($path, '/') || in_array($ext, ['', 'html', 'htm'], true);
+    }
+
+    private static function isAllowedObjectSrc(string $src, string $type): bool
     {
         if ($src === '' || !self::isSafeUrl($src, false)) {
             return false;
         }
-        $parts = parse_url($src);
-        if (!is_array($parts) || !empty($parts['scheme']) || !empty($parts['host'])) {
-            return false;
+        if (!self::isSameSiteUrl($src)) {
+            return true;
         }
-        $path = strtolower((string) ($parts['path'] ?? ''));
-        // MUST end in .pdf AND (if type is present) MUST be application/pdf!
-        if (!str_ends_with($path, '.pdf')) {
-            return false;
+        // Same-site: MUST be a .pdf path AND (if a type is given) application/pdf.
+        $path = strtolower((string) (parse_url(str_starts_with($src, '//') ? 'https:' . $src : $src, PHP_URL_PATH) ?? ''));
+        return str_ends_with($path, '.pdf') && ($type === '' || $type === 'application/pdf');
+    }
+
+    /**
+     * A content <style> element keeps its CSS byte-for-byte unless it carries a script vector
+     * (expression(), behavior:, -moz-binding, javascript:/vbscript: URLs, possibly hidden in CSS
+     * escapes). Only then is it decoded and those vectors removed. External url() and @import stay:
+     * CSS cannot run script, and the editor keeps no secrets in attributes for selectors to read.
+     */
+    private static function styleElementCss(string $css): string
+    {
+        $vector = '#expression\s*\(|behavior\s*:|-moz-binding|javascript\s*:|vbscript\s*:#i';
+        $decoded = self::decodeCssEscapes(str_replace("\0", '', $css));
+        if (preg_match($vector, $decoded) !== 1 && !str_contains($css, "\0")) {
+            return $css;
         }
-        return $type === '' || $type === 'application/pdf';
+        for ($i = 0; $i < 10; $i++) {
+            $next = preg_replace($vector, '', $decoded) ?? $decoded;
+            if ($next === $decoded) {
+                break;
+            }
+            $decoded = $next;
+        }
+        // Decoding may have produced "<" (e.g. from \3c /style\3e): never let it end the element.
+        return str_replace('<', '', $decoded);
     }
 
     private static function preStrip(string $html): string

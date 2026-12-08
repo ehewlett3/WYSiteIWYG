@@ -153,7 +153,15 @@ final class App
 
     public function settings(): SettingsStore
     {
-        return $this->get('settings', fn(): SettingsStore => new SettingsStore($this->jsonStore(), $this->storageDir, $this->config));
+        return $this->get('settings', function (): SettingsStore {
+            $store = new SettingsStore($this->jsonStore(), $this->storageDir, $this->config);
+            // Absolute URLs to this site count as same-origin for the sanitizer's frame/object checks.
+            \WYSite\Security\Sanitizer::setSiteHosts([
+                (string) parse_url($store->canonicalBaseUrl(), PHP_URL_HOST),
+                (string) ($_SERVER['HTTP_HOST'] ?? ''),
+            ]);
+            return $store;
+        });
     }
 
     public function audit(): AuditLog

@@ -972,8 +972,10 @@ final class PageService
         $rebuilt = 0;
         $failed = [];
         $total = count($keys);
-        $this->fs->withoutRevisions(function () use ($keys, $total, $deadline, &$cursor, &$rebuilt, &$failed): void {
-            while ($cursor < $total && microtime(true) < $deadline) {
+        $start = $cursor;
+        $this->fs->withoutRevisions(function () use ($keys, $total, $deadline, $start, &$cursor, &$rebuilt, &$failed): void {
+            // Always render at least one page per chunk, so a deadline that has already passed still makes progress.
+            while ($cursor < $total && ($cursor === $start || microtime(true) < $deadline)) {
                 $key = (string) $keys[$cursor];
                 $cursor++;
                 try {

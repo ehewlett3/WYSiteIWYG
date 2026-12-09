@@ -1458,7 +1458,7 @@ $t->test('rebuild-all job re-renders 36 pages across many ticks and matches the 
     TestRunner::assertNotContains('Rebuilt Name', $snapshotPages($box['root'])['page-7'], 'Pages must be stale before the rebuild');
 
     $job = $app->jobs()->create('rebuild-all', 'test', ['backup' => 0], 'tester');
-    [$view, $ticks] = $tickToEnd($app, $job['id'], 0.01);
+    [$view, $ticks] = $tickToEnd($app, $job['id'], 0.0001);
     TestRunner::assertSame('completed', $view['status'], (string) $view['error']);
     TestRunner::assertTrue($ticks >= 3, 'Expected several ticks, got ' . $ticks);
     TestRunner::assertSame(36, $view['stats']['updated']);
@@ -1667,7 +1667,7 @@ $t->test('apply-theme records the theme at init; cancel leaves a state that rebu
     $app2 = $box2['app'];
     $makeManyPages($app2, 36);
     $j2 = $app2->jobs()->create('apply-theme', 'to heritage', ['theme_id' => 'heritage'], 'tester');
-    [$done, $ticks] = $tickToEnd($app2, $j2['id'], 0.01);
+    [$done, $ticks] = $tickToEnd($app2, $j2['id'], 0.0001);
     TestRunner::assertSame('completed', $done['status'], (string) $done['error']);
     TestRunner::assertTrue($ticks >= 3, 'Expected several ticks, got ' . $ticks);
     TestRunner::assertSame(36, $done['stats']['updated']);

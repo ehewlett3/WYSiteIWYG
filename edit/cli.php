@@ -150,29 +150,66 @@ try {
             break;
 
         case 'update':
+            // The same checks as Settings → System → Updates, which this mirrors.
             $sub = $args[1] ?? 'check';
+            $updater = $app->updater();
             if ($sub === 'apply') {
                 $file = $flag('file');
                 if ($file !== null) {
-                    $r = $app->updater()->applyZip($file);
+                    $r = $updater->applyZip($file);
+                    $app->audit()->record('cli', 'settings-update-apply', 'local zip', ['replaced' => $r['replaced'], 'backup_id' => $r['backup_id']]);
                     echo "Applied local update: {$r['replaced']} file(s) replaced (backup {$r['backup_id']}).\n";
                 } else {
-                    $latest = $app->updater()->checkLatest();
-                    $tmp = sys_get_temp_dir() . '/wysite-update-' . bin2hex(random_bytes(4)) . '.zip';
-                    $dl = $app->http()->downloadToFile($latest['zip_url'], $tmp, 60);
-                    if (!$dl['ok']) {
-                        throw new RuntimeException('Failed to download update zip: ' . $dl['error']);
+                    if ($updater->isGitCheckout()) {
+                        throw new RuntimeException('This is a Git checkout; update with git pull instead.');
                     }
-                    $r = $app->updater()->applyZip($tmp, $latest['sha256']);
-                    @unlink($tmp);
-                    echo "Updated to build {$latest['build']}: {$r['replaced']} file(s) replaced.\n";
+                    $latest = $updater->checkLatest();
+                    // Refuse before downloading; applyZip() re-checks against the zip's own manifest.
+                    $updater->assertCompatibleVersion((string) ($latest['version'] ?? ''));
+                    if (!$latest['update_available']) {
+                        echo 'Already up to date (build ' . $latest['build'] . ").\n";
+                        break;
+                    }
+                    $tmp = $app->storageDir() . '/update-' . bin2hex(random_bytes(6)) . '.zip';
+                    try {
+                        $dl = $app->http()->downloadToFile((string) $latest['zip_url'], $tmp, 60);
+                        if (!$dl['ok']) {
+                            throw new RuntimeException('Could not download the update (' . $dl['error'] . ').');
+                        }
+                        $r = $updater->applyZip($tmp, (string) $latest['sha256']);
+                    } finally {
+                        @unlink($tmp);
+                    }
+                    $app->audit()->record('cli', 'settings-update-apply', (string) $latest['build'], [
+                        'version' => $latest['version'] ?? '',
+                        'replaced' => $r['replaced'],
+                        'backup_id' => $r['backup_id'],
+                    ]);
+                    echo "Updated to build {$latest['build']}: {$r['replaced']} file(s) replaced (backup {$r['backup_id']}).\n";
                 }
             } elseif ($sub === 'rollback') {
-                $n = $app->updater()->rollback();
+                $n = $updater->rollback();
+                $app->audit()->record('cli', 'settings-update-rollback', 'update', ['files' => $n]);
                 echo "Rolled back {$n} file(s).\n";
+            } elseif ($sub === 'check') {
+                $inst = $updater->installedInfo();
+                echo 'Installed: ' . ($inst['version'] ?? '2.0.0') . ' (build ' . ($inst['build'] ?? 'dev') . ")\n";
+                $src = $updater->source();
+                $latest = $updater->checkLatest();
+                echo 'Latest:    ' . ($latest['version'] ?? '?') . ' (build ' . $latest['build']
+                    . (!empty($latest['date']) ? ', ' . $latest['date'] : '') . ') on ' . $src['repository'] . ' ' . $src['branch'] . "\n";
+                if (!$latest['compatible']) {
+                    echo "It is a different major version and cannot be installed over this site.\n";
+                } elseif ($latest['update_available']) {
+                    echo $updater->isGitCheckout()
+                        ? "An update is available. This is a Git checkout: update with git pull.\n"
+                        : "An update is available: php edit/cli.php update apply\n";
+                } else {
+                    echo "Up to date.\n";
+                }
             } else {
-                $inst = $app->updater()->installedInfo();
-                echo 'Installed: ' . ($inst['version'] ?? '2.0.0') . ' (' . ($inst['build'] ?? 'dev') . ")\n";
+                fwrite(STDERR, "Usage: php edit/cli.php update [check | apply [--file=wysite.zip] | rollback]\n");
+                exit(1);
             }
             break;
 

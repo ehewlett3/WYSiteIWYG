@@ -27,17 +27,39 @@ final class HtmlParser
         return self::$html5;
     }
 
+    /**
+     * Parse a whole page into the tree a browser builds, so DOM paths sent by the editor land on the same element
+     * here. The pure-PHP parser skips some HTML5 tree-construction rules (a stray </p> makes an empty <p>,
+     * misnested formatting tags are re-opened), so on PHP 8.4+ the spec-compliant parser builds the tree first
+     * and the pure-PHP parser reads back its well-formed serialization. Older PHP keeps the pure-PHP parse.
+     */
     public static function parseDocument(string $html): DOMDocument
+    {
+        if (class_exists(\Dom\HTMLDocument::class)) {
+            try {
+                $html = \Dom\HTMLDocument::createFromString($html, LIBXML_NOERROR, 'UTF-8')->saveHtml();
+            } catch (\Throwable) {
+                // Fall back to the pure-PHP parse of the original markup.
+            }
+        }
+        return self::parseWithEngine($html);
+    }
+
+    /**
+     * Snippets are parsed in a <div> by the pure-PHP parser on every PHP version: a browser-exact parse there
+     * would drop the tags of a lone <tr> or <td> being edited.
+     */
+    public static function parseFragment(string $html): DOMDocument
+    {
+        $wrapped = '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><div id="__wysite_frag__">' . $html . '</div></body></html>';
+        return self::parseWithEngine($wrapped);
+    }
+
+    private static function parseWithEngine(string $html): DOMDocument
     {
         $dom = self::engine()->loadHTML($html);
         self::normalizeImpliedTables($dom);
         return $dom;
-    }
-
-    public static function parseFragment(string $html): DOMDocument
-    {
-        $wrapped = '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><div id="__wysite_frag__">' . $html . '</div></body></html>';
-        return self::parseDocument($wrapped);
     }
 
     public static function fragmentContainer(DOMDocument $dom): ?DOMElement

@@ -17,9 +17,9 @@ use ZipArchive;
 final class Updater
 {
     private const DEFAULT_REPO = 'ehewlett3/WYSiteIWYG';
-    // The 2.x line lives on `v2` until it is merged; switch this to 'main' at that point.
-    // (`main` still carries 1.x releases, which the major-version guard would refuse anyway.)
-    private const DEFAULT_BRANCH = 'v2';
+    // 2.x is on `main`. (1.x installs ask `main` too; their updater refuses 2.x manifests, and this one
+    // refuses 1.x releases through its major-version guard.)
+    private const DEFAULT_BRANCH = 'main';
     /** Rollback-archive entry listing files the update created, so rollback can delete them. */
     private const ADDED_MANIFEST = '.wysite-added.json';
 

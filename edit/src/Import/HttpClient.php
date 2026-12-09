@@ -17,7 +17,7 @@ use WYSite\Security\SsrfGuard;
  */
 final class HttpClient
 {
-    public const USER_AGENT = 'WYSite/2.0 (+https://github.com/ehewlett3/WYSite)';
+    public const USER_AGENT = 'WYSite/2.0 (+https://github.com/ehewlett3/WYSiteIWYG)';
     private const MAX_REDIRECTS = 6;
     private const MAX_CONCURRENCY = 6;
 

@@ -1170,7 +1170,7 @@ $t->test('Updater: check, version/App.php guards, apply then rollback restores f
 
     // Config keys choose the update source; the default repository is the real one.
     TestRunner::assertSame('ehewlett3/WYSiteIWYG', $app->updater()->source()['repository']);
-    TestRunner::assertSame('v2', $app->updater()->source()['branch']);
+    TestRunner::assertSame('main', $app->updater()->source()['branch']);
     // Owner overrides live in config.local.php (never shipped), so updates can still replace config.php.
     file_put_contents($edit . '/storage/config.local.php', "<?php return ['update_repository' => 'acme/site', 'update_branch' => 'next'];\n");
     $custom = new \WYSite\Tools\Updater($app->fs(), $app->paths(), $app->http(), $edit . '/storage');
@@ -1187,7 +1187,7 @@ $t->test('Updater: check, version/App.php guards, apply then rollback restores f
         $latest = $app->updater()->checkLatest();
         TestRunner::assertTrue($latest['update_available'], 'different build means update available');
         TestRunner::assertTrue($latest['compatible']);
-        TestRunner::assertContains('/v2/dist/wysite.zip', $latest['zip_url']);
+        TestRunner::assertContains('/main/dist/wysite.zip', $latest['zip_url']);
         $manifest['build'] = (string) $app->updater()->installedInfo()['build'];
         TestRunner::assertFalse($app->updater()->checkLatest()['update_available'], 'same build means up to date');
         $manifest['version'] = '1.9.0';

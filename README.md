@@ -50,7 +50,7 @@ Administrators update from **Settings → System → Updates**: **Check for upda
 - Safety checks: a release with a different major version than the installed one (for example a 1.x release), or a zip without `edit/src/App.php`, is refused before anything is changed.
 - A Git checkout (a `.git` folder in the site root) is never overwritten; the screen says to `git pull` instead.
 - The CLI does the same: `php edit/cli.php update check|apply|rollback`.
-- The update source defaults to `ehewlett3/WYSiteIWYG`, branch `v2`. Override it with `update_repository` / `update_branch` in `edit/storage/config.local.php` (create it as `<?php return ['update_branch' => 'main'];`; updates never touch it), or the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables (which win).
+- The update source defaults to `ehewlett3/WYSiteIWYG`, branch `main`. Override it with `update_repository` / `update_branch` in `edit/storage/config.local.php` (create it as `<?php return ['update_branch' => 'next'];`; updates never touch it), or the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables (which win).
 
 ## Running the tests
 

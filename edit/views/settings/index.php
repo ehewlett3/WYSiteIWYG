@@ -21,6 +21,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
     <a class="ws-tab <?= $tab === 'users' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=users') ?>">Users</a>
     <a class="ws-tab <?= $tab === 'ai' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=ai') ?>">AI</a>
     <a class="ws-tab <?= $tab === 'plugins' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=plugins') ?>">Plugins</a>
+    <a class="ws-tab <?= $tab === 'areas' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=areas') ?>">Member areas</a>
     <a class="ws-tab <?= $tab === 'system' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=system') ?>">System</a>
   <?php endif; ?>
   <a class="ws-tab <?= $tab === 'locks' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=locks') ?>">Locks</a>
@@ -232,6 +233,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
             <th>Username</th>
             <th>Role</th>
             <th>Created</th>
+            <th>Portal account</th>
             <th style="text-align:right;">Actions</th>
           </tr>
         </thead>
@@ -241,6 +243,19 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
               <td style="font-weight:600;"><?= h((string) $u['username']) ?></td>
               <td><span class="ws-badge <?= !empty($u['is_admin']) ? 'ws-badge--adopted' : '' ?>"><?= h((string) $u['role']) ?></span></td>
               <td class="ws-small ws-muted"><?= h(substr((string) ($u['created_at'] ?? ''), 0, 10)) ?></td>
+              <td class="ws-small">
+                <?php $pl = is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null; ?>
+                <?php if ($pl !== null): ?>
+                  <?= h((string) (($pl['name'] ?? '') !== '' ? $pl['name'] : ($pl['email'] ?? ''))) ?>
+                  <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-provider-unlink') ?>" style="display:inline;">
+                    <?= $csrfField ?>
+                    <input type="hidden" name="username" value="<?= h((string) $u['username']) ?>">
+                    <button type="submit" class="ws-btn ws-btn--sm ws-btn--ghost">Unlink</button>
+                  </form>
+                <?php else: ?>
+                  <span class="ws-faint">—</span>
+                <?php endif; ?>
+              </td>
               <td>
                 <div class="ws-row-actions">
                   <button
@@ -660,6 +675,60 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
       </form>
     </section>
   <?php endif; ?>
+<?php elseif ($tab === 'areas' && $isAdmin): ?>
+  <?php
+    $areaRows = is_array($data['areas_raw'] ?? null) ? array_values($data['areas_raw']) : [];
+    $areaRows[] = ['id' => '', 'label' => '', 'dir' => '', 'url_prefix' => '', 'edit_permission' => '', 'default_lock' => 'layout'];
+    $prov = is_array($data['provider_raw'] ?? null) ? $data['provider_raw'] : [];
+  ?>
+  <section class="ws-card ws-stack">
+    <h2>Member areas</h2>
+    <p class="ws-small ws-muted" style="margin:0;">
+      Folders of members-only pages that a membership app serves at a URL prefix from <strong>outside</strong> the public
+      web root. WYSite edits them in place, in their own look; the membership app decides who may edit (the edit permission,
+      asked for each page's address). They never appear in the sitemap, feeds, menus, exports, reports or AI features.
+    </p>
+    <?php foreach ((array) ($data['areas_errors'] ?? []) as $err): ?>
+      <p class="ws-small" style="margin:0; color:#b91c1c;"><?= h((string) $err) ?></p>
+    <?php endforeach; ?>
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-save-areas') ?>" class="ws-stack">
+      <?= $csrfField ?>
+      <h3 style="margin:0;">Membership provider</h3>
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field"><span>“Who is signed in” address (me)</span><input type="url" name="me_url" value="<?= h((string) ($prov['me_url'] ?? '')) ?>" placeholder="https://example.org/members/api/v1/me"></label>
+        <label class="ws-field"><span>“May they?” address (can)</span><input type="url" name="can_url" value="<?= h((string) ($prov['can_url'] ?? '')) ?>" placeholder="https://example.org/members/api/v1/can"></label>
+        <label class="ws-field"><span>Its session cookie's name</span><input type="text" name="cookie_name" value="<?= h((string) ($prov['cookie_name'] ?? '')) ?>"></label>
+        <label class="ws-field"><span>Timeout (seconds)</span><input type="number" name="timeout_s" min="1" max="10" value="<?= (int) ($prov['timeout_s'] ?? 3) ?>"></label>
+      </div>
+      <p class="ws-small ws-muted" style="margin:0;">WYSite forwards only that cookie from the editor's own request, to these two addresses only, and never stores it.</p>
+      <h3 style="margin:0;">Areas</h3>
+      <?php foreach ($areaRows as $i => $a): ?>
+        <fieldset class="ws-card ws-stack" style="padding:12px;">
+          <div class="ws-grid ws-grid--3">
+            <label class="ws-field"><span>Id</span><input type="text" name="areas[<?= (int) $i ?>][id]" value="<?= h((string) ($a['id'] ?? '')) ?>" pattern="[a-z0-9][a-z0-9-]{0,39}" placeholder="library"></label>
+            <label class="ws-field"><span>Label</span><input type="text" name="areas[<?= (int) $i ?>][label]" value="<?= h((string) ($a['label'] ?? '')) ?>"></label>
+            <label class="ws-field"><span>Edit permission</span><input type="text" name="areas[<?= (int) $i ?>][edit_permission]" value="<?= h((string) ($a['edit_permission'] ?? '')) ?>" placeholder="library.edit"></label>
+            <label class="ws-field"><span>Folder (absolute)</span><input type="text" name="areas[<?= (int) $i ?>][dir]" value="<?= h((string) ($a['dir'] ?? '')) ?>" placeholder="/srv/members/library"></label>
+            <label class="ws-field"><span>URL prefix</span><input type="text" name="areas[<?= (int) $i ?>][url_prefix]" value="<?= h((string) ($a['url_prefix'] ?? '')) ?>" placeholder="/members/library/"></label>
+            <label class="ws-field"><span>Default lock</span>
+              <select name="areas[<?= (int) $i ?>][default_lock]">
+                <?php foreach (['layout' => 'Layout (edit in place only)', 'none' => 'None', 'full' => 'Full (read-only)'] as $lv => $lbl): ?>
+                  <option value="<?= h($lv) ?>" <?= ($a['default_lock'] ?? 'layout') === $lv ? 'selected' : '' ?>><?= h($lbl) ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+          </div>
+          <?php if (($a['id'] ?? '') !== ''): ?>
+            <label class="ws-check"><input type="checkbox" name="areas[<?= (int) $i ?>][remove]" value="1"><span>Remove this area from WYSite (its files stay)</span></label>
+          <?php else: ?>
+            <p class="ws-small ws-faint" style="margin:0;">Fill in to add an area.</p>
+          <?php endif; ?>
+        </fieldset>
+      <?php endforeach; ?>
+      <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Save member areas</button></div>
+    </form>
+  </section>
+
 <?php elseif ($tab === 'system' && $isAdmin): ?>
   <?php
     $checks = is_array($data['checks'] ?? null) ? $data['checks'] : ['ok' => true, 'checks' => []];
@@ -765,6 +834,25 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
 
 <?php else: ?>
   <!-- My Account (all authenticated users) -->
+  <?php if (!empty($data['provider_configured'])): ?>
+    <?php $myLink = is_array($data['provider_link'] ?? null) ? $data['provider_link'] : null; ?>
+    <section class="ws-card ws-stack" style="max-width:520px; margin-bottom:16px;" data-ws-provider-link>
+      <h2>Portal account</h2>
+      <?php if ($myLink !== null): ?>
+        <p class="ws-small" style="margin:0;">Linked to <strong><?= h($myLink['name'] !== '' ? $myLink['name'] : $myLink['email']) ?></strong><?= $myLink['email'] !== '' && $myLink['name'] !== '' ? ' (' . h($myLink['email']) . ')' : '' ?> since <?= h(substr($myLink['linked_at'], 0, 10)) ?>. Member-area pages are editable when you are signed in to the portal as this account and it allows editing.</p>
+        <form method="post" action="<?= h($appUrl . '/index.php?action=account-provider-unlink') ?>">
+          <?= $csrfField ?>
+          <button type="submit" class="ws-btn">Unlink portal account</button>
+        </form>
+      <?php else: ?>
+        <p class="ws-small" style="margin:0;">To edit member-area pages, link your portal account: sign in to the portal in this browser, then press the button.</p>
+        <form method="post" action="<?= h($appUrl . '/index.php?action=account-provider-link') ?>">
+          <?= $csrfField ?>
+          <button type="submit" class="ws-btn ws-btn--primary">Link portal account</button>
+        </form>
+      <?php endif; ?>
+    </section>
+  <?php endif; ?>
   <section class="ws-card" style="max-width:520px;">
     <form method="post" action="<?= h($appUrl . '/index.php?action=settings-change-own-password') ?>" class="ws-stack">
       <?= $csrfField ?>

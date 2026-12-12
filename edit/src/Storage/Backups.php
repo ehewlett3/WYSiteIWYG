@@ -20,6 +20,9 @@ final class Backups
 
     private readonly string $backupsDir;
 
+    /** @var (\Closure(): array<string, string>)|null member-area pages: "@area/page.html" => absolute path */
+    private ?\Closure $areaPages = null;
+
     public function __construct(
         private readonly Filesystem $fs,
         private readonly SitePath $paths,
@@ -27,6 +30,12 @@ final class Backups
         private readonly int $maxBackups = 10,
     ) {
         $this->backupsDir = rtrim($storageDir, '/') . '/backups';
+    }
+
+    /** Backups include member-area pages (PA-4), stored under their keys and restored into their areas. */
+    public function setAreaPages(\Closure $areaPages): void
+    {
+        $this->areaPages = $areaPages;
     }
 
     public function create(string $label = 'snapshot'): string
@@ -196,6 +205,12 @@ final class Backups
         $root = $this->paths->rootPath();
         if (is_dir($root)) {
             $this->collectHtmlFiles($root, '', $entries);
+        }
+
+        if ($this->areaPages !== null) {
+            foreach (($this->areaPages)() as $key => $abs) {
+                $entries[$key] = $abs;
+            }
         }
 
         // Active templates

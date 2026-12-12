@@ -44,6 +44,71 @@ final class PageService
         private readonly ?SharedBlocks $shared = null,
     ) {}
 
+    private ?MemberAreas $areas = null;
+
+    public function setMemberAreas(MemberAreas $areas): void
+    {
+        $this->areas = $areas;
+    }
+
+    /** Operations that only make sense on site pages (themes, menus, URLs, drafts) refuse member-area pages. */
+    private static function assertSitePage(string $pageKey, string $what): void
+    {
+        if (MemberAreas::isAreaKey($pageKey)) {
+            throw new InvalidArgumentException($what . " isn't available for member-area pages: they keep their own look and live in the area's folder.");
+        }
+    }
+
+    /**
+     * A new page in a member area (PA-4): a copy of the area's _template.html with its title set ({{TITLE}}
+     * placeholders, else the <title> element). The path is relative to the area; folders are created as needed.
+     *
+     * @return array<string, mixed> the new page
+     */
+    public function createAreaPage(string $areaId, string $path, string $title): array
+    {
+        if ($this->areas === null || ($area = $this->areas->get($areaId)) === null) {
+            throw new InvalidArgumentException('Unknown member area: ' . $areaId);
+        }
+        $title = trim(preg_replace('/\s+/u', ' ', $title) ?? $title);
+        if ($title === '' || mb_strlen($title) > 300) {
+            throw new InvalidArgumentException('Give the page a title (300 characters at most).');
+        }
+        $path = trim($path);
+        if ($path === '') {
+            $path = SitePath::slugifySegment($title);
+        }
+        if (!preg_match('/\.html?$/i', $path)) {
+            $path = implode('/', array_map(static fn(string $s): string => SitePath::slugifySegment($s), explode('/', trim($path, '/')))) . '.html';
+        }
+        $rel = MemberAreas::normalizeRelative($path);
+        $template = $this->areas->templatePath($areaId);
+        if ($template === null) {
+            throw new RuntimeException('New pages in "' . $area['label'] . '" are copied from ' . $area['dir'] . '/' . MemberAreas::TEMPLATE . ', which does not exist. Ask whoever runs the area to add one.');
+        }
+        if (!is_writable($area['dir'])) {
+            throw new RuntimeException('WYSite cannot write to ' . $area['dir'] . '. Ask whoever runs the server to let the web server\'s user write to that folder.');
+        }
+        $key = MemberAreas::KEY_PREFIX . $areaId . '/' . $rel;
+        $abs = $this->areas->resolveInArea($area, $rel, false);
+        if (file_exists($abs)) {
+            throw new InvalidArgumentException('A page already exists at ' . $rel . '.');
+        }
+        $html = (string) file_get_contents($template);
+        $safe = h($title);
+        if (str_contains($html, '{{TITLE}}')) {
+            $html = str_replace('{{TITLE}}', $safe, $html);
+        } elseif (preg_match('/<title\b[^>]*>.*?<\/title>/si', $html)) {
+            $html = preg_replace('/<title\b[^>]*>.*?<\/title>/si', '<title>' . $safe . '</title>', $html, 1) ?? $html;
+        }
+        $dir = dirname($abs);
+        if (!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) {
+            throw new RuntimeException('WYSite cannot create the folder ' . $dir . '.');
+        }
+        $this->fs->writeSitePage($abs, $html, false);
+        return $this->readPage($key);
+    }
+
     /** @return array<string, mixed> */
     public function readPage(string $pageKey): array
     {
@@ -258,8 +323,8 @@ final class PageService
 
         $updated = HtmlSplicer::applyOptionalSlots($updated);
 
-        // Link wysite-components.css if section styles were pasted
-        if (str_contains($updated, 'wy-c-')
+        // Link wysite-components.css if section styles were pasted (site pages: the file is in the site's assets)
+        if (empty($page['area']) && str_contains($updated, 'wy-c-')
             && !str_contains($updated, 'wysite-components.css')
             && is_file($this->paths->rootPath() . '/assets/wysite-components.css')
             && stripos($updated, '</head>') !== false
@@ -277,7 +342,7 @@ final class PageService
         $written = $this->fs->writeSitePage((string) $page['abs_path'], $updated);
 
         // Refresh blog/RSS excerpts if a published post body changed
-        if (!$page['is_draft'] && ($page['kind'] === 'blog-post' || ($page['tags'] ?? []) !== [])) {
+        if (empty($page['area']) && !$page['is_draft'] && ($page['kind'] === 'blog-post' || ($page['tags'] ?? []) !== [])) {
             $this->blog->rebuildAll();
         }
 
@@ -554,6 +619,11 @@ final class PageService
     {
         $page = $this->readPage($pageKey);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
+        if (!empty($page['area'])) {
+            // Member-area pages: only the title (and the editor's own fields); no theme, menu, tags or blog.
+            $input = array_intersect_key($input, array_flip(['title', 'excerpt', 'author', 'image', 'date']))
+                + ['kind' => 'page', 'hashtags' => '', 'exclude_template' => true, 'visibility' => PageVisibility::UNLISTED];
+        }
         $oldMeta = $page['meta'];
         $wasUnlisted = PageVisibility::isUnlisted($page);
 
@@ -626,6 +696,10 @@ final class PageService
             $this->fs->writeSitePage((string) $page['abs_path'], $html);
         }
 
+        if (!empty($page['area'])) {
+            return $this->readPage($pageKey);
+        }
+
         // Remove from menu once when transitioning Public -> Unlisted
         if (!$wasUnlisted && $visibility === PageVisibility::UNLISTED && !$page['is_draft']) {
             $this->navigation->removeLink($page['url']);
@@ -679,6 +753,7 @@ final class PageService
      */
     public function unpublishPage(string $publicKey): array
     {
+        self::assertSitePage($publicKey, 'Unpublishing');
         if ($this->paths->isDraftPath($publicKey)) {
             throw new InvalidArgumentException('Page is already a draft.');
         }
@@ -756,6 +831,7 @@ final class PageService
      */
     public function movePage(string $pageKey, string $newSlug, bool $rebuild = true, ?string $urlStyle = null): array
     {
+        self::assertSitePage($pageKey, 'Moving');
         $page = $this->readPage($pageKey);
         $urlStyle ??= (string) $this->settings->get('url_style', 'folder');
         $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
@@ -833,6 +909,7 @@ final class PageService
 
     public function duplicatePage(string $pageKey, string $newSlug): array
     {
+        self::assertSitePage($pageKey, 'Duplicating');
         $page = $this->readPage($pageKey);
         $urlStyle = (string) $this->settings->get('url_style', 'folder');
         $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
@@ -864,7 +941,7 @@ final class PageService
         $page = $this->readPage($pageKey);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'delete');
         $this->fs->deleteSitePage((string) $page['abs_path']);
-        if (!$page['is_draft']) {
+        if (!$page['is_draft'] && empty($page['area'])) {
             $this->navigation->removeLink($page['url']);
             $this->blog->rebuildAll();
         }
@@ -914,6 +991,7 @@ final class PageService
         ?string $forceKind = null,
         bool $cleanMarkup = false
     ): array {
+        self::assertSitePage($pageKey, 'Adopting into the theme');
         $page = $this->readPage($pageKey);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'adopt-theme');
         $dom = HtmlParser::parseDocument($page['html']);
@@ -981,6 +1059,7 @@ final class PageService
      */
     public function detachFromTheme(string $pageKey): array
     {
+        self::assertSitePage($pageKey, 'Detaching from the theme');
         $page = $this->readPage($pageKey);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         $meta = $page['meta'];

@@ -22,6 +22,15 @@ final class Revisions
         $this->revisionsDir = rtrim($storageDir, '/') . '/revisions';
     }
 
+    /** @var (\Closure(string): ?string)|null absolute path => member-area key ("@area/page.html") */
+    private ?\Closure $areaKeyForAbs = null;
+
+    /** Member-area pages (PA-4) keep revisions too, under "area__<id>/…" in WYSite's private storage. */
+    public function setAreaKeys(\Closure $areaKeyForAbs): void
+    {
+        $this->areaKeyForAbs = $areaKeyForAbs;
+    }
+
     public function snapshot(string $absPath, string $contents): ?string
     {
         $rel = $this->relativeForRevision($absPath);
@@ -42,6 +51,7 @@ final class Revisions
     public function listFor(string $pageKey): array
     {
         $rel = $this->paths->normalizePageKey($pageKey);
+        $rel = str_starts_with($rel, '@') ? 'area__' . substr($rel, 1) : $rel;
         $dir = $this->dirForRelative(str_replace(':', '__', $rel));
         if (!is_dir($dir)) {
             return [];
@@ -66,6 +76,7 @@ final class Revisions
             throw new InvalidArgumentException('Invalid revision id.');
         }
         $rel = $this->paths->normalizePageKey($pageKey);
+        $rel = str_starts_with($rel, '@') ? 'area__' . substr($rel, 1) : $rel;
         $file = $this->dirForRelative(str_replace(':', '__', $rel)) . '/' . $id . '.html';
         if (!is_file($file)) {
             throw new InvalidArgumentException('Revision not found.');
@@ -178,7 +189,8 @@ final class Revisions
         if (str_starts_with($norm, $root) && !str_starts_with($norm, $this->paths->editPath() . '/')) {
             return substr($norm, strlen($root));
         }
-        return null;
+        $areaKey = $this->areaKeyForAbs !== null ? ($this->areaKeyForAbs)($norm) : null;
+        return $areaKey !== null ? 'area__' . substr($areaKey, 1) : null;
     }
 
     private function dirForRelative(string $rel): string

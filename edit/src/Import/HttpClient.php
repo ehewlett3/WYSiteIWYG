@@ -41,7 +41,8 @@ final class HttpClient
      *   headers?: array<string, string>,
      *   body?: string,
      *   timeout?: int,
-     *   max_bytes?: int
+     *   max_bytes?: int,
+     *   follow_redirects?: bool
      * } $opts
      * @return array{ok: bool, status: int, url: string, final_url: string, content_type: string, headers: array<string, string>, body: string, error: string}
      */
@@ -52,6 +53,7 @@ final class HttpClient
         $body = (string) ($opts['body'] ?? '');
         $timeout = max(2, min(120, (int) ($opts['timeout'] ?? 15)));
         $maxBytes = max(1024, (int) ($opts['max_bytes'] ?? 8 * 1024 * 1024));
+        $followRedirects = ($opts['follow_redirects'] ?? true) !== false;
 
         $currentUrl = trim($url);
         for ($hop = 0; $hop <= self::MAX_REDIRECTS; $hop++) {
@@ -68,7 +70,7 @@ final class HttpClient
 
             $status = $res['status'];
             $loc = $res['headers']['location'] ?? '';
-            if (in_array($status, [301, 302, 303, 307, 308], true) && $loc !== '' && $hop < self::MAX_REDIRECTS) {
+            if ($followRedirects && in_array($status, [301, 302, 303, 307, 308], true) && $loc !== '' && $hop < self::MAX_REDIRECTS) {
                 $nextUrl = UrlLocalizer::resolveUrl($currentUrl, $loc);
                 if ($nextUrl === null) {
                     return $this->errResult($url, $currentUrl, $status, 'Invalid redirect location.');

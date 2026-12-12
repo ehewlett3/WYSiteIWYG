@@ -10,6 +10,7 @@ require __DIR__ . '/src/php-version.php'; // explains an old PHP instead of a bl
 require_once __DIR__ . '/bootstrap.php';
 
 use WYSite\App;
+use WYSite\Controllers\AreasController;
 use WYSite\Controllers\AuthController;
 use WYSite\Controllers\EditorController;
 use WYSite\Controllers\ImportController;
@@ -30,6 +31,7 @@ ImportController::register($router, $app);
 ThemesController::register($router, $app);
 WorkspaceController::register($router, $app);
 LocksController::register($router, $app);
+AreasController::register($router, $app);
 
 $request = Request::fromGlobals();
 $response = $router->dispatch($request, $app->auth(), $app->appUrl());

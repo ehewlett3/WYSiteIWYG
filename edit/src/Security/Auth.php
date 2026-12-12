@@ -57,6 +57,7 @@ final class Auth
                 'is_admin' => $isAdmin,
                 'created_at' => (string) ($u['created_at'] ?? ''),
                 'last_login_at' => (string) ($u['last_login_at'] ?? ''),
+                'provider_link' => is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null,
             ];
         }
         usort($out, static fn(array $a, array $b): int => strcmp($a['username'], $b['username']));
@@ -301,6 +302,49 @@ final class Auth
                 throw new RuntimeException('Cannot delete the last remaining administrator.');
             }
             unset($all[$norm]);
+            return $all;
+        });
+        $this->usersCache = null;
+    }
+
+    /**
+     * The membership-provider account linked to a user (PA-2), or null.
+     *
+     * @return array{link_id: string, name: string, email: string, linked_at: string}|null
+     */
+    public function providerLink(string $username): ?array
+    {
+        $u = $this->loadUsers()[$this->normalizeUsername($username)] ?? null;
+        $link = is_array($u) ? ($u['provider_link'] ?? null) : null;
+        if (!is_array($link) || (string) ($link['link_id'] ?? '') === '') {
+            return null;
+        }
+        return [
+            'link_id' => (string) $link['link_id'],
+            'name' => (string) ($link['name'] ?? ''),
+            'email' => (string) ($link['email'] ?? ''),
+            'linked_at' => (string) ($link['linked_at'] ?? ''),
+        ];
+    }
+
+    /** @param array{link_id: string, name: string, email: string}|null $link null unlinks */
+    public function setProviderLink(string $username, ?array $link): void
+    {
+        $norm = $this->normalizeUsername($username);
+        $this->store->update($this->usersFile, static function (array $all) use ($norm, $link): array {
+            if (!isset($all[$norm]) || !is_array($all[$norm])) {
+                throw new InvalidArgumentException('User not found.');
+            }
+            if ($link === null) {
+                unset($all[$norm]['provider_link']);
+            } else {
+                $all[$norm]['provider_link'] = [
+                    'link_id' => (string) $link['link_id'],
+                    'name' => (string) $link['name'],
+                    'email' => (string) $link['email'],
+                    'linked_at' => gmdate('c'),
+                ];
+            }
             return $all;
         });
         $this->usersCache = null;

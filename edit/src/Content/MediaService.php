@@ -56,6 +56,86 @@ final class MediaService
      */
     public function uploadImage(array $file): array
     {
+        [$raw, $ext, $mime, $stem] = $this->checkedImage($file);
+
+        AssetPolicy::ensureAssetsHtaccess($this->fs, $this->paths->rootPath());
+
+        $subDir = 'assets/uploads/' . gmdate('Y/m');
+        $relPath = $subDir . '/' . $stem . '.' . $ext;
+        $absPath = $this->paths->resolveAsset($relPath, false);
+
+        // Avoid clobbering a different existing file
+        $suffix = 2;
+        while (is_file($absPath)) {
+            $relPath = $subDir . '/' . $stem . '-' . $suffix . '.' . $ext;
+            $absPath = $this->paths->resolveAsset($relPath, false);
+            $suffix++;
+        }
+
+        $this->fs->atomicWrite($absPath, $raw);
+
+        return [
+            'path' => $relPath,
+            'url' => $relPath,
+            'size' => strlen($raw),
+            'mime' => $mime,
+        ];
+    }
+
+    /**
+     * Store an uploaded image in a member area's own media folder (PA-4): never in the site's media library.
+     * Files get the process umask (no chmod/chown). Returns the file name inside the folder.
+     *
+     * @param array<string, mixed> $file
+     * @return array{name: string, size: int, mime: string}
+     */
+    public function uploadImageToFolder(array $file, string $dir): array
+    {
+        [$raw, $ext, $mime, $stem] = $this->checkedImage($file);
+        if (is_link($dir) || (file_exists($dir) && !is_dir($dir))) {
+            throw new RuntimeException('The media folder ' . $dir . ' is not a folder.');
+        }
+        if (!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) {
+            throw new RuntimeException('WYSite cannot create the media folder ' . $dir . '.');
+        }
+        if (!is_writable($dir)) {
+            throw new RuntimeException('WYSite cannot write to ' . $dir . '.');
+        }
+        $name = $stem . '.' . $ext;
+        for ($i = 2; file_exists($dir . '/' . $name); $i++) {
+            $name = $stem . '-' . $i . '.' . $ext;
+        }
+        $this->fs->atomicWrite($dir . '/' . $name, $raw);
+        return ['name' => $name, 'size' => strlen($raw), 'mime' => $mime];
+    }
+
+    /**
+     * Images in a member area's media folder (newest first), for the editor's picker.
+     *
+     * @return list<array{name: string, size: int, mtime: int}>
+     */
+    public function listFolderImages(string $dir, int $limit = 60): array
+    {
+        $out = [];
+        foreach (@scandir($dir) ?: [] as $name) {
+            $abs = $dir . '/' . $name;
+            if ($name[0] === '.' || is_link($abs) || !is_file($abs) || !in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), array_values(AssetPolicy::IMAGE_UPLOAD_MIME_MAP), true)) {
+                continue;
+            }
+            $out[] = ['name' => $name, 'size' => (int) filesize($abs), 'mtime' => (int) filemtime($abs)];
+        }
+        usort($out, static fn(array $a, array $b): int => $b['mtime'] <=> $a['mtime']);
+        return array_slice($out, 0, $limit);
+    }
+
+    /**
+     * Validate an uploaded image: size, type (by content), SVG sanitizing, a safe file stem.
+     *
+     * @param array<string, mixed> $file
+     * @return array{0: string, 1: string, 2: string, 3: string} raw bytes, extension, mime, stem
+     */
+    private function checkedImage(array $file): array
+    {
         $err = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
         if ($err !== UPLOAD_ERR_OK) {
             throw new RuntimeException('File upload failed (error code ' . $err . ').');
@@ -83,30 +163,9 @@ final class MediaService
             $raw = AssetPolicy::sanitizeSvg($raw);
         }
 
-        AssetPolicy::ensureAssetsHtaccess($this->fs, $this->paths->rootPath());
-
         $origName = (string) ($file['name'] ?? ('image.' . $ext));
         $stem = pathinfo(AssetPolicy::safeFilename($origName, $ext), PATHINFO_FILENAME);
-        $subDir = 'assets/uploads/' . gmdate('Y/m');
-        $relPath = $subDir . '/' . $stem . '.' . $ext;
-        $absPath = $this->paths->resolveAsset($relPath, false);
-
-        // Avoid clobbering a different existing file
-        $suffix = 2;
-        while (is_file($absPath)) {
-            $relPath = $subDir . '/' . $stem . '-' . $suffix . '.' . $ext;
-            $absPath = $this->paths->resolveAsset($relPath, false);
-            $suffix++;
-        }
-
-        $this->fs->atomicWrite($absPath, $raw);
-
-        return [
-            'path' => $relPath,
-            'url' => $relPath,
-            'size' => strlen($raw),
-            'mime' => $mime,
-        ];
+        return [$raw, $ext, $mime, $stem];
     }
 
     /**

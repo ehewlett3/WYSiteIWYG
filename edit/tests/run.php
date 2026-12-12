@@ -404,6 +404,7 @@ $t->test('Router declarative audit verifies CSRF on EVERY POST route and admin a
     ThemesController::register($router, $box['app']);
     WorkspaceController::register($router, $box['app']);
     \WYSite\Controllers\LocksController::register($router, $box['app']);
+    \WYSite\Controllers\AreasController::register($router, $box['app']);
 
     $routes = $router->routes();
     TestRunner::assertTrue(count($routes) >= 45, 'Expected >= 45 routes');
@@ -412,7 +413,7 @@ $t->test('Router declarative audit verifies CSRF on EVERY POST route and admin a
         if (in_array('POST', $r['methods'], true)) {
             TestRunner::assertTrue($r['csrf'] === true, "POST route {$name} MUST require CSRF");
         }
-        if (str_starts_with($name, 'import') || str_starts_with($name, 'adopt') || str_starts_with($name, 'tools-') || str_starts_with($name, 'job-') || str_starts_with($name, 'locks-')) {
+        if (str_starts_with($name, 'import') || str_starts_with($name, 'adopt') || str_starts_with($name, 'tools-') || str_starts_with($name, 'job-') || str_starts_with($name, 'locks-') || in_array($name, ['settings-save-areas', 'settings-user-provider-unlink'], true)) {
             TestRunner::assertSame('admin', $r['auth'], "Route {$name} MUST require admin");
         }
     }
@@ -2031,6 +2032,7 @@ foreach ([
     'import-retirement',
     'tick',
     'calendar',
+    'member-areas',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

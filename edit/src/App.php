@@ -7,6 +7,7 @@ use WYSite\Ai\AiService;
 use WYSite\Content\BlogService;
 use WYSite\Content\ComponentService;
 use WYSite\Content\MediaService;
+use WYSite\Content\MemberAreas;
 use WYSite\Content\NavigationService;
 use WYSite\Content\PageIndex;
 use WYSite\Content\PageService;
@@ -28,6 +29,7 @@ use WYSite\Jobs\JobRunner;
 use WYSite\Jobs\Ticker;
 use WYSite\Plugins\EmbedEngine;
 use WYSite\Plugins\PluginManager;
+use WYSite\Security\AreaAccess;
 use WYSite\Security\Auth;
 use WYSite\Security\EditLocks;
 use WYSite\Security\InstallGate;
@@ -138,7 +140,10 @@ final class App
             $fs = new Filesystem($this->rootPath, $this->editPath);
             // Wire page write filters & revision snapshots cleanly on the instance (no static globals!)
             $fs->addPageWriteFilter(function (string $absPath, string $html): string {
-                $html = $this->embeds()->processPageHtml($absPath, $html);
+                // Plugin embeds are for site pages; member-area pages are written as they are.
+                if (!MemberAreas::isAreaKey((string) $this->pageKeyForAbs($absPath))) {
+                    $html = $this->embeds()->processPageHtml($absPath, $html);
+                }
                 return PageVisibility::applyRobotsMeta($html);
             });
             $fs->addBeforePageChangeHook(function (string $absPath, string $previous): void {
@@ -162,10 +167,18 @@ final class App
                 $key = $this->pageKeyForAbs($absPath);
                 if ($key !== null) {
                     $this->pageLocks()->check($key, 'edit');
+                    // Member-area pages (PA-3): the membership provider is asked again before every write.
+                    if (MemberAreas::isAreaKey($key)) {
+                        $this->areaAccess()->assertCanEdit($this->actingUser(), $key);
+                    }
                 }
             });
             // A page written over (or deleted from) a moved address must drop that address's 301 rule.
-            $fs->addAfterPageChangeHook(fn(string $absPath) => $this->movedPages()->onPageChange($absPath));
+            $fs->addAfterPageChangeHook(function (string $absPath): void {
+                if (!MemberAreas::isAreaKey((string) $this->pageKeyForAbs($absPath))) {
+                    $this->movedPages()->onPageChange($absPath);
+                }
+            });
             return $fs;
         });
     }
@@ -177,7 +190,48 @@ final class App
 
     public function paths(): SitePath
     {
-        return $this->get('paths', fn(): SitePath => new SitePath($this->rootPath, $this->editPath));
+        return $this->get('paths', function (): SitePath {
+            $paths = new SitePath($this->rootPath, $this->editPath);
+            $paths->setMemberAreas(fn(): MemberAreas => $this->memberAreas());
+            return $paths;
+        });
+    }
+
+    /** Member areas (PA-1): members-only folders outside the web root, edited in place. */
+    public function memberAreas(): MemberAreas
+    {
+        return $this->get('memberAreas', fn(): MemberAreas => new MemberAreas($this->settings(), $this->rootPath, $this->editPath));
+    }
+
+    /** Who may edit member-area pages, asked of the membership provider (PA-2, PA-3). */
+    public function areaAccess(): AreaAccess
+    {
+        return $this->get('areaAccess', fn(): AreaAccess => new AreaAccess(
+            $this->memberAreas(),
+            $this->http(),
+            $this->auth(),
+            static fn(): ?string => isset($_SERVER['HTTP_COOKIE']) ? (string) $_SERVER['HTTP_COOKIE'] : null
+        ));
+    }
+
+    /** @var array<string, mixed>|null */
+    private ?array $actingUser = null;
+
+    /**
+     * The WYSite user this request acts for, for checks below the controllers (member-area saves). Controllers
+     * receive the user from the router; the CLI and tests can name one here.
+     *
+     * @param array<string, mixed>|null $user
+     */
+    public function actAs(?array $user): void
+    {
+        $this->actingUser = $user;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function actingUser(): ?array
+    {
+        return $this->actingUser ?? $this->auth()->currentUser();
     }
 
     public function settings(): SettingsStore
@@ -200,22 +254,38 @@ final class App
 
     public function revisions(): Revisions
     {
-        return $this->get('revisions', fn(): Revisions => new Revisions(
-            $this->fs(),
-            $this->paths(),
-            $this->storageDir,
-            (int) ($this->config['max_revisions_per_page'] ?? 20)
-        ));
+        return $this->get('revisions', function (): Revisions {
+            $revisions = new Revisions(
+                $this->fs(),
+                $this->paths(),
+                $this->storageDir,
+                (int) ($this->config['max_revisions_per_page'] ?? 20)
+            );
+            $revisions->setAreaKeys(fn(string $abs): ?string => $this->memberAreas()->keyForAbs($abs));
+            return $revisions;
+        });
     }
 
     public function backups(): Backups
     {
-        return $this->get('backups', fn(): Backups => new Backups(
-            $this->fs(),
-            $this->paths(),
-            $this->storageDir,
-            (int) ($this->config['max_backups'] ?? 10)
-        ));
+        return $this->get('backups', function (): Backups {
+            $backups = new Backups(
+                $this->fs(),
+                $this->paths(),
+                $this->storageDir,
+                (int) ($this->config['max_backups'] ?? 10)
+            );
+            $backups->setAreaPages(function (): array {
+                $out = [];
+                foreach ($this->memberAreas()->areas() as $area) {
+                    foreach ($this->memberAreas()->pages($area['id']) as $rel) {
+                        $out[MemberAreas::KEY_PREFIX . $area['id'] . '/' . $rel] = $area['dir'] . '/' . $rel;
+                    }
+                }
+                return $out;
+            });
+            return $backups;
+        });
     }
 
     public function auth(): Auth
@@ -246,7 +316,14 @@ final class App
 
     public function pageLocks(): PageLocks
     {
-        return $this->get('pageLocks', fn(): PageLocks => new PageLocks($this->jsonStore(), $this->storageDir));
+        return $this->get('pageLocks', function (): PageLocks {
+            $locks = new PageLocks($this->jsonStore(), $this->storageDir);
+            // Each member area starts from its own default (layout unless set): the site rule never covers areas.
+            foreach ($this->memberAreas()->areas() as $area) {
+                $locks->setAreaDefault($area['id'], $area['default_lock']);
+            }
+            return $locks;
+        });
     }
 
     /**
@@ -263,6 +340,12 @@ final class App
         $root = $this->rootPath . '/';
         if (str_starts_with($norm, $root)) {
             return substr($norm, strlen($root));
+        }
+        if (!empty($this->settings()->get('member_areas', []))) {
+            $areaKey = $this->memberAreas()->keyForAbs($norm);
+            if ($areaKey !== null) {
+                return $areaKey;
+            }
         }
         $rootReal = realpath($this->rootPath);
         $dirReal = realpath(dirname($norm));
@@ -306,7 +389,11 @@ final class App
 
     public function pageIndex(): PageIndex
     {
-        return $this->get('pageIndex', fn(): PageIndex => new PageIndex($this->fs(), $this->paths(), $this->settings()));
+        return $this->get('pageIndex', function (): PageIndex {
+            $index = new PageIndex($this->fs(), $this->paths(), $this->settings());
+            $index->setMemberAreas($this->memberAreas());
+            return $index;
+        });
     }
 
     public function renderer(): TemplateRenderer
@@ -374,30 +461,38 @@ final class App
 
     public function pages(): PageService
     {
-        return $this->get('pages', fn(): PageService => new PageService(
-            $this->fs(),
-            $this->paths(),
-            $this->pageIndex(),
-            $this->settings(),
-            $this->renderer(),
-            $this->navigation(),
-            $this->blog(),
-            $this->backups(),
-            $this->siteUrl,
-            $this->sharedBlocks()
-        ));
+        return $this->get('pages', function (): PageService {
+            $pages = new PageService(
+                $this->fs(),
+                $this->paths(),
+                $this->pageIndex(),
+                $this->settings(),
+                $this->renderer(),
+                $this->navigation(),
+                $this->blog(),
+                $this->backups(),
+                $this->siteUrl,
+                $this->sharedBlocks()
+            );
+            $pages->setMemberAreas($this->memberAreas());
+            return $pages;
+        });
     }
 
     public function preview(): PreviewRenderer
     {
-        return $this->get('preview', fn(): PreviewRenderer => new PreviewRenderer(
-            $this->pages(),
-            $this->settings(),
-            $this->locks(),
-            $this->appUrl,
-            $this->siteUrl,
-            $this->pageLocks()
-        ));
+        return $this->get('preview', function (): PreviewRenderer {
+            $preview = new PreviewRenderer(
+                $this->pages(),
+                $this->settings(),
+                $this->locks(),
+                $this->appUrl,
+                $this->siteUrl,
+                $this->pageLocks()
+            );
+            $preview->setAreaCheck(fn(string $key, array $user): array => $this->areaAccess()->editCheck($user, $key));
+            return $preview;
+        });
     }
 
     public function components(): ComponentService

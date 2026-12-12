@@ -124,8 +124,9 @@ function initEditorShell(context) {
     return data;
   }
 
-  async function apiGet(action) {
-    const res = await fetch(`${context.appUrl}/index.php?action=${encodeURIComponent(action)}`, {
+  async function apiGet(action, params = {}) {
+    const query = Object.entries(params).map(([k, v]) => `&${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("");
+    const res = await fetch(`${context.appUrl}/index.php?action=${encodeURIComponent(action)}${query}`, {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
@@ -138,6 +139,7 @@ function initEditorShell(context) {
     const fd = new FormData();
     fd.append("csrf_token", context.csrfToken);
     fd.append("image", file);
+    fd.append("path", context.pageKey); // member-area pages keep their images in the area's own media folder
     const res = await fetch(`${context.appUrl}/index.php?action=upload-image`, {
       method: "POST",
       credentials: "same-origin",
@@ -158,7 +160,7 @@ function initEditorShell(context) {
     return embedsCache;
   };
   const mediaSuggestions = () => {
-    mediaCache ??= apiGet("media-index").then((d) => d?.media || []);
+    mediaCache ??= apiGet("media-index", context.area ? { path: context.pageKey } : {}).then((d) => d?.media || []);
     return mediaCache;
   };
 

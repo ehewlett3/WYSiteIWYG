@@ -247,7 +247,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
                 <?php $pl = is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null; ?>
                 <?php if ($pl !== null): ?>
                   <?= h((string) (($pl['name'] ?? '') !== '' ? $pl['name'] : ($pl['email'] ?? ''))) ?>
-                  <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-provider-unlink') ?>" style="display:inline;">
+                  <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-provider-unlink') ?>" style="display:inline;" data-ws-confirm="Unlink <?= h((string) $u['username']) ?>'s portal account? They can't edit member-area pages until they link again.">
                     <?= $csrfField ?>
                     <input type="hidden" name="username" value="<?= h((string) $u['username']) ?>">
                     <button type="submit" class="ws-btn ws-btn--sm ws-btn--ghost">Unlink</button>

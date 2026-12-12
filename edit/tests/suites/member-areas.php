@@ -394,3 +394,50 @@ $t->test('Areas: uploads stay in the area media folder (relative URLs; the site 
         SsrfGuard::allowTestLoopbackPorts([]);
     }
 });
+
+$t->test('Areas: the Member areas screen, the settings tab (with validation), the account card and the users column render; saving settings validates', static function () use ($areaBox, $provider, $users, $ed, $boss): void {
+    SsrfGuard::allowTestLoopbackPorts([$provider['port']]);
+    $box = $areaBox();
+    copyDir(dirname(__DIR__, 2) . '/views', $box['root'] . '/edit/views');
+    ($provider['set'])($users);
+    $box['app']->auth()->setProviderLink('ed', ['link_id' => 'L-alice', 'name' => 'Alice Ames', 'email' => 'alice@example.test']);
+    $_SERVER['HTTP_COOKIE'] = 'portal_sid=bob-token';
+    try {
+        $app = ($box['fresh'])();
+        $router = new \WYSite\Http\Router();
+        \WYSite\Controllers\WorkspaceController::register($router, $app);
+        \WYSite\Controllers\AreasController::register($router, $app);
+        $routes = $router->routes();
+        $get = static fn(string $action, array $q, array $user): string => $routes[$action]['handler'](new \WYSite\Http\Request('GET', ['action' => $action] + $q, [], []), $user)->body;
+
+        $screen = $get('areas', [], $ed);
+        TestRunner::assertContains('data-ws-area="library"', $screen);
+        TestRunner::assertContains('Founding', $screen);
+        TestRunner::assertContains('area-page-create', $screen);
+        TestRunner::assertContains("signed in to the portal as someone else", $screen);
+        TestRunner::assertContains('Member areas', $get('settings', ['tab' => 'account'], $ed), 'nav entry');
+        $account = $get('settings', ['tab' => 'account'], $ed);
+        TestRunner::assertContains('data-ws-provider-link', $account);
+        TestRunner::assertContains('Unlink portal account', $account);
+        TestRunner::assertNotContains('bob-token', $account . $screen);
+        $tab = $get('settings', ['tab' => 'areas'], $boss);
+        TestRunner::assertContains('settings-save-areas', $tab);
+        TestRunner::assertContains('value="library"', $tab);
+        TestRunner::assertNotContains('settings-save-areas', $get('settings', ['tab' => 'areas'], $ed), 'editors never see the areas tab');
+        TestRunner::assertContains('Alice Ames', $get('settings', ['tab' => 'users'], $boss));
+
+        // Saving: an area inside the web root is refused and nothing changes.
+        $post = static fn(array $p): \WYSite\Http\Response => $routes['settings-save-areas']['handler'](new \WYSite\Http\Request('POST', ['action' => 'settings-save-areas'], $p, []), $boss);
+        $before = $app->settings()->get('member_areas');
+        $post(['areas' => [['id' => 'bad', 'label' => 'Bad', 'dir' => $box['root'], 'url_prefix' => '/m/', 'edit_permission' => 'x.edit']], 'me_url' => 'http://127.0.0.1:1/me', 'can_url' => 'http://127.0.0.1:1/can', 'cookie_name' => 'portal_sid']);
+        TestRunner::assertSame($before, ($box['fresh'])()->settings()->get('member_areas'));
+        $post(['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit', 'default_lock' => 'full']], 'me_url' => 'not a url', 'can_url' => '', 'cookie_name' => 'portal_sid']);
+        TestRunner::assertSame($before, ($box['fresh'])()->settings()->get('member_areas'), 'a bad provider address refuses the whole save');
+        $post(['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit', 'default_lock' => 'full']], 'me_url' => 'http://127.0.0.1:' . $provider['port'] . '/me', 'can_url' => 'http://127.0.0.1:' . $provider['port'] . '/can', 'cookie_name' => 'portal_sid']);
+        TestRunner::assertSame('full', ($box['fresh'])()->settings()->get('member_areas')[0]['default_lock'] ?? null);
+        TestRunner::assertSame('full', ($box['fresh'])()->pageLocks()->levelFor('@library/index.html'));
+    } finally {
+        unset($_SERVER['HTTP_COOKIE']);
+        SsrfGuard::allowTestLoopbackPorts([]);
+    }
+});

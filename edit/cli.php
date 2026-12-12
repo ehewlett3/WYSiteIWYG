@@ -42,6 +42,66 @@ $flag = static function (string $name, ?string $default = null) use ($args): ?st
 
 try {
     switch ($cmd) {
+        case 'locks':
+            $rules = $app->pageLocks()->rules();
+            if ($rules === []) {
+                echo "No locks.\n";
+                break;
+            }
+            $keys = array_values(array_map(static fn(array $p): string => (string) $p['key'], $app->pageIndex()->all(false)));
+            foreach ($rules as $r) {
+                $cov = $app->pageLocks()->coverage($r['path'], $keys);
+                printf("%-7s %-40s %4d page(s)%s\n", $r['level'], $r['path'] === '' ? '(whole site)' : $r['path'], $cov['governed'], $r['note'] !== '' ? '  ' . $r['note'] : '');
+            }
+            break;
+
+        case 'lock':
+            $path = $args[1] ?? null;
+            $level = $args[2] ?? null;
+            if ($path === null || $level === null) {
+                fwrite(STDERR, "Usage: php edit/cli.php lock <path> layout|full|none [--note=…]   (path: \"\" or / for the whole site, folder/ or page.html)\n");
+                exit(1);
+            }
+            $locks = $app->pageLocks();
+            $norm = \WYSite\Security\PageLocks::normalizePath($path);
+            $strength = ['none' => 0, 'layout' => 1, 'full' => 2];
+            $probe = $norm === '' ? '.site-probe.html' : (str_ends_with($norm, '/') ? $norm . '.probe.html' : $norm);
+            $current = $locks->levelFor($probe);
+            if (($strength[$level] ?? -1) < ($strength[$current] ?? 0) && $flag('confirm') === null) {
+                fwrite(STDERR, 'This weakens the ' . $current . ' lock on ' . \WYSite\Security\PageLocks::describePath($norm) . '. '
+                    . \WYSite\Controllers\LocksController::unlockEffect($current) . "\nRun again with --confirm to go ahead.\n");
+                exit(1);
+            }
+            $rule = $locks->set($norm, $level, (string) $flag('note', ''), 'cli');
+            $app->audit()->record('cli', 'lock-set', \WYSite\Security\PageLocks::describePath($norm), ['path' => $norm, 'level' => $level, 'previous' => $current]);
+            echo 'Set a ' . $rule['level'] . ' rule for ' . \WYSite\Security\PageLocks::describePath($norm) . ".\n";
+            break;
+
+        case 'unlock':
+            $path = $args[1] ?? null;
+            if ($path === null) {
+                fwrite(STDERR, "Usage: php edit/cli.php unlock <path> --confirm\n");
+                exit(1);
+            }
+            $locks = $app->pageLocks();
+            $norm = \WYSite\Security\PageLocks::normalizePath($path);
+            $rule = $locks->ruleAt($norm);
+            if ($rule === null) {
+                fwrite(STDERR, 'There is no rule for ' . \WYSite\Security\PageLocks::describePath($norm) . ".\n");
+                exit(1);
+            }
+            $warning = 'Removing the ' . $rule['level'] . ' lock on ' . \WYSite\Security\PageLocks::describePath($norm) . '. '
+                . \WYSite\Controllers\LocksController::unlockEffect((string) $rule['level']);
+            if ($flag('confirm') === null) {
+                fwrite(STDERR, $warning . "\nRun again with --confirm to go ahead.\n");
+                exit(1);
+            }
+            echo $warning . "\n";
+            $locks->remove($norm);
+            $app->audit()->record('cli', 'lock-remove', \WYSite\Security\PageLocks::describePath($norm), ['path' => $norm, 'level' => $rule['level']]);
+            echo "Removed.\n";
+            break;
+
         case 'import':
             $url = $args[1] ?? '';
             if ($url === '') {
@@ -239,6 +299,7 @@ WYSite 2.0 CLI
 Commands:
   import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]
   adopt [--apply (--path=<page> ... | --all)] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
+  locks | lock <path> layout|full|none [--note=…] [--confirm] | unlock <path> --confirm
   rebuild
   publish-due
   cron

@@ -261,3 +261,36 @@ $t->test('Locks dashboard: admin-only routes, unlock needs the warning (and typi
     TestRunner::assertContains('"readOnly":false', $res['html']);
     TestRunner::assertContains('data-ws-edit-block=', $res['html']);
 });
+
+$t->test('Locks CLI: list, set, unlock needs --confirm, and CLI adoption obeys locks', static function () use ($newBox): void {
+    $box = $newBox();
+    $edit = $box['root'] . '/edit';
+    $repo = dirname(__DIR__, 2);
+    foreach (['cli.php', 'bootstrap.php'] as $f) {
+        copy($repo . '/' . $f, $edit . '/' . $f);
+    }
+    copyDir($repo . '/src', $edit . '/src');
+    file_put_contents($box['root'] . '/old.html', '<!doctype html><html><head><title>Old</title></head><body><main><p>Old</p></main></body></html>');
+    $run = static function (string $args) use ($edit): array {
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($edit . '/cli.php') . ' ' . $args . ' 2>&1', $out, $code);
+        return [implode("\n", $out), $code];
+    };
+    [$out, $code] = $run('lock old.html layout --note=Original');
+    TestRunner::assertSame(0, $code, $out);
+    [$out] = $run('locks');
+    TestRunner::assertContains('old.html', $out);
+    TestRunner::assertContains('Original', $out);
+    [$out, $code] = $run('adopt --apply --path=old.html --theme=editorial');
+    TestRunner::assertSame(0, $code, $out);
+    TestRunner::assertContains('Skipped 1 locked page(s)', $out);
+    TestRunner::assertNotContains('WYSITE:BEGIN', (string) file_get_contents($box['root'] . '/old.html'), 'the locked page was not adopted');
+    [$out, $code] = $run('unlock old.html');
+    TestRunner::assertSame(1, $code);
+    TestRunner::assertContains('--confirm', $out);
+    [$out, $code] = $run('lock old.html none');
+    TestRunner::assertSame(1, $code, 'weakening needs --confirm too');
+    [$out, $code] = $run('unlock old.html --confirm');
+    TestRunner::assertSame(0, $code, $out);
+    [$out] = $run('locks');
+    TestRunner::assertContains('No locks', $out);
+});

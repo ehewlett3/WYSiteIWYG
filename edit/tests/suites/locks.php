@@ -186,3 +186,78 @@ $t->test('Locks: imports never overwrite a locked page, even with overwrite on',
     TestRunner::assertFalse($app->fs()->permitsImportWrite($root . '/kept/new/index.html'), 'a full lock blocks new files in its folder');
     unset($first);
 });
+
+$t->test('Locks dashboard: admin-only routes, unlock needs the warning (and typing for folders and full locks), audit, views', static function () use ($newBox): void {
+    $box = $newBox();
+    $app = $box['app'];
+    $app->pages()->createPage(['title' => 'Old', 'slug' => '2019/old', 'body' => '<p>Old.</p>']);
+    copyDir(dirname(__DIR__, 2) . '/views', $box['root'] . '/edit/views');
+    $router = new \WYSite\Http\Router();
+    \WYSite\Controllers\LocksController::register($router, $app);
+    \WYSite\Controllers\WorkspaceController::register($router, $app);
+    \WYSite\Controllers\PagesController::register($router, $app);
+    $routes = $router->routes();
+    foreach (['locks-set', 'locks-remove'] as $r) {
+        TestRunner::assertSame('admin', $routes[$r]['auth'], "{$r} is admin-only");
+        TestRunner::assertTrue($routes[$r]['csrf'] === true, "{$r} checks CSRF");
+    }
+    $admin = ['username' => 'boss', 'is_admin' => true, 'role' => 'admin'];
+    $editor = ['username' => 'ed', 'is_admin' => false, 'role' => 'editor'];
+    $post = static fn(string $action, array $p): \WYSite\Http\Response => $routes[$action]['handler'](new \WYSite\Http\Request('POST', ['action' => $action], $p, []), $admin);
+    $get = static fn(array $q, array $user): \WYSite\Http\Response => $routes[$q['action']]['handler'](new \WYSite\Http\Request('GET', $q, [], []), $user);
+    $locks = $app->pageLocks();
+
+    $post('locks-set', ['path' => '2019/', 'level' => 'full', 'note' => 'Archive']);
+    TestRunner::assertSame('full', $locks->levelFor('2019/old/index.html'), 'locking needs no confirmation');
+
+    // "Allow this page only" on a fully locked page: needs the checkbox AND the typed path.
+    $post('locks-set', ['path' => '2019/old/index.html', 'level' => 'none', 'return_page' => '2019/old/index.html']);
+    TestRunner::assertSame('full', $locks->levelFor('2019/old/index.html'), 'no confirmation: refused');
+    $post('locks-set', ['path' => '2019/old/index.html', 'level' => 'none', 'confirm_unlock' => '1']);
+    TestRunner::assertSame('full', $locks->levelFor('2019/old/index.html'), 'full lock needs the typed path');
+    $post('locks-set', ['path' => '2019/old/index.html', 'level' => 'none', 'confirm_unlock' => '1', 'confirm_path' => '2019/old/index.html']);
+    TestRunner::assertSame('none', $locks->levelFor('2019/old/index.html'), 'page exception set');
+
+    // Removing a folder lock needs the folder typed out.
+    $post('locks-remove', ['path' => '2019/', 'confirm_unlock' => '1', 'confirm_path' => 'wrong/']);
+    TestRunner::assertTrue($locks->ruleAt('2019/') !== null, 'wrong path: refused');
+    $post('locks-remove', ['path' => '2019/', 'confirm_unlock' => '1', 'confirm_path' => '2019/']);
+    TestRunner::assertSame(null, $locks->ruleAt('2019/'));
+    // Removing a "none" exception tightens nothing, so it needs no confirmation.
+    $post('locks-remove', ['path' => '2019/old/index.html']);
+    TestRunner::assertSame(null, $locks->ruleAt('2019/old/index.html'));
+
+    // A whole-site lock is removed by typing "site".
+    $post('locks-set', ['path' => '', 'level' => 'layout']);
+    $post('locks-remove', ['path' => '', 'confirm_unlock' => '1', 'confirm_path' => '']);
+    TestRunner::assertTrue($locks->ruleAt('') !== null);
+    $post('locks-remove', ['path' => '', 'confirm_unlock' => '1', 'confirm_path' => 'site']);
+    TestRunner::assertSame(null, $locks->ruleAt(''));
+
+    $actions = array_column($app->audit()->recent(50), 'action');
+    TestRunner::assertTrue(count(array_keys($actions, 'lock-set', true)) >= 3, 'lock-set audited');
+    TestRunner::assertTrue(count(array_keys($actions, 'lock-remove', true)) >= 3, 'lock-remove audited');
+
+    // Views: editors see locks (no forms); admins see the unlock warning with "Allow this page only".
+    $locks->set('2019/', 'full', 'Archive', 'boss');
+    $view = $get(['action' => 'settings', 'tab' => 'locks'], $editor);
+    TestRunner::assertContains('Archive', $view->body);
+    TestRunner::assertNotContains('action=locks-set', $view->body, 'editors cannot change locks');
+    $warn = $get(['action' => 'settings', 'tab' => 'locks', 'page' => '2019/old/index.html'], $admin);
+    TestRunner::assertContains('Allow this page only', $warn->body);
+    TestRunner::assertContains('What becomes possible', $warn->body);
+    TestRunner::assertContains('name="confirm_path"', $warn->body);
+    $pages = $get(['action' => 'pages'], $editor);
+    TestRunner::assertContains('data-locked="full"', $pages->body);
+    TestRunner::assertContains('data-ws-page-filter="locked"', $pages->body);
+
+    // The editor opens a fully locked page read-only.
+    $res = $app->preview()->renderLiveEditor('2019/old/index.html', $admin, false);
+    TestRunner::assertContains('"readOnly":true', $res['html']);
+    TestRunner::assertContains('data-ws-page-lock="full"', $res['html']);
+    TestRunner::assertNotContains('data-ws-edit-block=', $res['html'], 'no edit triggers on a read-only page');
+    $locks->set('2019/', 'layout', '', 'boss');
+    $res = $app->preview()->renderLiveEditor('2019/old/index.html', $admin, false);
+    TestRunner::assertContains('"readOnly":false', $res['html']);
+    TestRunner::assertContains('data-ws-edit-block=', $res['html']);
+});

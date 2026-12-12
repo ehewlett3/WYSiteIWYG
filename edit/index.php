@@ -13,6 +13,7 @@ use WYSite\App;
 use WYSite\Controllers\AuthController;
 use WYSite\Controllers\EditorController;
 use WYSite\Controllers\ImportController;
+use WYSite\Controllers\LocksController;
 use WYSite\Controllers\PagesController;
 use WYSite\Controllers\ThemesController;
 use WYSite\Controllers\WorkspaceController;
@@ -28,6 +29,7 @@ EditorController::register($router, $app);
 ImportController::register($router, $app);
 ThemesController::register($router, $app);
 WorkspaceController::register($router, $app);
+LocksController::register($router, $app);
 
 $request = Request::fromGlobals();
 $response = $router->dispatch($request, $app->auth(), $app->appUrl());

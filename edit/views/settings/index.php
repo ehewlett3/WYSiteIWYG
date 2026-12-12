@@ -23,6 +23,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
     <a class="ws-tab <?= $tab === 'plugins' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=plugins') ?>">Plugins</a>
     <a class="ws-tab <?= $tab === 'system' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=system') ?>">System</a>
   <?php endif; ?>
+  <a class="ws-tab <?= $tab === 'locks' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=locks') ?>">Locks</a>
   <a class="ws-tab <?= $tab === 'account' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=account') ?>">My Account</a>
 </nav>
 
@@ -486,6 +487,171 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
     <?php endif; ?>
   </section>
 
+<?php elseif ($tab === 'locks'): ?>
+  <?php
+    $lockRules = is_array($data['lock_rules'] ?? null) ? $data['lock_rules'] : [];
+    $lockFocus = is_array($data['lock_focus'] ?? null) ? $data['lock_focus'] : null;
+    $lockKeys = is_array($data['lock_page_keys'] ?? null) ? $data['lock_page_keys'] : [];
+    $describe = static fn(string $p): string => \WYSite\Security\PageLocks::describePath($p);
+    $levelBadge = static fn(string $l): string => match ($l) {
+        'full' => '<span class="ws-badge ws-badge--fail">Full lock</span>',
+        'layout' => '<span class="ws-badge ws-badge--warn">Layout lock</span>',
+        default => '<span class="ws-badge ws-badge--pass">Unlocked (exception)</span>',
+    };
+  ?>
+  <?php if ($lockFocus !== null): ?>
+    <?php $fr = is_array($lockFocus['rule'] ?? null) ? $lockFocus['rule'] : null; ?>
+    <section class="ws-card ws-card--danger ws-stack" id="ws-unlock">
+      <h2>Unlock <?= h((string) $lockFocus['page']) ?>?</h2>
+      <?php if ($fr === null || ($fr['level'] ?? 'none') === 'none'): ?>
+        <p>This page is not locked.</p>
+      <?php else: ?>
+        <?php
+          $frPath = (string) $fr['path'];
+          $frLevel = (string) $fr['level'];
+          $cov = is_array($lockFocus['coverage'] ?? null) ? $lockFocus['coverage'] : ['covered' => 1, 'governed' => 1];
+          $isOwnRule = $frPath === (string) $lockFocus['page'];
+          $typed = $frLevel === 'full' || !$isOwnRule;
+        ?>
+        <p>
+          <?= $levelBadge($frLevel) ?>
+          The rule for <strong><?= h($describe($frPath)) ?></strong> governs this page<?= !empty($fr['area_default']) ? ' (the member area\'s default)' : '' ?>.
+          It covers <?= (int) $cov['covered'] ?> page(s)<?= (int) $cov['governed'] !== (int) $cov['covered'] ? ', ' . (int) $cov['governed'] . ' of them directly' : '' ?>.
+          <?php if (($fr['note'] ?? '') !== ''): ?>Note: “<?= h((string) $fr['note']) ?>”.<?php endif; ?>
+        </p>
+        <p><strong>What becomes possible:</strong> <?= h(\WYSite\Controllers\LocksController::unlockEffect($frLevel)) ?></p>
+        <?php if ($isAdmin): ?>
+          <form method="post" action="<?= h($appUrl . '/index.php?action=locks-set') ?>" class="ws-stack">
+            <?= $csrfField ?>
+            <input type="hidden" name="path" value="<?= h((string) $lockFocus['page']) ?>">
+            <input type="hidden" name="level" value="none">
+            <input type="hidden" name="return_page" value="<?= h((string) $lockFocus['page']) ?>">
+            <input type="hidden" name="note" value="Exception: this page only">
+            <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1" required> <span>I understand that this page is no longer protected by the lock.</span></label>
+            <?php if ($frLevel === 'full'): ?>
+              <label class="ws-field"><span>Type <code><?= h((string) $lockFocus['page']) ?></code> to confirm</span><input type="text" name="confirm_path" autocomplete="off" required></label>
+            <?php endif; ?>
+            <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Allow this page only</button></div>
+          </form>
+          <?php if (empty($fr['area_default'])): ?>
+            <details>
+              <summary>Remove the lock for <?= h($describe($frPath)) ?> instead</summary>
+              <form method="post" action="<?= h($appUrl . '/index.php?action=locks-remove') ?>" class="ws-stack" style="margin-top:10px;">
+                <?= $csrfField ?>
+                <input type="hidden" name="path" value="<?= h($frPath) ?>">
+                <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1" required> <span>I understand that every page this rule covers loses its protection.</span></label>
+                <?php if ($typed): ?>
+                  <label class="ws-field"><span>Type <code><?= h($frPath === '' ? 'site' : $frPath) ?></code> to confirm</span><input type="text" name="confirm_path" autocomplete="off" required></label>
+                <?php endif; ?>
+                <div class="ws-row"><button type="submit" class="ws-btn ws-btn--danger">Remove this lock</button></div>
+              </form>
+            </details>
+          <?php endif; ?>
+        <?php else: ?>
+          <p class="ws-muted">Only an administrator can unlock it.</p>
+        <?php endif; ?>
+      <?php endif; ?>
+    </section>
+  <?php endif; ?>
+
+  <section class="ws-card ws-stack">
+    <h2>Locks</h2>
+    <p class="ws-muted">
+      Locks protect pages from accidental changes. A <strong>layout lock</strong> stops adopting pages into the theme and
+      stops imports overwriting them; editing in place still works. A <strong>full lock</strong> stops every change WYSite
+      could make. The nearest rule wins: a page's own rule, then its deepest folder, then the whole site. Locks are not
+      visitor access control: locked pages stay public.
+    </p>
+    <?php if ($lockRules === []): ?>
+      <p>No locks yet.</p>
+    <?php else: ?>
+      <div class="ws-table-wrap">
+        <table class="ws-table">
+          <thead><tr><th>Applies to</th><th>Level</th><th>Pages</th><th>Note</th><th>Set by</th><?php if ($isAdmin): ?><th></th><?php endif; ?></tr></thead>
+          <tbody>
+            <?php foreach ($lockRules as $r): ?>
+              <?php $rPath = (string) $r['path']; $rLevel = (string) $r['level']; $rTyped = $rPath === '' || str_ends_with($rPath, '/') || $rLevel === 'full'; ?>
+              <tr>
+                <td><?= $rPath === '' ? '<strong>Whole site</strong>' : '<code>' . h($rPath) . '</code>' ?></td>
+                <td><?= $levelBadge($rLevel) ?></td>
+                <td class="ws-small"><?= (int) $r['coverage']['governed'] ?><?= (int) $r['coverage']['covered'] !== (int) $r['coverage']['governed'] ? ' <span class="ws-faint">of ' . (int) $r['coverage']['covered'] . '</span>' : '' ?></td>
+                <td class="ws-small"><?= h((string) $r['note']) ?></td>
+                <td class="ws-small ws-faint"><?= h((string) $r['by']) ?><?= ($r['at'] ?? '') !== '' ? ' · ' . h(substr((string) $r['at'], 0, 10)) : '' ?></td>
+                <?php if ($isAdmin): ?>
+                  <td>
+                    <details>
+                      <summary class="ws-btn ws-btn--sm ws-btn--danger-outline">Remove…</summary>
+                      <form method="post" action="<?= h($appUrl . '/index.php?action=locks-remove') ?>" class="ws-stack" style="margin-top:8px; min-width:260px;">
+                        <?= $csrfField ?>
+                        <input type="hidden" name="path" value="<?= h($rPath) ?>">
+                        <?php if ($rLevel !== 'none'): ?>
+                          <p class="ws-small"><?= h(\WYSite\Controllers\LocksController::unlockEffect($rLevel)) ?></p>
+                          <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1"> <span>I understand</span></label>
+                          <?php if ($rTyped): ?>
+                            <label class="ws-field"><span>Type <code><?= h($rPath === '' ? 'site' : $rPath) ?></code></span><input type="text" name="confirm_path" autocomplete="off"></label>
+                          <?php endif; ?>
+                        <?php endif; ?>
+                        <button type="submit" class="ws-btn ws-btn--sm ws-btn--danger">Remove rule</button>
+                      </form>
+                    </details>
+                  </td>
+                <?php endif; ?>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <?php if ($isAdmin): ?>
+    <section class="ws-card ws-stack">
+      <h2>Add a lock</h2>
+      <form method="post" action="<?= h($appUrl . '/index.php?action=locks-set') ?>" class="ws-stack">
+        <?= $csrfField ?>
+        <div class="ws-grid ws-grid--3">
+          <label class="ws-field">
+            <span>Page or folder</span>
+            <input type="text" name="path" list="ws-lock-paths" placeholder="2019/ or about/index.html (empty: whole site)">
+            <small>A folder ends with <code>/</code>. Leave empty for the whole site.</small>
+            <datalist id="ws-lock-paths">
+              <?php
+                $folders = [];
+                foreach ($lockKeys as $k) {
+                    $parts = explode('/', (string) $k);
+                    array_pop($parts);
+                    $acc = '';
+                    foreach ($parts as $seg) { $acc .= $seg . '/'; $folders[$acc] = true; }
+                }
+                ksort($folders);
+              ?>
+              <?php foreach (array_keys($folders) as $f): ?><option value="<?= h((string) $f) ?>"><?php endforeach; ?>
+              <?php foreach ($lockKeys as $k): ?><?php if (!str_starts_with((string) $k, 'draft:')): ?><option value="<?= h((string) $k) ?>"><?php endif; ?><?php endforeach; ?>
+            </datalist>
+          </label>
+          <label class="ws-field">
+            <span>Level</span>
+            <select name="level">
+              <option value="layout">Layout lock (no adopt into theme, no import overwrite)</option>
+              <option value="full">Full lock (no changes at all)</option>
+              <option value="none">Exception (unlocked inside a locked folder)</option>
+            </select>
+          </label>
+          <label class="ws-field">
+            <span>Note <small class="ws-faint">(optional)</small></span>
+            <input type="text" name="note" maxlength="300" placeholder="Why it's locked">
+          </label>
+        </div>
+        <p class="ws-small ws-faint">A rule weaker than the one that applies now counts as unlocking: it asks for confirmation.</p>
+        <details>
+          <summary class="ws-small">Confirm an unlock</summary>
+          <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1"> <span>I understand that this weakens a lock</span></label>
+          <label class="ws-field"><span>For a folder, the whole site (<code>site</code>) or a full lock, type its path</span><input type="text" name="confirm_path" autocomplete="off"></label>
+        </details>
+        <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Save rule</button></div>
+      </form>
+    </section>
+  <?php endif; ?>
 <?php elseif ($tab === 'system' && $isAdmin): ?>
   <?php
     $checks = is_array($data['checks'] ?? null) ? $data['checks'] : ['ok' => true, 'checks' => []];

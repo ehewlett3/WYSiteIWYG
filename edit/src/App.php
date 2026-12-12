@@ -337,7 +337,8 @@ final class App
             $this->settings(),
             $this->locks(),
             $this->appUrl,
-            $this->siteUrl
+            $this->siteUrl,
+            $this->pageLocks()
         ));
     }
 

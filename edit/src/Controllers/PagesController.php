@@ -32,8 +32,13 @@ final class PagesController
                 'archives' => 0,
                 'drafts' => 0,
                 'unlisted' => 0,
+                'locked' => 0,
             ];
-            foreach ($all as $p) {
+            $locks = $app->pageLocks();
+            foreach ($all as $i => $p) {
+                $rule = $locks->ruleFor((string) $p['key']);
+                $all[$i]['lock'] = ($rule !== null && $rule['level'] !== 'none') ? $rule : null;
+                if ($all[$i]['lock'] !== null) $counts['locked']++;
                 if (($p['mode'] ?? '') === 'adopted') $counts['adopted']++;
                 else $counts['standalone']++;
                 if (($p['kind'] ?? '') === 'blog-post') $counts['posts']++;
@@ -90,8 +95,10 @@ final class PagesController
             try {
                 $page = $app->pages()->readPage($key);
                 $revisions = $app->revisions()->listFor($page['key']);
+                $lock = $app->pageLocks()->ruleFor((string) $page['key']);
                 return Response::html($app->view()->render('pages/details', [
                     'page' => $page,
+                    'lock' => ($lock !== null && $lock['level'] !== 'none') ? $lock : null,
                     'revisions' => $revisions,
                 ], $user, 'pages', $page['title'] . ' — Details'));
             } catch (\Throwable $e) {
@@ -236,6 +243,7 @@ final class PagesController
 
             $done = 0;
             $errors = 0;
+            $locked = 0;
             if (in_array($op, ['delete', 'adopt', 'detach'], true)) {
                 $app->backups()->create('bulk-' . $op);
             }
@@ -257,6 +265,8 @@ final class PagesController
                         $acted = false; // not applicable (e.g. publishing a live page, or not an admin)
                     }
                     $acted ? $done++ : $errors++;
+                } catch (\WYSite\Security\LockedException) {
+                    $locked++;
                 } catch (\Throwable) {
                     $errors++;
                 }
@@ -264,7 +274,8 @@ final class PagesController
             if ($op === 'adopt') {
                 $app->blog()->rebuildAll();
             }
-            Flash::success("Bulk action ({$op}) completed on {$done} page(s)" . ($errors ? " ({$errors} skipped)" : '') . '.');
+            Flash::success("Bulk action ({$op}) completed on {$done} page(s)" . ($errors ? " ({$errors} skipped)" : '')
+                . ($locked ? " ({$locked} locked, left as they were)" : '') . '.');
             return Response::redirect($app->appUrl() . '/index.php?action=pages');
         }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
 

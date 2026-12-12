@@ -8,6 +8,7 @@ use WYSite\Html\MarkerCodec;
 use WYSite\Html\UrlLocalizer;
 use WYSite\Security\Csrf;
 use WYSite\Security\EditLocks;
+use WYSite\Security\PageLocks;
 use WYSite\Security\Sanitizer;
 use WYSite\Storage\SettingsStore;
 use function WYSite\h;
@@ -27,6 +28,7 @@ final class PreviewRenderer
         private readonly EditLocks $locks,
         private readonly string $appBaseUrl,
         private readonly string $siteBaseUrl,
+        private readonly ?PageLocks $pageLocks = null,
     ) {}
 
     /**
@@ -80,10 +82,17 @@ final class PreviewRenderer
         // Remove active inline scripts from standalone/imported pages inside the editor preview (CSP defense-in-depth)
         $html = preg_replace('/<script\b[^>]*>.*?<\/script>/si', '', $html) ?? $html;
 
+        // Page locks (LCK-3): a full lock makes the editor read-only; a layout lock only rules out adoption.
+        $pageLock = $this->pageLocks?->ruleFor((string) $page['key']);
+        if ($pageLock !== null && ($pageLock['level'] ?? 'none') === 'none') {
+            $pageLock = null;
+        }
+        $readOnly = $pageLock !== null && $pageLock['level'] === 'full';
+
         // Wrap WYSITE:BEGIN/END editable blocks in edit regions (skipping inside <head>)
         $blocksMeta = [];
         $adminBlocks = MarkerCodec::parseAdminBlocks($page['meta']);
-        $html = $this->wrapEditableBlocks($html, $blocksMeta, $adminBlocks, $user['is_admin'], $isAdopted);
+        $html = $this->wrapEditableBlocks($html, $blocksMeta, $adminBlocks, $user['is_admin'], $isAdopted, $readOnly);
 
         // Compute base href pointing at the site root so all base-relative assets resolve cleanly
         $siteBaseHref = rtrim($this->siteBaseUrl, '/') . '/';
@@ -116,6 +125,16 @@ final class PreviewRenderer
             'publicLiveUrl' => $siteBaseHref . ltrim((string) $page['url'], '/'),
             'detailsUrl' => $appBase . '/index.php?action=page-details&path=' . rawurlencode((string) $page['key']),
             'adoptUrl' => $appBase . '/index.php?action=import-adopt&path=' . rawurlencode((string) $page['key']),
+            'pageLock' => $pageLock === null ? null : [
+                'level' => $pageLock['level'],
+                'rule' => PageLocks::describePath((string) $pageLock['path']),
+                'note' => (string) ($pageLock['note'] ?? ''),
+                'unlockUrl' => $appBase . '/index.php?action=settings&tab=locks&page=' . rawurlencode((string) $page['key']) . '#ws-unlock',
+            ],
+            'readOnly' => $readOnly,
+            'readOnlyReason' => $readOnly
+                ? 'This page is fully locked (rule for ' . PageLocks::describePath((string) $pageLock['path']) . '), so it is read-only.' . (!empty($user['is_admin']) ? ' Unlock it under Settings → Locks.' : ' An administrator can unlock it.')
+                : '',
         ];
 
         // JSON_HEX_TAG prevents </script> breakout!
@@ -137,7 +156,7 @@ final class PreviewRenderer
 
         // Inject bottom-docked Studio Editor Bar (never covers fixed top navbars!) unless inside viewport-width iframe
         if (!$inFrame) {
-            $barHtml = $this->renderEditorBar($page, $user, $otherLock['holder'] ?? null, $appBase, $siteBaseHref);
+            $barHtml = $this->renderEditorBar($page, $user, $otherLock['holder'] ?? null, $appBase, $siteBaseHref, $pageLock);
             if (stripos($html, '</body>') !== false) {
                 $html = preg_replace('/<\/body>/i', $barHtml . "\n</body>", $html, 1) ?? ($html . $barHtml);
             } else {
@@ -290,7 +309,8 @@ final class PreviewRenderer
         array &$blocksMeta,
         array $adminBlocks,
         bool $isAdmin,
-        bool $isAdopted
+        bool $isAdopted,
+        bool $readOnly = false
     ): string {
         $blocks = MarkerCodec::parseBlocks($html);
         if ($blocks === []) {
@@ -300,7 +320,7 @@ final class PreviewRenderer
         $edits = [];
         foreach ($blocks as $b) {
             $isRaw = in_array($b['name'], $adminBlocks, true);
-            $canEdit = !$isRaw || $isAdmin;
+            $canEdit = !$readOnly && (!$isRaw || $isAdmin);
             $isNav = $b['type'] === 'menu' || $b['name'] === 'main-menu';
 
             $blocksMeta[] = [
@@ -348,7 +368,8 @@ final class PreviewRenderer
      * @param array<string, mixed> $page
      * @param array<string, mixed> $user
      */
-    private function renderEditorBar(array $page, array $user, ?string $lockHolder, string $appBase, string $siteBaseHref): string
+    /** @param array<string, mixed>|null $pageLock the lock rule governing the page (level layout or full) */
+    private function renderEditorBar(array $page, array $user, ?string $lockHolder, string $appBase, string $siteBaseHref, ?array $pageLock = null): string
     {
         $isAdopted = ($page['mode'] ?? '') === 'adopted';
         $modeLabel = $isAdopted ? 'Adopted' : 'Standalone';
@@ -364,6 +385,19 @@ final class PreviewRenderer
         $adoptBtn = !$isAdopted && !empty($user['is_admin'])
             ? '<a class="ws-bar__btn ws-bar__btn--ghost" href="' . h($appBase . '/index.php?action=import-adopt&path=' . rawurlencode((string) $page['key'])) . '" title="Optionally adopt this page into your theme">Adopt…</a>'
             : '';
+        $pageLockBadge = '';
+        if ($pageLock !== null) {
+            $isFull = $pageLock['level'] === 'full';
+            $why = ($isFull ? 'Full lock: read-only' : 'Layout lock: it can be edited in place but not adopted into the theme')
+                . ' (rule for ' . PageLocks::describePath((string) $pageLock['path']) . ')'
+                . (($pageLock['note'] ?? '') !== '' ? ': ' . $pageLock['note'] : '');
+            $unlockHref = $appBase . '/index.php?action=settings&tab=locks&page=' . rawurlencode((string) $page['key']) . '#ws-unlock';
+            $pageLockBadge = '<a class="ws-bar__lock ws-bar__lock--page" data-ws-page-lock="' . h((string) $pageLock['level']) . '" href="' . h($unlockHref) . '" title="' . h($why) . '">🔒 ' . ($isFull ? 'Locked · read-only' : 'Layout locked') . '</a>';
+            if (!$isAdopted && !empty($user['is_admin'])) {
+                $adoptBtn = '<span class="ws-bar__btn ws-bar__btn--ghost" aria-disabled="true" title="' . h('Adopting into the theme is blocked: ' . $why) . '">Adopt…</span>';
+            }
+        }
+        $lockBanner .= $pageLockBadge;
 
         return <<<HTML
 <div class="ws-bar" id="ws-editor-bar" data-ws-theme="{$studioTheme}" role="toolbar" aria-label="WYSite Visual Editor">

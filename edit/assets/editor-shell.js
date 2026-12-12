@@ -340,7 +340,20 @@ function initEditorShell(context) {
   }
 
   // ---------- Open ProseMirror Editor ----------
+  // A fully locked page opens read-only (LCK-3): every way into editing stops here.
+  const readOnly = Boolean(context.readOnly);
+  function refuseIfReadOnly() {
+    if (!readOnly) return false;
+    toast(context.readOnlyReason || "This page is locked.", "error");
+    return true;
+  }
+  if (readOnly) {
+    document.body.classList.add("ws-page-readonly");
+    toast(context.readOnlyReason || "This page is locked.");
+  }
+
   async function openBlockEditor(blockName, embedElToSelect = null) {
+    if (refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit first.", "error");
       return;
@@ -412,6 +425,7 @@ function initEditorShell(context) {
   }
 
   async function openSectionEditor(info) {
+    if (refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit first.", "error");
       return;
@@ -504,6 +518,7 @@ function initEditorShell(context) {
 
   // ---------- Inline page-title editor (adopted pages: the template element holding {{TITLE}}) ----------
   function openTitleEditor(el) {
+    if (refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit first.", "error");
       return;
@@ -660,7 +675,7 @@ function initEditorShell(context) {
   }
 
   // On standalone pages (with zero WYSITE blocks), Edit mode ALSO offers hover-and-click section editing immediately!
-  const inspectorActive = () => !activeInstance && (mode === "select" || (mode === "edit" && !hasBlocks));
+  const inspectorActive = () => !readOnly && !activeInstance && (mode === "select" || (mode === "edit" && !hasBlocks));
 
   document.addEventListener("mousemove", (e) => {
     if (!inspectorActive()) {
@@ -719,6 +734,7 @@ function initEditorShell(context) {
 
   // ---------- Mode Switcher ----------
   function setMode(nextMode) {
+    if (nextMode !== "edit" && refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit before switching modes.", "error");
       return;

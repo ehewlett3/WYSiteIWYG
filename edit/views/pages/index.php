@@ -54,6 +54,9 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
         <?php if ((int) $counts['unlisted'] > 0): ?>
           <button type="button" class="ws-filter-pill" data-ws-page-filter="unlisted">Unlisted (<?= (int) $counts['unlisted'] ?>)</button>
         <?php endif; ?>
+        <?php if ((int) ($counts['locked'] ?? 0) > 0): ?>
+          <button type="button" class="ws-filter-pill" data-ws-page-filter="locked" title="Pages protected by a layout or full lock">Locked (<?= (int) $counts['locked'] ?>)</button>
+        <?php endif; ?>
       </div>
       <div class="ws-row">
         <?php if ($activeTheme !== null): ?>
@@ -105,6 +108,7 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
                 $tagsStr = implode(' ', (array) ($p['tags'] ?? []));
                 $searchHay = $title . ' ' . $url . ' ' . $key . ' ' . $tagsStr;
                 $liveHref = $siteUrl . ltrim($url, '/');
+                $lock = is_array($p['lock'] ?? null) ? $p['lock'] : null;
               ?>
               <tr
                 data-page-row="1"
@@ -113,6 +117,7 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
                 data-archive="<?= ($p['meta']['wp_archive'] ?? '') !== '' ? '1' : '0' ?>"
                 data-draft="<?= $isDraft ? '1' : '0' ?>"
                 data-unlisted="<?= $isUnlisted ? '1' : '0' ?>"
+                data-locked="<?= $lock !== null ? h((string) $lock['level']) : '' ?>"
                 data-search="<?= h($searchHay) ?>"
               >
                 <td><input type="checkbox" name="paths[]" value="<?= h($key) ?>" aria-label="Select <?= h($title) ?>"></td>
@@ -147,6 +152,14 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
                     <?php if ($isUnlisted): ?>
                       <span class="ws-badge ws-badge--unlisted">Unlisted</span>
                     <?php endif; ?>
+                    <?php if ($lock !== null): ?>
+                      <?php
+                        $lockTip = ($lock['level'] === 'full' ? 'Full lock: no changes' : 'Layout lock: no adopt into theme, no import overwrite')
+                            . ' (rule for ' . \WYSite\Security\PageLocks::describePath((string) $lock['path']) . ')'
+                            . (($lock['note'] ?? '') !== '' ? ': ' . $lock['note'] : '');
+                      ?>
+                      <a class="ws-badge <?= $lock['level'] === 'full' ? 'ws-badge--fail' : 'ws-badge--warn' ?>" title="<?= h($lockTip) ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=locks&page=' . rawurlencode($key) . '#ws-unlock') ?>">🔒 <?= $lock['level'] === 'full' ? 'Locked' : 'Layout' ?></a>
+                    <?php endif; ?>
                   </div>
                 </td>
                 <td class="ws-small ws-muted" style="white-space:nowrap;">
@@ -159,7 +172,7 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
                     <?php if (!$isDraft): ?>
                       <a class="ws-btn ws-btn--sm ws-btn--ghost" href="<?= h($liveHref) ?>" target="_blank" rel="noopener" title="Open live page">↗</a>
                     <?php endif; ?>
-                    <?php if ($isAdmin && $mode !== 'adopted' && !$isDraft): ?>
+                    <?php if ($isAdmin && $mode !== 'adopted' && !$isDraft && $lock === null): ?>
                       <a class="ws-btn ws-btn--sm ws-btn--ghost" href="<?= h($appUrl . '/index.php?action=import-adopt&path=' . rawurlencode((string) $p['path'])) ?>" title="Optionally adopt into theme">Adopt</a>
                     <?php endif; ?>
                   </div>

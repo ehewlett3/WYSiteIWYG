@@ -15,8 +15,14 @@ Drop the `edit/` folder into any web root, visit `/edit/` to create your admin a
   - **Rebuild in a WYSite theme** (WordPress REST API: posts, pages, tags, authors, featured media, RSS podcast enclosures, in a new look)
   - **WordPress WXR `.xml` Export** (streaming `XMLReader` with parallel asset mirroring)
 - **Site Health & static cleanup** — Tools → Site Health finds broken links, missing files, accessibility issues and forms a static site can't serve, and fixes the forms on every page at once: remove comment forms (the whole "Leave a Reply" block) or search boxes (with a widget that held only them), point search at DuckDuckGo, or retarget other forms. Removals cut only those elements' bytes, after a backup.
+- **Locks & deliberate unlocks** — Protect the whole site, a folder or a page from accidental adoption, retheming and import overwrites (`layout`) or from any change (`full`). Unlocking needs an administrator, a warning and a confirmation; bulk tools skip locked pages and say so. Adoption never defaults to "everything".
+- **Shared menu & footer** — Edit the menu or footer in place on any adopted page and it updates every page in the theme, like the menu always has. Themes can mark more shared blocks.
+- **Area themes** — Give a folder its own theme, with its own templates, stylesheet, menu and footer; the rest of the site keeps the site theme.
+- **Member areas** — Edit members-only pages that a separate membership app serves from outside the web root, in their own look. Who may edit is asked of that app (linked accounts, a two-endpoint JSON contract); member pages stay out of sitemaps, feeds, exports and AI features, and their media stays in their folder.
+- **Import retires after first use** — Once a site is imported, Import moves under Tools and further imports need a typed confirmation.
+- **Scheduled work without cron** — Page views trigger due work (scheduled publishing, plugin schedules) through a rate-limited beacon; cron is optional.
 - **Bundled Themes, 4-Up Preview, Look Copier & Optional AI Studio** — Four AAA-contrast bundled themes (`editorial`, `atelier`, `nocturne`, `heritage`), live CSS custom property customizer, clean read-only 4-up preview modal, one-step site look copier, theme ZIP import/export, and optional Anthropic/OpenAI theme studio.
-- **Zero-Database Extensible Plugin API (v1)** — Drop plugin folders into `edit/plugins/<id>/` to register embeds, admin pages, actions, media references, scheduled tasks, and public endpoints. Ships with a bundled zero-DB **Masonry Gallery** plugin.
+- **Zero-Database Extensible Plugin API (v1)** — Drop plugin folders into `edit/plugins/<id>/` to register embeds, admin pages, actions, media references, scheduled tasks, and public endpoints. Ships with bundled zero-DB **Masonry Gallery** and **Calendar** (upcoming events from any public iCal feed) plugins.
 - **Hardened Security Architecture** — Argon2id passwords, dual-bucket login throttling, time-window + token install gate, declarative Router with Method/`Sec-Fetch-Site`/Auth/CSRF enforcement, mXSS-stabilized HTML5 sanitizer, strict SVG sanitization, SSRF guard with IPv4-mapped IPv6/NAT64 blocking and DNS pinning, strict Dashboard CSP (zero inline `<script>`), nonced Preview CSP, and `0600` private storage.
 
 ## Quick Start
@@ -40,6 +46,8 @@ php edit/cli.php dedupe
 php edit/cli.php rescan --apply
 php edit/cli.php fix remove-comment-forms             # also: remove-search-forms, replace-search-forms --param=example.org
 php edit/cli.php plugins list
+php edit/cli.php locks                                # also: lock <path> layout|full|none, unlock <path> --confirm
+php edit/cli.php import-done                          # retire Import by hand
 php edit/cli.php update check
 ```
 
@@ -75,8 +83,11 @@ does it on every commit.
 
 ## Documentation
 
-- [DEPLOYMENT.md](DEPLOYMENT.md) — Apache, Nginx, Caddy, shared-group permissions (`WYSITE_FILE_MODE`), and cron setup.
-- [edit/docs/plugins.md](edit/docs/plugins.md) — Plugin Authoring Guide (Zero-Database API v1).
+- [DEPLOYMENT.md](DEPLOYMENT.md) — Apache, Nginx, Caddy, shared-group permissions (`WYSITE_FILE_MODE`), member-area folders, area-theme files, and optional cron.
+- [edit/docs/plugins.md](edit/docs/plugins.md) — Plugin Authoring Guide (Zero-Database API v1), including scheduled work.
+- [edit/docs/site-safeguards.md](edit/docs/site-safeguards.md) — Locks, the shared menu and footer, area themes, and Import after first use.
+- [edit/docs/member-areas.md](edit/docs/member-areas.md) — Member areas, linked accounts and the provider contract.
+- [edit/plugins/calendar/README.md](edit/plugins/calendar/README.md) — The Calendar plugin.
 
 ## License
 

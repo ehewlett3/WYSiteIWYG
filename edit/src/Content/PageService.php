@@ -18,6 +18,7 @@ use WYSite\Storage\Backups;
 use WYSite\Storage\Filesystem;
 use WYSite\Storage\SettingsStore;
 use WYSite\Storage\SitePath;
+use WYSite\Themes\ThemeContext;
 use function WYSite\h;
 
 /**
@@ -45,6 +46,34 @@ final class PageService
     ) {}
 
     private ?MemberAreas $areas = null;
+    private ?ThemeContext $themes = null;
+
+    /** Area themes (THM-A): pages in a theme area render from that theme's templates and stylesheet. */
+    public function setThemeContext(ThemeContext $themes): void
+    {
+        $this->themes = $themes;
+    }
+
+    /** The templates folder a page renders from (the site's, unless it lies in a theme area). */
+    public function templatesDirFor(?string $pageKey, string $kind = 'page'): string
+    {
+        return $this->themes?->templatesDirFor($pageKey, $kind) ?? ($this->paths->editPath() . '/templates');
+    }
+
+    /**
+     * Render-context entries for a page in a theme area: its theme's stylesheet and asset base. Site pages get
+     * none, so they render exactly as before.
+     *
+     * @return array<string, string>
+     */
+    private function themeRenderCtx(?string $pageKey, string $kind): array
+    {
+        $ctx = $this->themes?->forPage($pageKey, $kind);
+        if ($ctx === null || $ctx['area'] === '') {
+            return [];
+        }
+        return ['theme_css_href' => $ctx['css_href'], 'theme_asset_base' => '/assets/theme/' . $ctx['theme'] . '/'];
+    }
 
     public function setMemberAreas(MemberAreas $areas): void
     {
@@ -190,8 +219,8 @@ final class PageService
             $this->blog->assertTagsDoNotCollide($tags, $relPath);
         }
 
-        $templateHtml = $this->loadActiveTemplate($kind);
-        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), $relPath);
+        $templateHtml = $this->loadActiveTemplate($kind, $relPath);
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml($this->templatesDirFor($relPath, $kind)), $relPath);
         $meta = [];
         if ($isDraft) {
             $meta['status'] = 'draft';
@@ -221,7 +250,7 @@ final class PageService
             ],
             'blog_post_content' => $bodyHtml,
             'meta' => $meta,
-        ]);
+        ] + $this->themeRenderCtx($relPath, $kind));
 
         $this->fs->writeSitePage($targetAbs, $html);
         if ($replacesPostList && $this->settings->get('home_shows_posts', false)) {
@@ -291,7 +320,7 @@ final class PageService
                 throw new RuntimeException('Only administrators may edit the shared "' . $targetBlock['label'] . '" block: it appears on every page.');
             }
             if (($page['mode'] ?? '') === 'adopted' && $this->shared !== null) {
-                $sync = $this->shared->sync($blockName, $cleanHtml);
+                $sync = $this->shared->sync($blockName, $cleanHtml, true, true, $this->templatesDirFor($pageKey, (string) $page['kind']));
                 $reloaded = $this->readPage($pageKey);
                 return [
                     'ok' => true,
@@ -306,7 +335,7 @@ final class PageService
 
         // Shared Navigation Propagation on theme-adopted pages!
         if (($targetBlock['type'] === 'menu' || $blockName === 'main-menu') && ($page['mode'] ?? '') === 'adopted') {
-            $sync = $this->navigation->syncMenu($cleanHtml);
+            $sync = $this->navigation->syncMenu($cleanHtml, $this->templatesDirFor($pageKey, (string) $page['kind']));
             $menuPropagated = $sync['updated_pages'];
             $reloaded = $this->readPage($pageKey);
             return [
@@ -458,7 +487,7 @@ final class PageService
 
         // Case 1: Editing shared nav on an adopted page -> propagates to ALL adopted pages!
         if ($scope === 'nav' && ($page['mode'] ?? '') === 'adopted') {
-            $sync = $this->navigation->syncMenu($cleanHtml);
+            $sync = $this->navigation->syncMenu($cleanHtml, $this->templatesDirFor($pageKey, (string) $page['kind']));
             $reloaded = $this->readPage($pageKey);
             return [
                 'ok' => true,
@@ -479,7 +508,7 @@ final class PageService
             $targetTag = strtolower(trim((string) ($payload['tag'] ?? '')));
 
             $kind = (string) $page['kind'];
-            $tplFile = $this->activeTemplatePath($kind);
+            $tplFile = $this->activeTemplatePath($kind, $pageKey);
             if (!is_file($tplFile)) {
                 throw new RuntimeException('Active template file not found for kind "' . $kind . '".');
             }
@@ -510,7 +539,7 @@ final class PageService
             // When editing a shared header / nav / footer across all adopted pages,
             // also splice matching semantic landmark in sibling active templates!
             if ($propagateAll && in_array($targetTag, ['header', 'nav', 'footer'], true)) {
-                $templatesDir = $this->paths->editPath() . '/templates';
+                $templatesDir = dirname($tplFile);
                 foreach (['home' => 'home.html', 'page' => 'page.html', 'blog-post' => 'blog-post.html', 'blog' => 'blog-index.html'] as $sibKind => $fname) {
                     $sibFile = $templatesDir . '/' . $fname;
                     if ($sibFile === $tplFile || !is_file($sibFile)) {
@@ -537,7 +566,7 @@ final class PageService
                 }
             }
 
-            $rebuilt = $this->rebuildAdoptedPages(array_values(array_unique($affectedKinds)));
+            $rebuilt = $this->rebuildAdoptedPages(array_values(array_unique($affectedKinds)), dirname($tplFile));
             $reloaded = $this->readPage($pageKey);
 
             return [
@@ -1028,8 +1057,8 @@ final class PageService
         // Avoid duplicate H1 when the theme template renders {{TITLE}} in an <h1>
         $bodyHtml = $this->stripLeadingDuplicateH1($bodyHtml, $title);
 
-        $templateHtml = $this->loadActiveTemplate($kind);
-        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), $page['path']);
+        $templateHtml = $this->loadActiveTemplate($kind, (string) $page['key']);
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml($this->templatesDirFor((string) $page['key'], $kind)), $page['path']);
         $meta = $page['meta'];
         unset($meta['exclude_template']);
 
@@ -1048,7 +1077,7 @@ final class PageService
             ],
             'blog_post_content' => $bodyHtml,
             'meta' => $meta,
-        ]);
+        ] + $this->themeRenderCtx((string) $page['key'], $kind));
 
         $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
         return $this->readPage($pageKey);
@@ -1075,12 +1104,16 @@ final class PageService
      *
      * @param list<string>|null $onlyKinds
      */
-    public function rebuildAdoptedPages(?array $onlyKinds = null): int
+    public function rebuildAdoptedPages(?array $onlyKinds = null, ?string $templatesDir = null): int
     {
         $count = 0;
-        $this->fs->withoutRevisions(function () use ($onlyKinds, &$count): void {
+        $this->fs->withoutRevisions(function () use ($onlyKinds, $templatesDir, &$count): void {
             foreach ($this->index->adoptedPages(true, false) as $summary) {
                 if ($onlyKinds !== null && !in_array($summary['kind'], $onlyKinds, true)) {
+                    continue;
+                }
+                // Only the pages of one theme, when a theme's templates changed (THM-A)
+                if ($templatesDir !== null && $this->templatesDirFor((string) $summary['key'], (string) $summary['kind']) !== $templatesDir) {
                     continue;
                 }
                 if (!$this->fs->permitsPage((string) $summary['abs_path'], 'rebuild')) {
@@ -1091,7 +1124,8 @@ final class PageService
                 $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
                 $count++;
             }
-            if ($onlyKinds === null || in_array('blog', $onlyKinds, true)) {
+            if (($onlyKinds === null || in_array('blog', $onlyKinds, true))
+                && ($templatesDir === null || $templatesDir === $this->templatesDirFor(null))) {
                 $this->blog->rebuildAll();
             }
         });
@@ -1151,7 +1185,7 @@ final class PageService
         ?string $overrideAssetBase = null,
         bool $skipCsp = false
     ): string {
-        $templateHtml = $overrideTemplateHtml ?? $this->loadActiveTemplate($kind);
+        $templateHtml = $overrideTemplateHtml ?? $this->loadActiveTemplate($kind, (string) ($page['key'] ?? ''));
         $contentBlocks = [];
         $blogPostParts = [];
         $blogIndexContent = '';
@@ -1203,6 +1237,9 @@ final class PageService
         // Only render blog cards when the template actually uses {{BLOG_ITEMS}}! (Fixes O(N^2) bottleneck!)
         if (str_contains($templateHtml, '{{BLOG_ITEMS}}')) {
             $ctx['blog_items'] = $this->blog->renderPostCards($this->index->listedBlogPosts());
+        }
+        if ($overrideTemplateHtml === null) {
+            $ctx = $this->themeRenderCtx((string) ($page['key'] ?? ''), $kind) + $ctx;
         }
         if ($overrideCssHref !== null) {
             $ctx['theme_css_href'] = $overrideCssHref;
@@ -1369,9 +1406,10 @@ final class PageService
             . "</body>\n</html>\n";
     }
 
-    public function activeTemplatePath(string $kind): string
+    /** The active template of a kind: the site theme's, or (given a page key in a theme area) that theme's. */
+    public function activeTemplatePath(string $kind, ?string $pageKey = null): string
     {
-        $dir = $this->paths->editPath() . '/templates';
+        $dir = $this->templatesDirFor($pageKey, $kind);
         $map = [
             'home' => $dir . '/home.html',
             'page' => $dir . '/page.html',
@@ -1384,9 +1422,9 @@ final class PageService
         return $map[$kind] ?? $map['page'];
     }
 
-    public function loadActiveTemplate(string $kind): string
+    public function loadActiveTemplate(string $kind, ?string $pageKey = null): string
     {
-        $file = $this->activeTemplatePath($kind);
+        $file = $this->activeTemplatePath($kind, $pageKey !== '' ? $pageKey : null);
         if (is_file($file)) {
             $raw = @file_get_contents($file);
             if (is_string($raw) && trim($raw) !== '') {

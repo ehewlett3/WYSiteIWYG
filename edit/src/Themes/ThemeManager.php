@@ -219,16 +219,78 @@ final class ThemeManager
     }
 
     /**
-     * Publish ONLY /assets/site.css (fast path when saving theme color/font customizer variables!).
+     * Area themes (THM-A): publish a theme used by a site folder. Its templates go to edit/templates/<id>/ and its
+     * stylesheet to /assets/site-<id>.css; the site theme's files are untouched. A theme published for the first
+     * time starts with the site's menu and footer; after that it keeps its own.
      */
-    public function publishStylesheet(string $themeId, ?array $theme = null): void
+    public function publishAreaTheme(string $themeId, ThemeContext $context): void
+    {
+        $theme = $this->getTheme($themeId);
+        $dir = $this->themeDir($themeId);
+        $tplOutDir = $context->templatesDirForTheme($themeId);
+        $existing = is_dir($tplOutDir) && (glob($tplOutDir . '/*.html') ?: []) !== [];
+        $menuHtml = $this->navigation->currentMenuHtml($existing ? $tplOutDir : null);
+        $footerBlock = $this->shared?->footerBlock($existing ? $tplOutDir : null);
+        $this->fs->ensureDirectory($tplOutDir);
+        $themeAssetBase = '/assets/theme/' . $themeId . '/';
+        foreach (['page' => 'page.html', 'blog-post' => 'blog-post.html'] as $kind => $outName) {
+            $raw = $this->loadTemplate($themeId, $kind);
+            $this->fs->atomicWrite($tplOutDir . '/' . $outName, $this->prepareActiveTemplate($raw, $menuHtml, $themeAssetBase, $footerBlock, ThemeContext::cssHrefForTheme($themeId)));
+        }
+        $this->publishThemeAssets($themeId, $dir);
+        $this->publishStylesheet($themeId, $theme, ltrim(ThemeContext::cssHrefForTheme($themeId), '/'));
+    }
+
+    /**
+     * Save new area-theme rules and bring the site in line: publish each area theme, remove the files of themes no
+     * longer used by any area, and re-render the adopted pages (pages leaving an area go back to the site theme).
+     * A backup is taken first.
+     *
+     * @param list<array{path: string, theme: string}> $areas already validated
+     * @return array{backup_id: string, pages_updated: int, removed: list<string>}
+     */
+    public function applyAreaThemes(array $areas, ThemeContext $context): array
+    {
+        $backupId = $this->backups->create('area-themes');
+        $before = $context->areaThemes();
+        $this->settings->save([ThemeContext::SETTING => $areas], true);
+        foreach ($context->areaThemes() as $themeId) {
+            $this->publishAreaTheme($themeId, $context);
+        }
+        $removed = [];
+        foreach (array_diff($before, $context->areaThemes()) as $gone) {
+            $this->removeAreaThemeFiles($gone, $context);
+            $removed[] = $gone;
+        }
+        $pagesUpdated = $this->pages->rebuildAdoptedPages(['home', 'page', 'blog-post']);
+        return ['backup_id' => $backupId, 'pages_updated' => $pagesUpdated, 'removed' => $removed];
+    }
+
+    private function removeAreaThemeFiles(string $themeId, ThemeContext $context): void
+    {
+        if (!preg_match('/^[a-z0-9][a-z0-9-]{0,48}$/', $themeId)) {
+            return;
+        }
+        $dir = $context->templatesDirForTheme($themeId);
+        foreach (glob($dir . '/*.html') ?: [] as $file) {
+            @unlink($file);
+        }
+        @rmdir($dir);
+        @unlink($this->paths->rootPath() . ThemeContext::cssHrefForTheme($themeId));
+    }
+
+    /**
+     * Publish ONLY /assets/site.css (fast path when saving theme color/font customizer variables!).
+     * $outRel publishes another file instead, such as an area theme's assets/site-<id>.css.
+     */
+    public function publishStylesheet(string $themeId, ?array $theme = null, string $outRel = 'assets/site.css'): void
     {
         $theme ??= $this->getTheme($themeId);
         $dir = $this->themeDir($themeId);
         $css = (string) @file_get_contents($dir . '/site.css');
         $css = str_replace('{{THEME_ASSET_BASE}}', '/assets/theme/' . $themeId . '/', $css);
         $css = str_replace('/edit/themes/' . $themeId . '/assets/', '/assets/theme/' . $themeId . '/', $css);
-        $css = UrlLocalizer::localizeCssUrls($css, 'assets/site.css');
+        $css = UrlLocalizer::localizeCssUrls($css, $outRel);
 
         // Append owner's sanitized :root variable overrides
         $savedVars = $this->settings->themeVariables($themeId);
@@ -247,7 +309,7 @@ final class ThemeManager
             $css = rtrim($css) . "\n\n/* WYSite Theme Customizer */\n:root {\n" . implode("\n", $overrideLines) . "\n}\n";
         }
 
-        $this->fs->atomicWrite($this->paths->rootPath() . '/assets/site.css', $css);
+        $this->fs->atomicWrite($this->paths->rootPath() . '/' . $outRel, $css);
     }
 
     /**
@@ -372,6 +434,13 @@ final class ThemeManager
         }
         if ($themeId === $this->activeThemeId()) {
             throw new RuntimeException('Switch to another theme before deleting the active theme.');
+        }
+        $usedBy = array_column(array_filter(
+            (array) $this->settings->get(ThemeContext::SETTING, []),
+            static fn($a): bool => is_array($a) && ($a['theme'] ?? '') === $themeId
+        ), 'path');
+        if ($usedBy !== []) {
+            throw new RuntimeException('The folder(s) ' . implode(', ', $usedBy) . ' use this theme. Change their area theme first.');
         }
         $dir = $this->themeDir($themeId);
         if (!is_dir($dir)) {
@@ -550,9 +619,9 @@ final class ThemeManager
         ];
     }
 
-    private function prepareActiveTemplate(string $raw, string $menuHtml, string $themeAssetBase, ?string $footerBlock = null): string
+    private function prepareActiveTemplate(string $raw, string $menuHtml, string $themeAssetBase, ?string $footerBlock = null, string $cssHref = '/assets/site.css'): string
     {
-        $out = str_replace('{{THEME_CSS_HREF}}', '/assets/site.css', $raw);
+        $out = str_replace('{{THEME_CSS_HREF}}', $cssHref, $raw);
         $out = str_replace('{{THEME_ASSET_BASE}}', $themeAssetBase, $out);
         $out = str_replace('{{MAIN_MENU}}', $menuHtml, $out);
         if ($footerBlock !== null) {

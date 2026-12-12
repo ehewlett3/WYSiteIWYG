@@ -50,26 +50,48 @@ final class SharedBlocks
             . '<!-- WYSITE:END name="' . h($name) . '" -->';
     }
 
-    /** @return list<string> the active template files */
-    private function templateFiles(): array
+    private ?NavigationService $scope = null;
+
+    /** Area themes (THM-A): each theme's templates hold its own shared blocks; NavigationService knows the scopes. */
+    public function setScope(NavigationService $scope): void
     {
-        $dir = $this->paths->editPath() . '/templates';
+        $this->scope = $scope;
+    }
+
+    private function scopeDir(?string $dir): string
+    {
+        return $dir ?? ($this->paths->editPath() . '/templates');
+    }
+
+    /** @return list<string> the active template files of a theme (the site's by default) */
+    private function templateFiles(?string $dir = null): array
+    {
+        $dir = $this->scopeDir($dir);
         return is_dir($dir) ? (glob($dir . '/*.html') ?: []) : [];
+    }
+
+    /** @param array<string, mixed> $page */
+    private function inScope(array $page, ?string $dir): bool
+    {
+        return $this->scope === null || $this->scope->pageInScope($page, $this->scopeDir($dir));
     }
 
     /**
      * The canonical content of a shared block: from the active templates, else from the first adopted page that
      * carries it, else null.
      */
-    public function current(string $name): ?string
+    public function current(string $name, ?string $dir = null): ?string
     {
-        foreach ($this->templateFiles() as $file) {
+        foreach ($this->templateFiles($dir) as $file) {
             $content = $this->blockIn((string) @file_get_contents($file), $name);
             if ($content !== null) {
                 return $content;
             }
         }
         foreach ($this->index->adoptedPages(false, false) as $page) {
+            if (!$this->inScope($page, $dir)) {
+                continue;
+            }
             $content = $this->blockIn((string) @file_get_contents((string) $page['abs_path']), $name);
             if ($content !== null) {
                 return $content;
@@ -79,9 +101,9 @@ final class SharedBlocks
     }
 
     /** The footer: the shared block if there is one, else the old footer setting, else a copyright line. */
-    public function footerHtml(): string
+    public function footerHtml(?string $dir = null): string
     {
-        $block = $this->current(self::FOOTER);
+        $block = $this->current(self::FOOTER, $dir);
         if ($block !== null) {
             return $block;
         }
@@ -107,9 +129,9 @@ final class SharedBlocks
     }
 
     /** The marked footer block, ready to stand in for {{FOOTER}}. */
-    public function footerBlock(): string
+    public function footerBlock(?string $dir = null): string
     {
-        return self::marked(self::FOOTER, self::FOOTER_LABEL, $this->footerHtml());
+        return self::marked(self::FOOTER, self::FOOTER_LABEL, $this->footerHtml($dir));
     }
 
     /**
@@ -117,10 +139,10 @@ final class SharedBlocks
      *
      * @return array<string, string> name => label
      */
-    public function names(): array
+    public function names(?string $dir = null): array
     {
         $out = [];
-        foreach ($this->templateFiles() as $file) {
+        foreach ($this->templateFiles($dir) as $file) {
             foreach (MarkerCodec::parseBlocks((string) @file_get_contents($file)) as $b) {
                 if (self::isShared($b)) {
                     $out[(string) $b['name']] = (string) $b['label'];
@@ -136,15 +158,15 @@ final class SharedBlocks
      *
      * @return array{updated_pages: int, updated_templates: int, locked_pages: int, backup_id: string}
      */
-    public function sync(string $name, string $html, bool $backup = true, bool $pagesToo = true): array
+    public function sync(string $name, string $html, bool $backup = true, bool $pagesToo = true, ?string $dir = null): array
     {
         $backupId = $backup ? $this->backups->create('shared-' . preg_replace('/[^a-z0-9-]+/i', '-', $name)) : '';
         $updatedTemplates = 0;
         $updatedPages = 0;
         $lockedPages = 0;
 
-        $this->fs->withoutRevisions(function () use ($name, $html, $pagesToo, &$updatedTemplates, &$updatedPages, &$lockedPages): void {
-            foreach ($this->templateFiles() as $file) {
+        $this->fs->withoutRevisions(function () use ($name, $html, $pagesToo, $dir, &$updatedTemplates, &$updatedPages, &$lockedPages): void {
+            foreach ($this->templateFiles($dir) as $file) {
                 $raw = @file_get_contents($file);
                 if (!is_string($raw) || $this->blockIn($raw, $name) === null) {
                     continue;
@@ -156,6 +178,9 @@ final class SharedBlocks
                 }
             }
             foreach ($pagesToo ? $this->index->adoptedPages(true, true) : [] as $page) {
+                if (!$this->inScope($page, $dir)) {
+                    continue; // pages of another theme keep that theme's copy
+                }
                 $abs = (string) $page['abs_path'];
                 $raw = @file_get_contents($abs);
                 if (!is_string($raw) || $this->blockIn($raw, $name) === null) {

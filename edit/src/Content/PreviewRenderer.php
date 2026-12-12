@@ -71,7 +71,7 @@ final class PreviewRenderer
         // every user: without it a non-admin's click on theme chrome would fall through to a page-scoped
         // edit that the next rebuild silently discards.
         if ($isAdopted) {
-            $tplPath = $this->pages->activeTemplatePath((string) $page['kind']);
+            $tplPath = $this->pages->activeTemplatePath((string) $page['kind'], (string) $page['key']);
             if (is_file($tplPath)) {
                 $tplRaw = @file_get_contents($tplPath);
                 if (is_string($tplRaw)) {

@@ -92,21 +92,24 @@ final class SearchReplace
         $menuMatches = 0;
         if ($apply) {
             $this->fs->withoutRevisions(function () use ($o, &$menuMatches): void {
-                $res = $this->replaceInFragment($this->navigation->currentMenuHtml(), $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
-                if ($res['count'] > 0) {
-                    $this->navigation->syncMenu($res['html']);
-                    $menuMatches = $res['count'];
-                }
-                // Shared blocks (the footer…) likewise live in one place and are synced once.
-                foreach (array_keys($this->shared?->names() ?? []) as $name) {
-                    $current = $this->shared->current($name);
-                    if ($current === null) {
-                        continue;
+                // Once per theme: the site's, then each area theme's own menu and shared blocks (THM-A).
+                foreach ($this->navigation->scopeDirs() as $dir) {
+                    $res = $this->replaceInFragment($this->navigation->currentMenuHtml($dir), $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                    if ($res['count'] > 0) {
+                        $this->navigation->syncMenu($res['html'], $dir);
+                        $menuMatches += $res['count'];
                     }
-                    $sr = $this->replaceInFragment($current, $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
-                    if ($sr['count'] > 0) {
-                        $this->shared->sync($name, $sr['html'], false);
-                        $menuMatches += $sr['count'];
+                    // Shared blocks (the footer…) likewise live in one place and are synced once.
+                    foreach (array_keys($this->shared?->names($dir) ?? []) as $name) {
+                        $current = $this->shared->current($name, $dir);
+                        if ($current === null) {
+                            continue;
+                        }
+                        $sr = $this->replaceInFragment($current, $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                        if ($sr['count'] > 0) {
+                            $this->shared->sync($name, $sr['html'], false, true, $dir);
+                            $menuMatches += $sr['count'];
+                        }
                     }
                 }
             });

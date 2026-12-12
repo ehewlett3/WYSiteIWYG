@@ -158,6 +158,40 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
   </div>
 </section>
 
+<?php $areaThemes = is_array($data['area_themes'] ?? null) ? $data['area_themes'] : []; ?>
+<section class="ws-card ws-stack" id="ws-area-themes" style="margin-top:16px;">
+  <h2 style="margin:0;">Area themes</h2>
+  <p class="ws-small ws-muted" style="margin:0;">
+    Give a folder of the site its own theme. Its adopted pages use that theme's templates, stylesheet, menu and footer
+    (shared by every folder using the same theme); everything else keeps the site theme. The blog index, tags and feeds
+    always use the site theme. Saving takes a backup and re-renders adopted pages.
+  </p>
+  <form method="post" action="<?= h($appUrl . '/index.php?action=theme-areas-save') ?>" class="ws-stack">
+    <?= $csrfField ?>
+    <?php foreach (array_merge($areaThemes, [['path' => '', 'theme' => '']]) as $i => $a): ?>
+      <div class="ws-row" style="align-items:end; flex-wrap:wrap;">
+        <label class="ws-field" style="flex:2;">
+          <span>Folder</span>
+          <input type="text" name="areas[<?= (int) $i ?>][path]" value="<?= h((string) $a['path']) ?>" placeholder="archive/">
+        </label>
+        <label class="ws-field" style="flex:1;">
+          <span>Theme</span>
+          <select name="areas[<?= (int) $i ?>][theme]">
+            <?php foreach ($themes as $tid => $tdef): ?>
+              <?php if ($tid === $activeId) { continue; } ?>
+              <option value="<?= h((string) $tid) ?>" <?= $a['theme'] === $tid ? 'selected' : '' ?>><?= h((string) ($tdef['name'] ?? $tid)) ?></option>
+            <?php endforeach; ?>
+          </select>
+        </label>
+        <?php if ($a['path'] !== ''): ?>
+          <label class="ws-check"><input type="checkbox" name="areas[<?= (int) $i ?>][remove]" value="1"><span>Back to the site theme</span></label>
+        <?php endif; ?>
+      </div>
+    <?php endforeach; ?>
+    <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Save area themes</button></div>
+  </form>
+</section>
+
 <!-- Theme Creation Studio Tools -->
 <div class="ws-grid ws-grid--2" style="align-items:start;">
   <!-- AI Theme Studio -->

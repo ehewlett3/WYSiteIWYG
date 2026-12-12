@@ -219,6 +219,13 @@ final class Backups
             foreach (glob($templatesDir . '/*.html') ?: [] as $tpl) {
                 $entries['edit/templates/' . basename($tpl)] = $tpl;
             }
+            // Area themes' active templates (THM-A)
+            foreach (glob($templatesDir . '/*/*.html') ?: [] as $tpl) {
+                $theme = basename(dirname($tpl));
+                if (preg_match('/^[a-z0-9-]+$/', $theme) && !is_link(dirname($tpl))) {
+                    $entries['edit/templates/' . $theme . '/' . basename($tpl)] = $tpl;
+                }
+            }
         }
 
         // Custom themes (templates + CSS + manifest)
@@ -276,7 +283,7 @@ final class Backups
         if ($arcName === '' || str_contains($arcName, '..') || str_contains($arcName, "\0")) {
             return false;
         }
-        if (str_starts_with($arcName, 'edit/templates/') && preg_match('#^edit/templates/[a-z0-9-]+\.html$#', $arcName)) {
+        if (str_starts_with($arcName, 'edit/templates/') && preg_match('#^edit/templates/(?:[a-z0-9-]+/)?[a-z0-9-]+\.html$#', $arcName)) {
             $dest = $this->paths->editPath() . '/' . substr($arcName, 5);
             $this->fs->atomicWrite($dest, $contents);
             return true;

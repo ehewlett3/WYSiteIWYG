@@ -25,7 +25,7 @@ It understands what Google Calendar puts in a feed:
 It shows only titles, times and places. Descriptions, attendees, organizers and conference links are never read.
 Private and cancelled events are left out.
 
-**Checked against Google:** the reader was first written for a parish's busy liturgical calendar. In December 2026
+**Checked against Google:** the reader was first written for a busy community calendar. In December 2026
 its events for seven windows matched Google's own embedded agenda, event for event. The windows covered clock
 changes, a moveable feast season, and moved and cancelled services. The one difference is cosmetic: Google repeats
 an event that runs past midnight on both days, while the plugin lists it once.

@@ -2033,6 +2033,7 @@ foreach ([
     'tick',
     'calendar',
     'member-areas',
+    'area-themes',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

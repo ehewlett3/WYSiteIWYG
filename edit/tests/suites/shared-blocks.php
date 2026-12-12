@@ -77,7 +77,7 @@ $t->test('Footer: a legacy {{FOOTER}} template renders the marked block; the one
     $box = $newBox();
     $app = $box['app'];
     $root = $box['root'];
-    $legacy = '<p>Parish office: 555-0100 · <a href="contact/">Contact us</a></p>';
+    $legacy = '<p>Club office: 555-0100 · <a href="contact/">Contact us</a></p>';
     $app->settings()->save(['footer_html' => $legacy], true);
     $app->pages()->createPage(['title' => 'Home', 'kind' => 'home', 'body' => '<p>Welcome.</p>']);
     $app->pages()->createPage(['title' => 'About', 'slug' => 'about', 'body' => '<p>About.</p>']);
@@ -99,7 +99,7 @@ $t->test('Footer: a legacy {{FOOTER}} template renders the marked block; the one
     // Rendering a legacy template's {{FOOTER}} gives the marked block with the old footer.
     $rendered = $app->renderer()->render('<html><body><footer>{{FOOTER}}</footer></body></html>', ['relative_path' => 'x.html']);
     TestRunner::assertContains('type="shared"', $rendered);
-    TestRunner::assertContains('Parish office', $rendered);
+    TestRunner::assertContains('Club office', $rendered);
 
     $res = $app->runUpgrades();
     TestRunner::assertTrue($res !== null && !$res['already']);

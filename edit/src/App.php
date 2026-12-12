@@ -44,6 +44,7 @@ use WYSite\Storage\SettingsStore;
 use WYSite\Storage\SitePath;
 use WYSite\Themes\ThemeCopier;
 use WYSite\Themes\ThemeImporter;
+use WYSite\Themes\ThemeContext;
 use WYSite\Themes\ThemeManager;
 use WYSite\Themes\ThemePackage;
 use WYSite\Tools\MovedPages;
@@ -409,13 +410,17 @@ final class App
 
     public function sharedBlocks(): SharedBlocks
     {
-        return $this->get('sharedBlocks', fn(): SharedBlocks => new SharedBlocks(
-            $this->fs(),
-            $this->paths(),
-            $this->pageIndex(),
-            $this->settings(),
-            $this->backups()
-        ));
+        return $this->get('sharedBlocks', function (): SharedBlocks {
+            $shared = new SharedBlocks(
+                $this->fs(),
+                $this->paths(),
+                $this->pageIndex(),
+                $this->settings(),
+                $this->backups()
+            );
+            $shared->setScope($this->navigation());
+            return $shared;
+        });
     }
 
     /**
@@ -438,13 +443,23 @@ final class App
 
     public function navigation(): NavigationService
     {
-        return $this->get('navigation', fn(): NavigationService => new NavigationService(
-            $this->fs(),
-            $this->paths(),
-            $this->pageIndex(),
-            $this->settings(),
-            $this->siteUrl
-        ));
+        return $this->get('navigation', function (): NavigationService {
+            $nav = new NavigationService(
+                $this->fs(),
+                $this->paths(),
+                $this->pageIndex(),
+                $this->settings(),
+                $this->siteUrl
+            );
+            $nav->setThemeContext($this->themeContext());
+            return $nav;
+        });
+    }
+
+    /** Area themes (THM-A): which theme, templates and stylesheet each page uses. */
+    public function themeContext(): ThemeContext
+    {
+        return $this->get('themeContext', fn(): ThemeContext => new ThemeContext($this->paths(), $this->settings()));
     }
 
     public function blog(): BlogService
@@ -475,6 +490,7 @@ final class App
                 $this->sharedBlocks()
             );
             $pages->setMemberAreas($this->memberAreas());
+            $pages->setThemeContext($this->themeContext());
             return $pages;
         });
     }

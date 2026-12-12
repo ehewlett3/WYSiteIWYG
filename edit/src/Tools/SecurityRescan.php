@@ -111,6 +111,10 @@ final class SecurityRescan
     private function scanPage(array $page, bool $apply, array $embedHosts, array $enabledPluginIds, array &$state): void
     {
         $abs = (string) $page['abs_path'];
+        if ($apply && !$this->fs->permitsPage($abs, 'bulk')) {
+            $state['locked'] = (int) ($state['locked'] ?? 0) + 1;
+            return;
+        }
         $raw = @file_get_contents($abs);
         if (!is_string($raw)) {
             return;

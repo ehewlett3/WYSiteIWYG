@@ -212,13 +212,20 @@ final class AdoptionService
                 $selector = (string) ($info['content_selector'] ?? '');
                 $kind = (string) ($info['kind'] ?? '');
 
+                // Locked pages are skipped; the job log and summary list them (LCK-2).
+                $absRel = $this->paths->rootPath() . '/' . $rel;
+                if (!$this->fs->permitsPage($absRel, $mode === 'in_place' ? 'adopt-in-place' : 'adopt-theme')) {
+                    $st['locked'] = (int) ($st['locked'] ?? 0) + 1;
+                    continue;
+                }
+
                 // Prevent /blog/ or /category/* archive pages from colliding with generated blog/tag pages!
                 if ($mode === 'theme' && ($rel === 'blog/index.html' || $kind === 'blog')) {
                     if ($rel === 'blog/index.html') {
                         // Let BlogService regenerate /blog/ cleanly
                         $abs = $this->paths->rootPath() . '/' . $rel;
                         if (is_file($abs)) {
-                            @unlink($abs);
+                            $this->fs->deleteSitePage($abs);
                         }
                     }
                     $st['skipped_archives']++;
@@ -247,6 +254,7 @@ final class AdoptionService
             'converted' => $st['converted'],
             'skipped_archives' => $st['skipped_archives'],
             'failed' => $st['failed'],
+            'locked' => (int) ($st['locked'] ?? 0),
             'backup_id' => $st['backup_id'],
         ];
 

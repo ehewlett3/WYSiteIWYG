@@ -196,9 +196,11 @@ final class SiteCrawler
                         continue;
                     }
                     // Skip already-existing local pages BEFORE making any HTTP request when overwrite=false!
-                    if (!$overwrite && $sampleOnlyDir === null) {
+                    if ($sampleOnlyDir === null) {
                         $mappedRel = $this->urlToRelativePath($candidate);
-                        if ($mappedRel !== null && is_file($this->paths->rootPath() . '/' . $mappedRel)) {
+                        if ($mappedRel !== null && is_file($this->paths->rootPath() . '/' . $mappedRel)
+                            && (!$overwrite || !$this->fs->permitsImportWrite($this->paths->rootPath() . '/' . $mappedRel))
+                        ) {
                             $st['pages_skipped_existing']++;
                             continue;
                         }
@@ -313,7 +315,12 @@ final class SiteCrawler
                         if ($canonRel !== null && $canonRel !== $targetRel) {
                             $canonUrl = $this->paths->publicUrlForRelative($canonRel, 'folder');
                             $stub = PageService::redirectStubHtml($targetRel, $canonRel, $canonUrl, 'folder');
-                            $this->fs->atomicWrite($this->paths->resolvePage($targetRel, false), $stub);
+                            $stubAbs = $this->paths->resolvePage($targetRel, false);
+                            if (!$this->fs->permitsImportWrite($stubAbs)) {
+                                $st['pages_skipped_existing']++;
+                                continue;
+                            }
+                            $this->fs->atomicWrite($stubAbs, $stub);
                             $st['pages_redirected']++;
                             continue;
                         }
@@ -334,6 +341,10 @@ final class SiteCrawler
                         $this->fs->atomicWrite($destAbs, $processed['html'], 0600, true);
                     } else {
                         $destAbs = $this->paths->resolvePage($targetRel, false);
+                        if (!$this->fs->permitsImportWrite($destAbs)) {
+                            $st['pages_skipped_existing']++;
+                            continue;
+                        }
                         $this->fs->withoutRevisions(function () use ($destAbs, $processed): void {
                             $this->fs->atomicWrite($destAbs, $processed['html']);
                         });
@@ -967,7 +978,7 @@ final class SiteCrawler
             return false;
         }
         $abs = $this->paths->resolvePage($fromRel, false);
-        if (is_file($abs)) {
+        if (is_file($abs) || !$this->fs->permitsImportWrite($abs)) {
             return false;
         }
         $stub = PageService::redirectStubHtml($fromRel, $toRel, $this->paths->publicUrlForRelative($toRel, 'folder'), 'folder');
@@ -986,6 +997,9 @@ final class SiteCrawler
         }
         $xmlRel = substr($rel, 0, -strlen('index.html')) . 'index.xml';
         $abs = $this->paths->resolveAsset($xmlRel, false);
+        if (!$this->fs->permitsImportWrite($abs)) {
+            return false;
+        }
         $this->fs->ensureDirectory(dirname($abs));
         $this->fs->atomicWrite($abs, AssetPolicy::sanitizeXml($xml));
         return true;

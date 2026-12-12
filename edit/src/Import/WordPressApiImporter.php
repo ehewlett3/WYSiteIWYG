@@ -504,13 +504,17 @@ final class WordPressApiImporter
         // generates a listing (e.g. a "Blog" page at /blog/) would block it: skip both.
         if (!$isPost && $this->isListingPlaceholder($item, $relPath, $st)) {
             $st['placeholders_skipped'][] = $relPath;
-            if ($relPath !== 'blog/index.html' && $relPath !== 'index.html' && ($overwrite || !is_file($absPath))) {
+            if ($relPath !== 'blog/index.html' && $relPath !== 'index.html' && ($overwrite || !is_file($absPath)) && $this->fs->permitsImportWrite($absPath)) {
                 $this->fs->writeSitePage($absPath, PageService::redirectStubHtml($relPath, 'blog/index.html', 'blog/', 'folder'), false);
             }
             return ['status' => 'skipped', 'progress' => false];
         }
 
         if (!$overwrite && is_file($absPath)) {
+            $st['skipped_existing']++;
+            return ['status' => 'skipped', 'progress' => false];
+        }
+        if (!$this->fs->permitsImportWrite($absPath)) {
             $st['skipped_existing']++;
             return ['status' => 'skipped', 'progress' => false];
         }

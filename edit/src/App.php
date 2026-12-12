@@ -28,6 +28,8 @@ use WYSite\Plugins\PluginManager;
 use WYSite\Security\Auth;
 use WYSite\Security\EditLocks;
 use WYSite\Security\InstallGate;
+use WYSite\Security\LockedException;
+use WYSite\Security\PageLocks;
 use WYSite\Storage\AuditLog;
 use WYSite\Storage\Backups;
 use WYSite\Storage\Filesystem;
@@ -139,6 +141,26 @@ final class App
             $fs->addBeforePageChangeHook(function (string $absPath, string $previous): void {
                 $this->revisions()->snapshot($absPath, $previous);
             });
+            // Page locks (LCK-2): services ask before each operation; the guard is the backstop, so nothing
+            // writes or deletes a fully locked page whatever the caller.
+            $fs->setPageLockPolicy(
+                function (string $absPath, string $op): void {
+                    $key = $this->pageKeyForAbs($absPath);
+                    if ($key !== null) {
+                        $this->pageLocks()->check($key, $op);
+                    }
+                },
+                function (string $absPath, string $op): bool {
+                    $key = $this->pageKeyForAbs($absPath);
+                    return $key === null || $this->pageLocks()->permitOrSkip($key, $op);
+                }
+            );
+            $fs->addPageWriteGuard(function (string $absPath): void {
+                $key = $this->pageKeyForAbs($absPath);
+                if ($key !== null) {
+                    $this->pageLocks()->check($key, 'edit');
+                }
+            });
             // A page written over (or deleted from) a moved address must drop that address's 301 rule.
             $fs->addAfterPageChangeHook(fn(string $absPath) => $this->movedPages()->onPageChange($absPath));
             return $fs;
@@ -217,6 +239,42 @@ final class App
     public function locks(): EditLocks
     {
         return $this->get('locks', fn(): EditLocks => new EditLocks($this->jsonStore(), $this->storageDir));
+    }
+
+    public function pageLocks(): PageLocks
+    {
+        return $this->get('pageLocks', fn(): PageLocks => new PageLocks($this->jsonStore(), $this->storageDir));
+    }
+
+    /**
+     * The page key of a file the site serves (e.g. "about/index.html"), or null for files that are not
+     * site pages (drafts and everything else under edit/).
+     */
+    public function pageKeyForAbs(string $absPath): ?string
+    {
+        $norm = str_replace('\\', '/', $absPath);
+        $edit = $this->editPath . '/';
+        if (str_starts_with($norm, $edit)) {
+            return null;
+        }
+        $root = $this->rootPath . '/';
+        if (str_starts_with($norm, $root)) {
+            return substr($norm, strlen($root));
+        }
+        $rootReal = realpath($this->rootPath);
+        $dirReal = realpath(dirname($norm));
+        if ($rootReal !== false && $dirReal !== false) {
+            $editReal = realpath($this->editPath);
+            $full = str_replace('\\', '/', $dirReal) . '/' . basename($norm);
+            if ($editReal !== false && str_starts_with($full, str_replace('\\', '/', $editReal) . '/')) {
+                return null;
+            }
+            $rootNorm = str_replace('\\', '/', $rootReal) . '/';
+            if (str_starts_with($full, $rootNorm)) {
+                return substr($full, strlen($rootNorm));
+            }
+        }
+        return null;
     }
 
     public function pageIndex(): PageIndex
@@ -456,6 +514,14 @@ final class App
     {
         return $this->get('jobs', function (): JobRunner {
             $runner = new JobRunner($this->fs(), $this->jsonStore(), $this->storageDir);
+            // Bulk jobs skip locked pages; record how many, and which, in the job (LCK-2).
+            $runner->addTickObserver(function (?array $job): ?array {
+                if ($job === null) {
+                    $this->pageLocks()->takeSkipped();
+                    return null;
+                }
+                return $this->pageLocks()->annotateJob($job);
+            });
             CoreJobs::registerAll($runner, $this);
             $this->plugins()->registerJobsInto($runner);
             return $runner;

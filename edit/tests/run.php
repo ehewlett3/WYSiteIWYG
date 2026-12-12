@@ -2025,6 +2025,7 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
 // Feature suites (each file uses $t and $newBox).
 foreach ([
     'adoption-guard',
+    'locks',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

@@ -343,7 +343,8 @@ final class MediaService
         }
 
         $pagesUpdated = 0;
-        $this->fs->withoutRevisions(function () use ($replaceMap, &$pagesUpdated): void {
+        $keepForLocked = [];
+        $this->fs->withoutRevisions(function () use ($replaceMap, &$pagesUpdated, &$keepForLocked): void {
             foreach ($this->index->all(true) as $page) {
                 $raw = @file_get_contents((string) $page['abs_path']);
                 if (!is_string($raw)) {
@@ -351,11 +352,21 @@ final class MediaService
                 }
                 $next = strtr($raw, $replaceMap);
                 if ($next !== $raw) {
+                    if (!$this->fs->permitsPage((string) $page['abs_path'], 'bulk')) {
+                        // A fully locked page keeps its references, so the duplicates it uses stay too.
+                        foreach (array_keys($replaceMap) as $dup) {
+                            if (str_contains($raw, (string) $dup)) {
+                                $keepForLocked[(string) $dup] = true;
+                            }
+                        }
+                        continue;
+                    }
                     $this->fs->writeSitePage((string) $page['abs_path'], $next, false);
                     $pagesUpdated++;
                 }
             }
         });
+        $toTrash = array_values(array_filter($toTrash, static fn($d): bool => !isset($keepForLocked[(string) $d])));
 
         $trash = $this->moveToTrash($toTrash, 'dedupe');
         return [

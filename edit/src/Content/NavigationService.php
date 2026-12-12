@@ -166,15 +166,18 @@ final class NavigationService
      * while leaving standalone / exclude_template="1" pages completely untouched.
      * Wrapped in withoutRevisions() so editing one menu link does not spam N duplicate revisions!
      *
-     * @return array{updated_pages: int, updated_templates: int}
+     * Fully locked pages are skipped and counted in locked_pages.
+     *
+     * @return array{updated_pages: int, updated_templates: int, locked_pages: int}
      */
     public function syncMenu(string $rawMenuHtml): array
     {
         $canonical = $this->normalizeMenuHtml($rawMenuHtml);
         $updatedTemplates = 0;
         $updatedPages = 0;
+        $lockedPages = 0;
 
-        $this->fs->withoutRevisions(function () use ($canonical, &$updatedTemplates, &$updatedPages): void {
+        $this->fs->withoutRevisions(function () use ($canonical, &$updatedTemplates, &$updatedPages, &$lockedPages): void {
             // 1. Update active templates in edit/templates/*.html
             $templatesDir = $this->paths->editPath() . '/templates';
             if (is_dir($templatesDir)) {
@@ -203,13 +206,17 @@ final class NavigationService
                 $forPage = $this->renderForPage($canonical, $rel);
                 $updated = MarkerCodec::replaceBlock($raw, 'main-menu', $forPage);
                 if ($updated !== null && $updated !== $raw) {
+                    if (!$this->fs->permitsPage($abs, 'shared-sync')) {
+                        $lockedPages++;
+                        continue;
+                    }
                     $this->fs->writeSitePage($abs, $updated, false);
                     $updatedPages++;
                 }
             }
         });
 
-        return ['updated_pages' => $updatedPages, 'updated_templates' => $updatedTemplates];
+        return ['updated_pages' => $updatedPages, 'updated_templates' => $updatedTemplates, 'locked_pages' => $lockedPages];
     }
 
     /**

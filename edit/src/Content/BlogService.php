@@ -160,6 +160,9 @@ final class BlogService
                         'meta' => $meta,
                     ]);
 
+                    if (!$this->fs->permitsPage($this->paths->rootPath() . '/' . $relPath, 'rebuild')) {
+                        continue;
+                    }
                     $this->fs->writeSitePage($this->paths->rootPath() . '/' . $relPath, $html);
                     $pagesWritten++;
                 }
@@ -167,16 +170,24 @@ final class BlogService
                 // Write RSS 2.0 feed for this tag
                 $feedPath = $this->paths->rootPath() . '/' . $tagDir . '/feed.xml';
                 $feedXml = $this->buildRssFeed($tag, array_slice($posts, 0, 20));
-                $this->fs->atomicWrite($feedPath, $feedXml);
-                $feedsWritten++;
+                if ($this->fs->permitsPage($feedPath, 'rebuild')) {
+                    $this->fs->atomicWrite($feedPath, $feedXml);
+                    $feedsWritten++;
+                }
 
                 // WordPress compatibility feed mirrors
                 if ($this->settings->stateGet('has_migrated_wp', false) || is_file($this->paths->rootPath() . '/feed/index.xml')) {
                     if ($tag === 'blog') {
-                        $this->fs->atomicWrite($this->paths->rootPath() . '/feed/index.xml', $feedXml);
+                        if ($this->fs->permitsPage($this->paths->rootPath() . '/feed/index.xml', 'rebuild')) {
+                            $this->fs->atomicWrite($this->paths->rootPath() . '/feed/index.xml', $feedXml);
+                        }
                     } else {
                         foreach (['tag', 'category'] as $wpBase) {
-                            $this->fs->atomicWrite($this->paths->rootPath() . '/' . $wpBase . '/' . $tag . '/feed/index.xml', $feedXml);
+                            $wpFeed = $this->paths->rootPath() . '/' . $wpBase . '/' . $tag . '/feed/index.xml';
+                            if (!$this->fs->permitsPage($wpFeed, 'rebuild')) {
+                                continue;
+                            }
+                            $this->fs->atomicWrite($wpFeed, $feedXml);
                             // The old archive page itself (otherwise a folder holding only feed/, i.e. 403).
                             $this->writeRedirectStubUnlessTaken($wpBase . '/' . $tag . '/index.html', $baseRel);
                         }
@@ -190,7 +201,7 @@ final class BlogService
                 $homeAbs = $this->paths->rootPath() . '/index.html';
                 if (is_file($homeAbs) && !$this->isGeneratedListing('index.html') && !$this->isRedirectFile($homeAbs)) {
                     $conflicts[] = 'The home page does not list the latest posts because "index.html" is a page of its own (Settings → Site).';
-                } else {
+                } elseif ($this->fs->permitsPage($homeAbs, 'rebuild')) {
                     $tagline = trim((string) $this->settings->get('tagline', ''));
                     $html = $this->renderer->render($blogTemplate, [
                         'relative_path' => 'index.html',
@@ -213,7 +224,9 @@ final class BlogService
             // Prune stale generated tag/pagination pages no longer needed. A generated home page stays when the
             // setting is turned off (the site would have no home page otherwise); a new Home page replaces it.
             foreach ($this->index->allPublicPages(false) as $page) {
-                if (!empty($page['is_generated']) && !isset($activeGeneratedPaths[$page['path']]) && $page['path'] !== 'index.html') {
+                if (!empty($page['is_generated']) && !isset($activeGeneratedPaths[$page['path']]) && $page['path'] !== 'index.html'
+                    && $this->fs->permitsPage((string) $page['abs_path'], 'rebuild')
+                ) {
                     $this->fs->deleteSitePage((string) $page['abs_path']);
                 }
             }
@@ -464,6 +477,9 @@ HTML;
     {
         $abs = $this->paths->rootPath() . '/' . $fromRel;
         if (is_file($abs) && !$this->isRedirectFile($abs)) {
+            return;
+        }
+        if (!$this->fs->permitsPage($abs, 'rebuild')) {
             return;
         }
         $stub = PageService::redirectStubHtml($fromRel, $toRel, $this->paths->publicUrlForRelative($toRel, 'folder'), 'folder');

@@ -116,6 +116,10 @@ final class PageService
         if (is_file($targetAbs) && empty($input['overwrite']) && !self::isRedirectStub($targetAbs) && !$replacesPostList) {
             throw new RuntimeException('A page already exists at "' . $relPath . '".');
         }
+        $this->fs->assertPagePermits($targetAbs, 'edit');
+        if (is_file($targetAbs) && !empty($input['overwrite'])) {
+            $this->fs->assertPagePermits($targetAbs, 'import-overwrite');
+        }
         if (!$isDraft && $tags !== []) {
             $this->blog->assertTagsDoNotCollide($tags, $relPath);
         }
@@ -185,6 +189,7 @@ final class PageService
         bool $isAdmin
     ): array {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page was modified by someone else since you opened it. Reload to see the latest version.');
         }
@@ -298,6 +303,7 @@ final class PageService
     public function saveTitle(string $pageKey, string $title, ?string $baseHash): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
         }
@@ -357,6 +363,7 @@ final class PageService
         $outer = !empty($payload['outer']);
 
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
         }
@@ -526,6 +533,7 @@ final class PageService
     public function saveMetadata(string $pageKey, array $input, bool $isAdmin): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         $oldMeta = $page['meta'];
         $wasUnlisted = PageVisibility::isUnlisted($page);
 
@@ -624,6 +632,7 @@ final class PageService
         if (is_file($publicAbs)) {
             throw new RuntimeException('Cannot publish: "' . $publicRel . '" already exists publicly.');
         }
+        $this->fs->assertPagePermits($publicAbs, 'edit');
         if ($page['tags'] !== []) {
             $this->blog->assertTagsDoNotCollide($page['tags'], $publicRel);
         }
@@ -654,6 +663,7 @@ final class PageService
             throw new InvalidArgumentException('Page is already a draft.');
         }
         $page = $this->readPage($publicKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'delete');
         $draftKey = $this->paths->toDraftPath($page['path']);
         $draftAbs = $this->paths->resolvePage($draftKey, false);
 
@@ -684,6 +694,9 @@ final class PageService
                 continue;
             }
             if (substr($at, 0, 10) <= $today) {
+                if (!$this->fs->permitsPage($this->paths->resolvePage((string) $draft['path'], false), 'edit')) {
+                    continue;
+                }
                 try {
                     $this->publishDraft((string) $draft['key']);
                     $published[] = (string) $draft['path'];
@@ -717,6 +730,8 @@ final class PageService
         if (is_file($newAbs) && !self::isRedirectStub($newAbs)) {
             throw new RuntimeException('Destination "' . $newRel . '" already exists.');
         }
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'move');
+        $this->fs->assertPagePermits($newAbs, 'edit');
 
         $oldUrl = $page['url'];
         $newUrl = $this->paths->publicUrlForRelative($newRel, $urlStyle);
@@ -788,6 +803,7 @@ final class PageService
         if (is_file($newAbs)) {
             throw new RuntimeException('Destination "' . $newRel . '" already exists.');
         }
+        $this->fs->assertPagePermits($newAbs, 'edit');
 
         $meta = $page['meta'];
         $meta['title'] = $page['title'] . ' (Copy)';
@@ -808,6 +824,7 @@ final class PageService
     public function deletePage(string $pageKey): void
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'delete');
         $this->fs->deleteSitePage((string) $page['abs_path']);
         if (!$page['is_draft']) {
             $this->navigation->removeLink($page['url']);
@@ -822,6 +839,7 @@ final class PageService
     public function adoptPageInPlace(string $pageKey, ?string $contentSelector = null): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'adopt-in-place');
         $html = $page['html'];
 
         $meta = $page['meta'];
@@ -859,6 +877,7 @@ final class PageService
         bool $cleanMarkup = false
     ): array {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'adopt-theme');
         $dom = HtmlParser::parseDocument($page['html']);
 
         // Extract content
@@ -925,6 +944,7 @@ final class PageService
     public function detachFromTheme(string $pageKey): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         $meta = $page['meta'];
         $meta['exclude_template'] = '1';
         $html = MarkerCodec::writeMeta($page['html'], $meta);
@@ -944,6 +964,9 @@ final class PageService
         $this->fs->withoutRevisions(function () use ($onlyKinds, &$count): void {
             foreach ($this->index->adoptedPages(true, false) as $summary) {
                 if ($onlyKinds !== null && !in_array($summary['kind'], $onlyKinds, true)) {
+                    continue;
+                }
+                if (!$this->fs->permitsPage((string) $summary['abs_path'], 'rebuild')) {
                     continue;
                 }
                 $page = $this->readPage((string) $summary['key']);
@@ -980,6 +1003,9 @@ final class PageService
                 $cursor++;
                 try {
                     $page = $this->readPage($key);
+                    if (!$this->fs->permitsPage((string) $page['abs_path'], 'rebuild')) {
+                        continue;
+                    }
                     $rendered = $this->renderExistingPageFromTemplate($page, $page['meta'], $page['kind'], $page['tags']);
                     $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
                     $rebuilt++;
@@ -1100,6 +1126,9 @@ final class PageService
         $none = ['old_url' => '', 'new_url' => ''];
         if (is_file($this->paths->rootPath() . '/' . $targetRel)) {
             return ['moved' => false, 'detail' => 'Skipped ' . $rel . ' (' . $targetRel . ' already exists)'] + $none;
+        }
+        if (!$this->fs->permitsPage($this->paths->rootPath() . '/' . $rel, 'move')) {
+            return ['moved' => false, 'detail' => 'Skipped ' . $rel . ' (locked)'] + $none;
         }
         try {
             $this->movePage($rel, $stem, false, 'folder');

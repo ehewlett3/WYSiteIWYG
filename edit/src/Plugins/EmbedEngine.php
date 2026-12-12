@@ -115,6 +115,9 @@ final class EmbedEngine
                 }
                 $next = $this->processPageHtml($abs, $raw);
                 if ($next !== $raw) {
+                    if (!$this->fs->permitsPage($abs, 'plugin')) {
+                        continue;
+                    }
                     $this->fs->writeSitePage($abs, $next, false);
                     $updated++;
                 }

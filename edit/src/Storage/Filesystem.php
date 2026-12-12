@@ -25,6 +25,9 @@ final class Filesystem
     /** @var list<callable(string): void> */
     private array $afterPageChangeHooks = [];
 
+    /** @var list<callable(string): void> guards that throw to refuse a page write or delete */
+    private array $pageWriteGuards = [];
+
     public function __construct(
         private readonly string $rootPath,
         private readonly string $editPath,
@@ -72,6 +75,59 @@ final class Filesystem
     public function addAfterPageChangeHook(callable $hook): void
     {
         $this->afterPageChangeHooks[] = $hook;
+    }
+
+    /** @var (callable(string, string): void)|null throws when a lock blocks the operation */
+    private $lockCheck = null;
+
+    /** @var (callable(string, string): bool)|null false (and the page noted as skipped) when a lock blocks it */
+    private $lockPermit = null;
+
+    /**
+     * Page locks (see Security\PageLocks), keyed by absolute path. Files that are not site pages
+     * (drafts, templates, storage) are never locked.
+     */
+    public function setPageLockPolicy(callable $check, callable $permit): void
+    {
+        $this->lockCheck = $check;
+        $this->lockPermit = $permit;
+    }
+
+    /** Throw a LockedException when the page's lock blocks this operation. */
+    public function assertPagePermits(string $absPath, string $op): void
+    {
+        if ($this->lockCheck !== null) {
+            ($this->lockCheck)($absPath, $op);
+        }
+    }
+
+    /** For bulk work: false (and the page recorded as skipped) when the page's lock blocks this operation. */
+    public function permitsPage(string $absPath, string $op): bool
+    {
+        return $this->lockPermit === null || ($this->lockPermit)($absPath, $op);
+    }
+
+    /**
+     * May an import write this file? An existing file needs the "import-overwrite" operation (blocked by
+     * layout and full locks); a new file needs "edit" (blocked by a full lock on its folder). A refusal
+     * is recorded as a skipped page.
+     */
+    public function permitsImportWrite(string $absPath): bool
+    {
+        return $this->permitsPage($absPath, is_file($absPath) ? 'import-overwrite' : 'edit');
+    }
+
+    /** A guard is called with the target's absolute path before any page write or delete; it throws to refuse. */
+    public function addPageWriteGuard(callable $guard): void
+    {
+        $this->pageWriteGuards[] = $guard;
+    }
+
+    private function guardPage(string $absPath): void
+    {
+        foreach ($this->pageWriteGuards as $guard) {
+            $guard($absPath);
+        }
     }
 
     public function revisionsPaused(): bool
@@ -200,6 +256,7 @@ final class Filesystem
      */
     public function writeSitePage(string $absPath, string $html, bool $runFilters = true): string
     {
+        $this->guardPage($absPath);
         $filtered = $html;
         if ($runFilters) {
             foreach ($this->pageWriteFilters as $filter) {
@@ -230,6 +287,7 @@ final class Filesystem
         if (!is_file($absPath)) {
             return;
         }
+        $this->guardPage($absPath);
         if (!$this->revisionsPaused()) {
             $previous = @file_get_contents($absPath);
             if (is_string($previous)) {

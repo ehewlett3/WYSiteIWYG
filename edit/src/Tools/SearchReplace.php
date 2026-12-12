@@ -168,6 +168,10 @@ final class SearchReplace
     private function processPage(array $page, array $o, bool $apply): ?array
     {
         $abs = (string) $page['abs_path'];
+        // Fully locked pages are left alone, in previews too, so a preview matches what an apply does.
+        if (!$this->fs->permitsPage($abs, 'bulk')) {
+            return ['count' => 0, 'samples' => []];
+        }
         $raw = @file_get_contents($abs);
         if (!is_string($raw)) {
             return null;

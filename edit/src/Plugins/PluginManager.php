@@ -203,6 +203,10 @@ final class PluginManager
         $out = [];
         foreach ($this->loaded as $reg) {
             foreach ($reg->embeds as $type => $def) {
+                // An alias never replaces a plugin's own registration of the type, whatever the load order.
+                if (!empty($def['alias']) && isset($out[$type]) && empty($out[$type]['alias'])) {
+                    continue;
+                }
                 $out[$type] = $def;
             }
         }

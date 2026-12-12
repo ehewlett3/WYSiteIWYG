@@ -1,0 +1,10 @@
+{
+  "id": "calendar",
+  "name": "Calendar",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Shows a public calendar (Google Calendar or any iCal feed) on pages as a list of upcoming events in the site's own style, refreshed hourly. Handles repeating events, moved and cancelled dates, all-day and multi-day events, and time zones.",
+  "requires": {
+    "php": ["json"]
+  }
+}

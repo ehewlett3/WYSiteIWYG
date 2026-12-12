@@ -55,6 +55,7 @@ final class SettingsStore
             // pages (WordPress home, page/2/, categories, months) stay as they are.
             'blog_listings' => 'generated',
             'live_banner' => true,
+            'page_view_ticks' => true,
             'public_csp' => true,
             'import_image_variants' => 'largest',
             'import_byte_budget_mb' => (int) ($this->config['default_import_budget_mb'] ?? 2048),

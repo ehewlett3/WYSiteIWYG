@@ -318,6 +318,21 @@ final class PluginManager
         return $ran;
     }
 
+    /** When the next plugin schedule falls due (Unix time), or null when no enabled plugin has one. */
+    public function nextScheduleDue(): ?int
+    {
+        $this->boot();
+        $lastRun = $this->store->read($this->scheduleFile, []);
+        $next = null;
+        foreach ($this->loaded as $id => $reg) {
+            foreach ($reg->schedules as $s) {
+                $due = (int) ($lastRun[$id . ':' . $s['name']] ?? 0) + (int) $s['interval'];
+                $next = $next === null ? $due : min($next, $due);
+            }
+        }
+        return $next;
+    }
+
     /** Register all enabled plugins' custom jobs into the unified JobRunner. */
     public function registerJobsInto(\WYSite\Jobs\JobRunner $runner): void
     {

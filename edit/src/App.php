@@ -25,6 +25,7 @@ use WYSite\Import\WordPressMirror;
 use WYSite\Import\WxrImporter;
 use WYSite\Jobs\CoreJobs;
 use WYSite\Jobs\JobRunner;
+use WYSite\Jobs\Ticker;
 use WYSite\Plugins\EmbedEngine;
 use WYSite\Plugins\PluginManager;
 use WYSite\Security\Auth;
@@ -277,6 +278,21 @@ final class App
             }
         }
         return null;
+    }
+
+    /** Scheduled work (due drafts, plugin schedules), triggered by page views, cron or the dashboard (TICK-1). */
+    public function ticker(): Ticker
+    {
+        return $this->get('ticker', fn(): Ticker => new Ticker(
+            $this->storageDir,
+            function (): array {
+                $drafts = $this->pages()->publishDueDrafts();
+                $tasks = $this->plugins()->runDueSchedules();
+                $next = array_filter([$this->plugins()->nextScheduleDue(), $this->pages()->nextDraftDue()], static fn(?int $t): bool => $t !== null);
+                return ['drafts' => $drafts, 'tasks' => $tasks, 'next_due' => $next !== [] ? min($next) : null];
+            },
+            fn(string $path, array $state) => $this->jsonStore()->write($path, $state)
+        ));
     }
 
     public function importRetirement(): ImportRetirement

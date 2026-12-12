@@ -2029,6 +2029,7 @@ foreach ([
     'locks',
     'shared-blocks',
     'import-retirement',
+    'tick',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

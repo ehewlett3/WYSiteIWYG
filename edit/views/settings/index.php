@@ -141,6 +141,10 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
           <span>Show lightweight "Edit this page" floating banner on live site pages when signed in (zero session cookies for anonymous visitors)</span>
         </label>
         <label class="ws-check">
+          <input type="checkbox" name="page_view_ticks" value="1" <?= !empty($s['page_view_ticks']) ? 'checked' : '' ?>>
+          <span>Let page views run scheduled work (scheduled drafts, plugin refreshes) without server cron: adopted pages send one empty request at most every 15 minutes per visitor; rebuild pages after changing this</span>
+        </label>
+        <label class="ws-check">
           <input type="checkbox" name="public_csp" value="1" <?= !empty($s['public_csp']) ? 'checked' : '' ?>>
           <span>Emit exact SHA-256 Content-Security-Policy meta tag on adopted public pages</span>
         </label>
@@ -682,6 +686,20 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <?php endforeach; ?>
       </ul>
       <div class="ws-small ws-faint">PHP <?= h(PHP_VERSION) ?></div>
+      <?php $tickState = is_array($data['tick_state'] ?? null) ? $data['tick_state'] : []; ?>
+      <div class="ws-small" data-ws-tick-status>
+        <strong>Scheduled work</strong>
+        <?php if (($tickState['last_run'] ?? '') === ''): ?>
+          <span class="ws-faint">has not run yet.</span>
+        <?php else: ?>
+          last ran <?= h(str_replace('T', ' ', substr((string) $tickState['last_run'], 0, 16))) ?> UTC, triggered by <?= h((string) ($tickState['last_trigger'] ?? '')) ?>
+          (<?= (int) ($tickState['last_drafts'] ?? 0) ?> draft(s) published, <?= (int) ($tickState['last_tasks'] ?? 0) ?> plugin task(s) run<?= ($tickState['last_error'] ?? '') !== '' ? '; failed: ' . h((string) $tickState['last_error']) : '' ?>).
+          <?php foreach ((array) ($tickState['runs'] ?? []) as $by => $at): ?>
+            <span class="ws-faint">Last by <?= h((string) $by) ?>: <?= h(str_replace('T', ' ', substr((string) $at, 0, 16))) ?>.</span>
+          <?php endforeach; ?>
+          <?php if (!empty($tickState['next_due'])): ?><span class="ws-faint">Next check after <?= h(gmdate('Y-m-d H:i', (int) $tickState['next_due'])) ?> UTC.</span><?php endif; ?>
+        <?php endif; ?>
+      </div>
     </section>
 
     <section class="ws-card ws-stack">

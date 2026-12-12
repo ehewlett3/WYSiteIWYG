@@ -728,6 +728,24 @@ final class PageService
         return $published;
     }
 
+    /** When the next scheduled draft falls due (UTC midnight of its date, as publishDueDrafts reads it), or null. */
+    public function nextDraftDue(): ?int
+    {
+        $today = gmdate('Y-m-d');
+        $next = null;
+        foreach ($this->index->allDrafts() as $draft) {
+            $at = trim((string) ($draft['publish_at'] ?? ''));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}/', $at) || substr($at, 0, 10) <= $today) {
+                continue;
+            }
+            $ts = strtotime(substr($at, 0, 10) . 'T00:00:00Z');
+            if ($ts !== false) {
+                $next = $next === null ? $ts : min($next, $ts);
+            }
+        }
+        return $next;
+    }
+
     /**
      * Move/rename a page to a new slug/path, leaving a WYSITE:REDIRECT stub at the old address
      * and updating shared navigation links automatically.

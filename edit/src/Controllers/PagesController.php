@@ -16,11 +16,10 @@ final class PagesController
     {
         $router->add('pages', static function (Request $req, ?array $user) use ($app): Response {
             // Lazily publish due scheduled drafts & run due plugin schedules
-            $publishedDue = $app->pages()->publishDueDrafts();
-            if ($publishedDue !== []) {
-                Flash::info('Published ' . count($publishedDue) . ' scheduled draft(s).');
+            $due = $app->ticker()->run('dashboard', true);
+            if ($due !== null && $due['drafts'] !== []) {
+                Flash::info('Published ' . count($due['drafts']) . ' scheduled draft(s).');
             }
-            $app->plugins()->runDueSchedules();
             // One-time upgrades (the footer becomes a shared block); a no-op once done.
             try {
                 $upgraded = $app->runUpgrades();

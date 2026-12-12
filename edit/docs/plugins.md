@@ -85,10 +85,11 @@ return static function (Registrar $r): void {
         return Response::redirect($ctx->pageUrl('manage'));
     }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
-    // 4. Register a scheduled background sync (runs via `edit/cli.php cron` or lazily on Studio visit)
-    $r->schedule('refresh-feed', 3600, static function (PluginContext $ctx): void {
+    // 4. Register a scheduled background sync, at most once per interval (seconds, minimum 60). It runs from page
+    //    views (edit/tick.php), from `edit/cli.php cron`, or when an editor opens Pages: see "Scheduled work".
+    $r->schedule('refresh-feed', static function (PluginContext $ctx): void {
         // Fetch RSS, write $ctx->writeJson('feed-cache.json', ...), and $ctx->rerenderEmbeds('substack');
-    });
+    }, 3600);
 
     // 5. Register media references so Media Cleanup never deletes plugin-used files
     $r->mediaReferences(static function (PluginContext $ctx): array {
@@ -131,3 +132,23 @@ All plugin storage is automatically scoped under `edit/storage/plugins/<id>/` wi
 4. **External HTTP requests** should go through `$ctx->app()->http()` so SSRF protection and DNS pinning apply automatically.
 
 See `edit/plugins/gallery/plugin.php` for a complete production reference plugin.
+
+## Scheduled work
+
+Scheduled drafts and plugin schedules (`$r->schedule(name, task, intervalSeconds)`) need something to start them,
+because public pages are static files. Three things can:
+
+- **Page views (default, no setup).** Adopted pages load `edit/assets/tick.js`, which sends one empty beacon to
+  `edit/tick.php`, at most once per browser every 15 minutes and only from a visible tab. `tick.php` answers
+  `204` at once. When nothing is due it reads one small state file and stops, without loading WYSite or any
+  plugin. When work is due it runs it after answering, under a lock, at most once a minute per site. Turn it off
+  under Settings → Site ("Let page views run scheduled work"), then rebuild pages.
+- **Server cron (optional):** `php edit/cli.php cron` runs due work at once.
+- **The dashboard:** opening Pages runs due work.
+
+Settings → System shows when scheduled work last ran and what triggered it.
+
+**Trade-off.** The visitor whose page view starts a refresh still gets the page as it was; the next visitor sees
+the refreshed page. On a quiet site the first visitor after a long gap can see an outdated page. A plugin that
+shows time-sensitive content should also hide expired items in the browser (the bundled Calendar marks each event
+with `data-ends` and hides past ones with a small script), or recommend cron.

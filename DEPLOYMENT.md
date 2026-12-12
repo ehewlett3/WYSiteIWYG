@@ -118,7 +118,12 @@ If that window has closed, unlock installation safely using either:
 
 ## Optional Cron Job (Scheduled Publishing & Plugin Schedules)
 
-WYSite lazily runs scheduled publishing when you open the Studio, or you can run it automatically every 5 minutes via cron:
+Cron is optional. By default page views start scheduled work: adopted pages send a small beacon to `edit/tick.php`
+(at most once per visitor every 15 minutes; the endpoint runs due work at most once a minute and answers `204`
+straight away), and opening Pages in the Studio does the same. See "Scheduled work" in `edit/docs/plugins.md` for
+the trade-off: on a quiet site the first visitor after a long gap can see the page from before the refresh.
+
+For exact timing on a quiet site, run it every 5 minutes via cron as well:
 
 ```cron
 */5 * * * * /usr/bin/php /path/to/webroot/edit/cli.php cron >/dev/null 2>&1

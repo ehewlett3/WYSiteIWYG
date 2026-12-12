@@ -201,9 +201,12 @@ try {
             break;
 
         case 'cron':
-            $pub = $app->pages()->publishDueDrafts();
-            $ran = $app->plugins()->runDueSchedules();
-            echo 'Cron complete: ' . count($pub) . ' scheduled draft(s) published, ' . count($ran) . " plugin task(s) run.\n";
+            $res = $app->ticker()->run('cron', true);
+            if ($res === null) {
+                echo "Scheduled work is already running (a page view or the dashboard started it).\n";
+                break;
+            }
+            echo 'Cron complete: ' . count($res['drafts']) . ' scheduled draft(s) published, ' . count($res['tasks']) . " plugin task(s) run.\n";
             break;
 
         case 'rescan':

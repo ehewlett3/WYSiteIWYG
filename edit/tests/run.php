@@ -2027,6 +2027,7 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
 foreach ([
     'adoption-guard',
     'locks',
+    'shared-blocks',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

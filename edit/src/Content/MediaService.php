@@ -40,6 +40,14 @@ final class MediaService
         $this->extraRefProviders[] = $provider;
     }
 
+    /** @var array<string, callable(): string> HTML kept outside pages (e.g. shared blocks) to scan for references */
+    private array $htmlSources = [];
+
+    public function addHtmlSource(string $label, callable $provider): void
+    {
+        $this->htmlSources[$label] = $provider;
+    }
+
     /**
      * Validate and store an uploaded image under /assets/uploads/YYYY/MM/.
      *
@@ -197,6 +205,15 @@ final class MediaService
         }
 
         // Plugin media references (e.g., Gallery plugin!)
+        foreach ($this->htmlSources as $label => $provider) {
+            $v = (string) $provider();
+            if ($v !== '' && preg_match_all($pattern, ' ' . $v, $m)) {
+                foreach ($m[1] as $hit) {
+                    $addRef(rawurldecode($hit), (string) $label);
+                }
+            }
+        }
+
         foreach ($this->extraRefProviders as $provider) {
             foreach ($provider() as $path) {
                 $addRef((string) $path, 'plugin');

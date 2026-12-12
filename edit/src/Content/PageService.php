@@ -41,6 +41,7 @@ final class PageService
         private readonly BlogService $blog,
         private readonly Backups $backups,
         private readonly string $siteBaseUrl,
+        private readonly ?SharedBlocks $shared = null,
     ) {}
 
     /** @return array<string, mixed> */
@@ -219,6 +220,25 @@ final class PageService
 
         $menuPropagated = 0;
 
+        // Shared blocks (FTR-1): admins only; on an adopted page the edit goes to every page in the theme.
+        if (SharedBlocks::isShared($targetBlock)) {
+            if (!$isAdmin) {
+                throw new RuntimeException('Only administrators may edit the shared "' . $targetBlock['label'] . '" block: it appears on every page.');
+            }
+            if (($page['mode'] ?? '') === 'adopted' && $this->shared !== null) {
+                $sync = $this->shared->sync($blockName, $cleanHtml);
+                $reloaded = $this->readPage($pageKey);
+                return [
+                    'ok' => true,
+                    'hash' => $reloaded['hash'],
+                    'menu_propagated' => 0,
+                    'shared_propagated' => $sync['updated_pages'],
+                    'shared_templates' => $sync['updated_templates'],
+                    'locked_pages' => $sync['locked_pages'],
+                ];
+            }
+        }
+
         // Shared Navigation Propagation on theme-adopted pages!
         if (($targetBlock['type'] === 'menu' || $blockName === 'main-menu') && ($page['mode'] ?? '') === 'adopted') {
             $sync = $this->navigation->syncMenu($cleanHtml);
@@ -337,7 +357,7 @@ final class PageService
     {
         self::assertBlocksPreserved($before, $after);
         if (self::templateTokens($before) !== self::templateTokens($after)) {
-            throw new RuntimeException('This part of the theme shows per-page or site-wide values (page title, page content, logo, footer…), so editing it here would copy this page\'s values onto every adopted page. Edit the title in Page details, content in its blocks, and site name/footer in Settings — or select a smaller element that holds only fixed theme text.');
+            throw new RuntimeException('This part of the theme shows per-page or site-wide values (page title, page content, logo…), so editing it here would copy this page\'s values onto every adopted page. Edit the title in Page details, content in its blocks, the footer in its own block, and the site name in Settings — or select a smaller element that holds only fixed theme text.');
         }
     }
 
@@ -1040,7 +1060,8 @@ final class PageService
         $blogIndexContent = '';
 
         foreach ((array) ($page['blocks'] ?? []) as $b) {
-            if ($b['type'] === 'menu' || $b['name'] === 'main-menu') {
+            // The menu and shared blocks (the footer…) come from the template, not from the page.
+            if ($b['type'] === 'menu' || $b['name'] === 'main-menu' || SharedBlocks::isShared($b)) {
                 continue;
             }
             if ($b['name'] === 'blog-index-content') {

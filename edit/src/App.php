@@ -12,6 +12,7 @@ use WYSite\Content\PageIndex;
 use WYSite\Content\PageService;
 use WYSite\Content\PageVisibility;
 use WYSite\Content\PreviewRenderer;
+use WYSite\Content\SharedBlocks;
 use WYSite\Content\TemplateRenderer;
 use WYSite\Import\AdoptionService;
 use WYSite\Import\AssetMirror;
@@ -288,8 +289,38 @@ final class App
             $this->settings(),
             $this->paths(),
             $this->appUrl,
-            $this->siteUrl
+            $this->siteUrl,
+            fn(): string => $this->sharedBlocks()->footerBlock()
         ));
+    }
+
+    public function sharedBlocks(): SharedBlocks
+    {
+        return $this->get('sharedBlocks', fn(): SharedBlocks => new SharedBlocks(
+            $this->fs(),
+            $this->paths(),
+            $this->pageIndex(),
+            $this->settings(),
+            $this->backups()
+        ));
+    }
+
+    /**
+     * Run one-time content upgrades that need the whole site (FTR-2: footer as a shared block). Cheap once done.
+     *
+     * @return array<string, mixed>|null what the footer migration did, or null when nothing was needed
+     */
+    public function runUpgrades(bool $force = false): ?array
+    {
+        $shared = $this->sharedBlocks();
+        if (!$force && $shared->footerMigrated()) {
+            return null;
+        }
+        return $shared->migrateFooter(function (string $key): void {
+            $page = $this->pages()->readPage($key);
+            $html = $this->pages()->renderExistingPageFromTemplate($page, $page['meta'], (string) $page['kind'], (array) $page['tags']);
+            $this->fs()->writeSitePage((string) $page['abs_path'], $html, false);
+        });
     }
 
     public function navigation(): NavigationService
@@ -326,7 +357,8 @@ final class App
             $this->navigation(),
             $this->blog(),
             $this->backups(),
-            $this->siteUrl
+            $this->siteUrl,
+            $this->sharedBlocks()
         ));
     }
 
@@ -365,6 +397,7 @@ final class App
                 (int) ($this->config['max_upload_bytes'] ?? 16 * 1024 * 1024)
             );
             $m->addReferenceProvider(fn(): array => $this->plugins()->collectMediaReferences());
+            $m->addHtmlSource('shared:footer', fn(): string => (string) $this->sharedBlocks()->current(SharedBlocks::FOOTER));
             return $m;
         });
     }
@@ -379,7 +412,8 @@ final class App
             $this->pageIndex(),
             $this->pages(),
             $this->blog(),
-            $this->backups()
+            $this->backups(),
+            $this->sharedBlocks()
         ));
     }
 
@@ -507,7 +541,8 @@ final class App
             $this->analyzer(),
             $this->themes(),
             $this->themeImporter(),
-            $this->storageDir
+            $this->storageDir,
+            $this->sharedBlocks()
         ));
     }
 
@@ -535,7 +570,8 @@ final class App
             $this->fs(),
             $this->pageIndex(),
             $this->navigation(),
-            $this->backups()
+            $this->backups(),
+            $this->sharedBlocks()
         ));
     }
 
@@ -556,7 +592,8 @@ final class App
             $this->paths(),
             $this->pageIndex(),
             $this->settings(),
-            $this->backups()
+            $this->backups(),
+            $this->sharedBlocks()
         ));
     }
 

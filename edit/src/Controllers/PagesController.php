@@ -21,6 +21,15 @@ final class PagesController
                 Flash::info('Published ' . count($publishedDue) . ' scheduled draft(s).');
             }
             $app->plugins()->runDueSchedules();
+            // One-time upgrades (the footer becomes a shared block); a no-op once done.
+            try {
+                $upgraded = $app->runUpgrades();
+                if ($upgraded !== null && !$upgraded['already']) {
+                    Flash::info('The footer is now a shared block: edit it on any page. Updated ' . $upgraded['templates'] . ' template(s) and ' . ($upgraded['pages'] + $upgraded['rerendered']) . ' page(s); backup ' . $upgraded['backup_id'] . '.');
+                }
+            } catch (\Throwable $e) {
+                Flash::warning('The footer upgrade did not finish: ' . $e->getMessage());
+            }
 
             $all = $app->pageIndex()->all(false);
             $counts = [

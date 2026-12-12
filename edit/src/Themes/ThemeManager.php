@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WYSite\Themes;
 
 use InvalidArgumentException;
+use WYSite\Content\SharedBlocks;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -41,6 +42,7 @@ final class ThemeManager
         private readonly PageService $pages,
         private readonly BlogService $blog,
         private readonly Backups $backups,
+        private readonly ?SharedBlocks $shared = null,
     ) {
         $this->themesDir = $this->paths->editPath() . '/themes';
     }
@@ -181,6 +183,8 @@ final class ThemeManager
         $this->fs->ensureDirectory($tplOutDir);
 
         $menuHtml = $this->navigation->currentMenuHtml();
+        // The shared footer carries over to the new theme, as the menu does (FTR-1).
+        $footerBlock = $this->shared?->footerBlock();
         $themeAssetBase = '/assets/theme/' . $themeId . '/';
 
         // Publish templates
@@ -191,7 +195,7 @@ final class ThemeManager
         ];
         foreach ($kinds as $kind => $outName) {
             $raw = $this->loadTemplate($themeId, $kind);
-            $prepared = $this->prepareActiveTemplate($raw, $menuHtml, $themeAssetBase);
+            $prepared = $this->prepareActiveTemplate($raw, $menuHtml, $themeAssetBase, $footerBlock);
             $this->fs->atomicWrite($tplOutDir . '/' . $outName, $prepared);
         }
 
@@ -199,7 +203,7 @@ final class ThemeManager
         $homeOut = $tplOutDir . '/home.html';
         if (is_file($dir . '/home.html')) {
             $homeRaw = (string) @file_get_contents($dir . '/home.html');
-            $this->fs->atomicWrite($homeOut, $this->prepareActiveTemplate($homeRaw, $menuHtml, $themeAssetBase));
+            $this->fs->atomicWrite($homeOut, $this->prepareActiveTemplate($homeRaw, $menuHtml, $themeAssetBase, $footerBlock));
         } elseif (is_file($homeOut)) {
             @unlink($homeOut);
         }
@@ -546,11 +550,14 @@ final class ThemeManager
         ];
     }
 
-    private function prepareActiveTemplate(string $raw, string $menuHtml, string $themeAssetBase): string
+    private function prepareActiveTemplate(string $raw, string $menuHtml, string $themeAssetBase, ?string $footerBlock = null): string
     {
         $out = str_replace('{{THEME_CSS_HREF}}', '/assets/site.css', $raw);
         $out = str_replace('{{THEME_ASSET_BASE}}', $themeAssetBase, $out);
         $out = str_replace('{{MAIN_MENU}}', $menuHtml, $out);
+        if ($footerBlock !== null) {
+            $out = str_replace('{{FOOTER}}', $footerBlock, $out);
+        }
         return $out;
     }
 

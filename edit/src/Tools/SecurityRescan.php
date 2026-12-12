@@ -24,6 +24,7 @@ final class SecurityRescan
         private readonly PageIndex $index,
         private readonly SettingsStore $settings,
         private readonly Backups $backups,
+        private readonly ?\WYSite\Content\SharedBlocks $shared = null,
     ) {}
 
     /**
@@ -176,6 +177,20 @@ final class SecurityRescan
      */
     private function scanFooter(bool $apply, array $embedHosts, array &$state): void
     {
+        // The shared footer block (FTR-2) is the footer once a template carries it.
+        $block = $this->shared?->current(\WYSite\Content\SharedBlocks::FOOTER);
+        if ($block !== null) {
+            $state['scanned']++;
+            $cleanBlock = Sanitizer::html($block, ['embed_hosts' => $embedHosts]);
+            if (trim($cleanBlock) !== trim($block)) {
+                $state['findings'][] = ['path' => 'shared:site-footer', 'kind' => 'shared-block'];
+                if ($apply) {
+                    $this->shared->sync(\WYSite\Content\SharedBlocks::FOOTER, $cleanBlock, false);
+                    $state['fixed']++;
+                }
+            }
+            return;
+        }
         $footer = (string) $this->settings->get('footer_html', '');
         if ($footer === '') {
             return;

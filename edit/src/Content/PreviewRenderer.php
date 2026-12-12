@@ -294,7 +294,11 @@ final class PreviewRenderer
                 default => 'details',
             }] = true;
         }
-        if ($hasBlock && !isset($kinds['menu'])) {
+        if ($hasBlock && preg_match('/<!--\s*WYSITE:BEGIN\b[^>]*\btype="shared"/', $outer) === 1
+            && preg_match('/<!--\s*WYSITE:BEGIN\b(?![^>]*\btype="(?:shared|menu)")/', $outer) !== 1
+        ) {
+            $kinds['footer'] = true; // a shared block (the footer…): edited in its own block
+        } elseif ($hasBlock && !isset($kinds['menu'])) {
             $kinds['content'] = true;
         }
         return count($kinds) === 1 ? (string) array_key_first($kinds) : 'mixed';
@@ -320,8 +324,11 @@ final class PreviewRenderer
         $edits = [];
         foreach ($blocks as $b) {
             $isRaw = in_array($b['name'], $adminBlocks, true);
-            $canEdit = !$readOnly && (!$isRaw || $isAdmin);
+            $isShared = $b['type'] === 'shared';
+            // Shared blocks (the footer…) appear on every page: admins only (FTR-1).
+            $canEdit = !$readOnly && (!$isRaw || $isAdmin) && (!$isShared || $isAdmin);
             $isNav = $b['type'] === 'menu' || $b['name'] === 'main-menu';
+            $readonlyReason = $readOnly ? 'This page is locked.' : ($isShared ? 'Only an administrator can edit the shared ' . $b['label'] . ': it appears on every page.' : 'This raw HTML block can only be edited by an administrator.');
 
             $blocksMeta[] = [
                 'name' => $b['name'],
@@ -329,14 +336,17 @@ final class PreviewRenderer
                 'label' => $b['label'],
                 'isNav' => $isNav,
                 'propagates' => $isNav && $isAdopted,
+                'shared' => $isShared,
+                'sharedPropagates' => $isShared && $isAdopted,
                 'rawAdmin' => $isRaw,
                 'canEdit' => $canEdit,
             ];
 
-            $tagHint = ($isNav && $isAdopted) ? ' · Syncs all adopted pages' : ($isRaw ? ' · Raw HTML (Admin)' : '');
+            $tagHint = ($isNav && $isAdopted) ? ' · Syncs all adopted pages' : ($isShared && $isAdopted ? ' · Shared: updates every page in the theme' : ($isRaw ? ' · Raw HTML (Admin)' : ''));
             $wrapped = '<div class="ws-block-region" data-ws-block="' . h($b['name']) . '" data-ws-type="' . h($b['type']) . '" data-ws-label="' . h($b['label']) . '"'
                 . ($isNav && $isAdopted ? ' data-ws-propagates="1"' : '')
-                . ($canEdit ? '' : ' data-ws-readonly="1"')
+                . ($isShared ? ' data-ws-shared="1"' . ($isAdopted ? ' data-ws-shared-propagates="1"' : '') : '')
+                . ($canEdit ? '' : ' data-ws-readonly="1" data-ws-readonly-reason="' . h($readonlyReason) . '"')
                 . '>'
                 . '<div class="ws-block-slot" data-ws-slot="' . h($b['name']) . '">' . $b['content'] . '</div>'
                 . ($canEdit
@@ -344,6 +354,7 @@ final class PreviewRenderer
                         . '<span class="ws-block-trigger__dot"></span>'
                         . '<span>' . h($b['label']) . '</span>'
                         . ($isNav && $isAdopted ? '<span class="ws-block-trigger__badge">Shared Nav</span>' : '')
+                        . ($isShared && $isAdopted ? '<span class="ws-block-trigger__badge">Shared</span>' : '')
                         . '</button>'
                     : '')
                 . '</div>';

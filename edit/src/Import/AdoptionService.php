@@ -42,6 +42,7 @@ final class AdoptionService
         private readonly ThemeManager $themes,
         private readonly ThemeImporter $themeImporter,
         string $storageDir,
+        private readonly ?\WYSite\Content\SharedBlocks $shared = null,
     ) {
         $this->mapFile = rtrim($storageDir, '/') . '/adoption-map.local.json';
     }
@@ -146,6 +147,12 @@ final class AdoptionService
 
             if ($applyIdentity && is_array($map['identity'] ?? null)) {
                 $this->settings->applyDiscoveredIdentity($map['identity']);
+                // A discovered footer seeds the shared footer block, unless someone has already edited it.
+                $found = trim((string) ($map['identity']['footer_html'] ?? ''));
+                $current = $this->shared?->current(\WYSite\Content\SharedBlocks::FOOTER);
+                if ($found !== '' && $current !== null && \WYSite\Content\SharedBlocks::isDefaultFooter($current)) {
+                    $this->shared->sync(\WYSite\Content\SharedBlocks::FOOTER, \WYSite\Security\Sanitizer::html($found), false);
+                }
             }
 
             // Optionally derive a self-contained theme from the analyzed pages first!

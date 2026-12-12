@@ -222,8 +222,8 @@ function initEditorShell(context) {
       message: "The site name and logo are shared by every page: set them under Settings → Site.",
     },
     footer: {
-      label: "Site footer · Settings → Site",
-      message: "The footer is shared by every page: edit it under Settings → Site (Footer HTML).",
+      label: "Shared footer · Edit the footer block itself",
+      message: "The footer is a shared block: click its text to edit it (administrators), and the change applies to every page in the theme.",
     },
     heading: {
       label: "Page heading · Double-click the title to rename the page",
@@ -252,6 +252,7 @@ function initEditorShell(context) {
       const blockType = region?.dataset.wsType || "page";
       const propagates = region?.dataset.wsPropagates === "1";
       const readonly = region?.dataset.wsReadonly === "1";
+      const shared = region?.dataset.wsShared === "1";
       return {
         kind: propagates ? "nav-block" : "block",
         scope: propagates ? "nav" : "block",
@@ -262,7 +263,9 @@ function initEditorShell(context) {
         readonly,
         label: propagates
           ? `Shared Navigation (${blockName}) · Updates all adopted pages`
-          : `${region?.dataset.wsLabel || blockName} · Page content`,
+          : shared
+            ? `Shared ${region?.dataset.wsLabel || blockName} · ${readonly ? "Admins only" : "Updates every page in the theme"}`
+            : `${region?.dataset.wsLabel || blockName} · Page content`,
       };
     }
 
@@ -362,14 +365,17 @@ function initEditorShell(context) {
     const slot = region?.querySelector(`[data-ws-slot="${CSS.escape(blockName)}"]`);
     if (!slot) return;
     if (region?.dataset.wsReadonly === "1") {
-      toast("This raw HTML block can only be edited by an administrator.", "error");
+      toast(region.dataset.wsReadonlyReason || "This block can only be edited by an administrator.", "error");
       return;
     }
 
     const isNav = region?.dataset.wsPropagates === "1";
+    const isSharedSync = region?.dataset.wsSharedPropagates === "1";
     const statusText = isNav
       ? "Shared Navigation — saving propagates to all theme-adopted pages"
-      : `${region?.dataset.wsLabel || blockName} — Ctrl/Cmd+S to save`;
+      : isSharedSync
+        ? `Shared ${region?.dataset.wsLabel || blockName} — saving updates every page in the theme`
+        : `${region?.dataset.wsLabel || blockName} — Ctrl/Cmd+S to save`;
 
     document.body.classList.add("ws-editing-active");
     startLock();
@@ -394,6 +400,9 @@ function initEditorShell(context) {
           context.fileHash = data.hash;
           if (data.menu_propagated > 0) {
             toast(`Saved navigation and propagated to ${data.menu_propagated} adopted page(s).`);
+          } else if (typeof data.shared_propagated === "number") {
+            const locked = data.locked_pages > 0 ? ` ${data.locked_pages} locked page(s) left as they were.` : "";
+            toast(`Saved. Updated ${data.shared_propagated} page(s) and ${data.shared_templates} template(s).${locked}`);
           } else {
             toast("Saved changes.");
           }

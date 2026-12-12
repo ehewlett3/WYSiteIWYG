@@ -42,6 +42,16 @@ $flag = static function (string $name, ?string $default = null) use ($args): ?st
 
 try {
     switch ($cmd) {
+        case 'upgrade':
+            $res = $app->runUpgrades(true);
+            if ($res === null || $res['already']) {
+                echo "Nothing to upgrade.\n";
+            } else {
+                printf("Footer is now a shared block: %d template(s), %d page(s) marked, %d re-rendered, %d locked page(s) skipped. Backup: %s\n",
+                    $res['templates'], $res['pages'], $res['rerendered'], $res['locked'], $res['backup_id']);
+            }
+            break;
+
         case 'locks':
             $rules = $app->pageLocks()->rules();
             if ($rules === []) {
@@ -299,6 +309,7 @@ WYSite 2.0 CLI
 Commands:
   import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]
   adopt [--apply (--path=<page> ... | --all)] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
+  upgrade (one-time content upgrades, e.g. footer → shared block)
   locks | lock <path> layout|full|none [--note=…] [--confirm] | unlock <path> --confirm
   rebuild
   publish-due

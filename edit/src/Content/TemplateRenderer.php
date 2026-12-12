@@ -34,6 +34,7 @@ final class TemplateRenderer
         private readonly SitePath $paths,
         private readonly string $appBaseUrl,
         private readonly string $siteBaseUrl,
+        private readonly ?\Closure $footerBlock = null,
     ) {}
 
     /**
@@ -334,6 +335,10 @@ final class TemplateRenderer
 
     private function renderFooter(string $siteName): string
     {
+        // {{FOOTER}} is where a theme puts the shared footer block (FTR-1).
+        if ($this->footerBlock !== null) {
+            return (string) ($this->footerBlock)();
+        }
         $custom = trim((string) $this->settings->get('footer_html', ''));
         if ($custom !== '') {
             return $custom;

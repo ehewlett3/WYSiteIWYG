@@ -103,10 +103,14 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <span>Home page lists the latest posts (like a WordPress front page showing "Your latest posts"). A Home page you create in Pages replaces the list.</span>
       </label>
 
-      <label class="ws-field">
-        <span>Footer HTML</span>
-        <textarea name="footer_html" rows="3"><?= h((string) ($s['footer_html'] ?? '')) ?></textarea>
-      </label>
+      <div class="ws-field">
+        <span>Footer</span>
+        <p class="ws-small ws-muted" style="margin:0;">
+          The footer is a shared block: edit it on any page and the change applies to every page in the theme
+          (administrators only).
+          <a href="<?= h($appUrl . '/index.php?action=preview&path=index.html') ?>">Edit the footer on the home page</a>
+        </p>
+      </div>
 
       <hr class="ws-divider" style="margin:6px 0;">
       <h3>Import &amp; Security Defaults</h3>

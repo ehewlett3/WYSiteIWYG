@@ -2022,6 +2022,13 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
     }
 });
 
+// Feature suites (each file uses $t and $newBox).
+foreach ([
+    'adoption-guard',
+] as $suite) {
+    require __DIR__ . '/suites/' . $suite . '.php';
+}
+
 // Cleanup all temporary sandboxes
 foreach ($sandboxes as $dir) {
     rrmdir($dir);

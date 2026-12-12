@@ -126,9 +126,16 @@ final class AdoptionService
         $applyIdentity = !empty($params['apply_identity']);
 
         $map = $this->currentMap();
-        if ($selectedPaths === []) {
-            foreach ($this->index->standalonePages() as $p) {
-                $selectedPaths[] = (string) $p['path'];
+        if (empty($job['state']['initialized'])) {
+            if ($selectedPaths === [] && empty($params['all'])) {
+                // ADP-0: an empty selection never means "every page". Adopting a whole imported site is a
+                // deliberate choice (`all` / CLI --all), not a default.
+                throw new \RuntimeException('No pages were chosen. Choose the pages to adopt, or choose all standalone pages explicitly.');
+            }
+            if ($selectedPaths === []) {
+                foreach ($this->index->standalonePages() as $p) {
+                    $selectedPaths[] = (string) $p['path'];
+                }
             }
         }
 

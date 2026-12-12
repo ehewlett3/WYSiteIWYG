@@ -17,6 +17,17 @@ $app = new App(dirname(__DIR__), __DIR__, '/edit', '');
 $args = array_slice($argv, 1);
 $cmd = $args[0] ?? 'help';
 
+/** Every value of a repeatable --name=value flag. @return list<string> */
+$flags = static function (string $name) use ($args): array {
+    $out = [];
+    foreach ($args as $a) {
+        if (str_starts_with($a, '--' . $name . '=')) {
+            $out[] = substr($a, strlen($name) + 3);
+        }
+    }
+    return $out;
+};
+
 $flag = static function (string $name, ?string $default = null) use ($args): ?string {
     foreach ($args as $a) {
         if ($a === '--' . $name) {
@@ -62,7 +73,15 @@ try {
             $map = $app->adoption()->analyzeStandalonePages();
             echo "Found {$map['pages_total']} standalone page(s) in " . count($map['clusters']) . " layout cluster(s).\n";
             if ($flag('apply') !== null) {
+                $paths = $flags('path');
+                $all = $flag('all') !== null;
+                if ($paths === [] && !$all) {
+                    fwrite(STDERR, "Choose what to adopt: --path=<page> (repeatable), or --all for every standalone page ({$map['pages_total']}).\n");
+                    exit(1);
+                }
                 $job = $app->jobs()->create('adopt', 'CLI Adopt', [
+                    'paths' => $paths,
+                    'all' => $all && $paths === [],
                     'mode' => $flag('in-place') !== null ? 'in_place' : 'theme',
                     'derive_theme_name' => (string) ($flag('derive-theme', '') ?? ''),
                     'theme_id' => (string) ($flag('theme', '') ?? ''),
@@ -73,7 +92,7 @@ try {
                 echo ($final['summary'] ?: $final['error']) . "\n";
                 exit($final['status'] === 'completed' ? 0 : 1);
             }
-            echo "Pass --apply to adopt pages (with optional --in-place or --derive-theme=\"Name\" or --theme=editorial).\n";
+            echo "Pass --apply with --path=<page> (repeatable) or --all to adopt pages (with optional --in-place or --derive-theme=\"Name\" or --theme=editorial).\n";
             break;
 
         case 'rebuild':
@@ -219,7 +238,7 @@ WYSite 2.0 CLI
 
 Commands:
   import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]
-  adopt [--apply] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
+  adopt [--apply (--path=<page> ... | --all)] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
   rebuild
   publish-due
   cron

@@ -109,7 +109,7 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
 
   <!-- Select Pages & Adoption Mode -->
   <section class="ws-card">
-    <form method="post" action="<?= h($appUrl . '/index.php?action=adopt-start') ?>" class="ws-stack">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=adopt-start') ?>" class="ws-stack" data-ws-confirm="Adopt the selected pages? A backup is taken first, but adopting into a theme replaces each page's own layout.">
       <?= $csrfField ?>
       <div class="ws-card__head" style="margin-bottom:0;">
         <h2>Choose Pages &amp; Adoption Mode</h2>
@@ -165,8 +165,8 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
         <table class="ws-table">
           <thead>
             <tr>
-              <th style="width:36px;"><input type="checkbox" data-ws-check-all=".ws-adopt-cb" <?= $preselectPath === '' ? 'checked' : '' ?> aria-label="Select all standalone pages"></th>
-              <th>Page</th>
+              <th style="width:36px;"><input type="checkbox" data-ws-check-all=".ws-adopt-cb" aria-label="Select all standalone pages"></th>
+              <th>Page <span class="ws-small ws-faint">(<?= count($standalone) ?> standalone; tick the box on the left to choose them all)</span></th>
               <th>File Path</th>
               <th>URL</th>
             </tr>
@@ -175,7 +175,8 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
             <?php foreach ($standalone as $p): ?>
               <?php
                 $pPath = (string) $p['path'];
-                $checked = $preselectPath === '' || $preselectPath === $pPath;
+                // ADP-0: nothing is pre-selected except a page the editor came from.
+                $checked = $preselectPath !== '' && $preselectPath === $pPath;
               ?>
               <tr>
                 <td><input type="checkbox" class="ws-adopt-cb" name="paths[]" value="<?= h($pPath) ?>" <?= $checked ? 'checked' : '' ?>></td>

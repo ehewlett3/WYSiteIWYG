@@ -17,6 +17,7 @@ use WYSite\Content\TemplateRenderer;
 use WYSite\Import\AdoptionService;
 use WYSite\Import\AssetMirror;
 use WYSite\Import\HttpClient;
+use WYSite\Import\ImportRetirement;
 use WYSite\Import\SiteCrawler;
 use WYSite\Import\StructureAnalyzer;
 use WYSite\Import\WordPressApiImporter;
@@ -276,6 +277,15 @@ final class App
             }
         }
         return null;
+    }
+
+    public function importRetirement(): ImportRetirement
+    {
+        return $this->get('importRetirement', fn(): ImportRetirement => new ImportRetirement(
+            $this->settings(),
+            $this->pageIndex(),
+            $this->pageLocks()
+        ));
     }
 
     public function pageIndex(): PageIndex
@@ -556,7 +566,10 @@ final class App
                     $this->pageLocks()->takeSkipped();
                     return null;
                 }
-                return $this->pageLocks()->annotateJob($job);
+                $job = $this->pageLocks()->annotateJob($job);
+                // The first finished import retires Import (IMP-R).
+                $this->importRetirement()->onJobTick($job);
+                return $job;
             });
             CoreJobs::registerAll($runner, $this);
             $this->plugins()->registerJobsInto($runner);

@@ -271,6 +271,21 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
   </section>
 </div>
 
+<?php $ret = $app->importRetirement(); ?>
+<section class="ws-card ws-stack" style="margin-bottom:16px;">
+  <div class="ws-row ws-row--between">
+    <div>
+      <h2>Import<?= $ret->isRetired() ? ' <span class="ws-small ws-faint">(used ' . h($ret->retiredDate()) . ')</span>' : '' ?></h2>
+      <p class="ws-small ws-muted" style="margin:4px 0 0;">
+        <?= $ret->isRetired()
+            ? 'Import is for setting a site up and has been used. Running it again shows what it could replace and asks for confirmation; locked pages are always skipped.'
+            : 'Bring in an existing website or WordPress export.' ?>
+      </p>
+    </div>
+    <a class="ws-btn" href="<?= h($appUrl . '/index.php?action=import') ?>"><?= $ret->isRetired() ? 'Open Import…' : 'Import' ?></a>
+  </div>
+</section>
+
 <!-- Backups & Snapshots -->
 <section class="ws-card ws-stack">
   <div class="ws-row ws-row--between">

@@ -2028,6 +2028,7 @@ foreach ([
     'adoption-guard',
     'locks',
     'shared-blocks',
+    'import-retirement',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

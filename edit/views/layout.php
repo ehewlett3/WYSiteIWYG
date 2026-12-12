@@ -49,11 +49,14 @@ $flashes = is_array($data['flashes'] ?? null) ? $data['flashes'] : [];
       </a>
 
       <?php if ($isAdmin): ?>
-        <div class="ws-nav__section">Site Design &amp; Import</div>
+        <?php $importRetired = $app->importRetirement()->isRetired(); ?>
+        <div class="ws-nav__section"><?= $importRetired ? 'Site Design' : 'Site Design &amp; Import' ?></div>
+        <?php if (!$importRetired): ?>
         <a class="ws-nav__link <?= $activeNav === 'import' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=import') ?>">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span>Import &amp; Adopt</span>
         </a>
+        <?php endif; ?>
         <a class="ws-nav__link <?= $activeNav === 'themes' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=themes') ?>">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6Z"/></svg>
           <span>Themes</span>
@@ -62,6 +65,11 @@ $flashes = is_array($data['flashes'] ?? null) ? $data['flashes'] : [];
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
           <span>Tools</span>
         </a>
+        <?php if ($importRetired): ?>
+          <a class="ws-nav__link ws-nav__link--secondary <?= $activeNav === 'import' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=import') ?>" title="Import is for setting a site up; running it again asks for confirmation">
+            <span>Import (used <?= h($app->importRetirement()->retiredDate()) ?>)</span>
+          </a>
+        <?php endif; ?>
       <?php endif; ?>
 
       <a class="ws-nav__link <?= $activeNav === 'settings' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=' . ($isAdmin ? 'site' : 'account')) ?>">

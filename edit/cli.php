@@ -42,6 +42,17 @@ $flag = static function (string $name, ?string $default = null) use ($args): ?st
 
 try {
     switch ($cmd) {
+        case 'import-done':
+            $retirement = $app->importRetirement();
+            if ($retirement->isRetired()) {
+                echo 'Import was already marked as used on ' . $retirement->retiredDate() . ' (' . $retirement->retiredHow() . ").\n";
+                break;
+            }
+            $retirement->markDone('marked done from the CLI');
+            $app->audit()->record('cli', 'import-mark-done', 'import');
+            echo "Import is marked as done: it moves under Tools and asks for confirmation before running again.\n";
+            break;
+
         case 'upgrade':
             $res = $app->runUpgrades(true);
             if ($res === null || $res['already']) {
@@ -121,6 +132,15 @@ try {
                 exit(1);
             }
             $useApi = $flag('api') !== null;
+            $retirement = $app->importRetirement();
+            if ($retirement->isRetired()) {
+                $warning = $retirement->warning($url, $useApi ? 'rebuild in a WYSite theme' : 'exact mirror', $flag('overwrite') !== null);
+                if ($flag('confirm') === null) {
+                    fwrite(STDERR, $warning . "\nRun again with --confirm to go ahead.\n");
+                    exit(1);
+                }
+                echo $warning . "\n";
+            }
             echo $useApi
                 ? "Rebuilding the WordPress posts and pages in the active WYSite theme.\n"
                 : "Mirroring the site exactly (WordPress is detected and read automatically).\n";
@@ -131,6 +151,7 @@ try {
                 'keep_scripts' => $flag('keep-scripts') !== null,
                 'max_pages' => (int) ($flag('max-pages', '0') ?? '0'),
             ], 'cli');
+            $app->audit()->record('cli', 'import-start-' . $jobType, $url, ['job_id' => $job['id']] + ($retirement->isRetired() ? ['retired_override' => true] : []));
             echo "Started job {$job['id']} ({$jobType})…\n";
             $final = $app->jobs()->runToCompletion($job['id'], 20.0, static function (array $st): void {
                 echo sprintf("\r[%3d%%] %s (%d/%d)   ", $st['percent'], $st['phase'], $st['processed'], $st['total']);
@@ -147,6 +168,10 @@ try {
                 $all = $flag('all') !== null;
                 if ($paths === [] && !$all) {
                     fwrite(STDERR, "Choose what to adopt: --path=<page> (repeatable), or --all for every standalone page ({$map['pages_total']}).\n");
+                    exit(1);
+                }
+                if (($all || count($paths) > 1) && $app->importRetirement()->isRetired() && $flag('confirm') === null) {
+                    fwrite(STDERR, 'Bulk adoption was retired with Import (' . $app->importRetirement()->retiredDate() . "). Run again with --confirm to adopt several pages at once.\n");
                     exit(1);
                 }
                 $job = $app->jobs()->create('adopt', 'CLI Adopt', [
@@ -307,7 +332,8 @@ try {
 WYSite 2.0 CLI
 
 Commands:
-  import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]
+  import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0] [--confirm (once Import was used)]
+  import-done (mark the import as used: it moves under Tools, behind a confirmation)
   adopt [--apply (--path=<page> ... | --all)] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
   upgrade (one-time content upgrades, e.g. footer → shared block)
   locks | lock <path> layout|full|none [--note=…] [--confirm] | unlock <path> --confirm

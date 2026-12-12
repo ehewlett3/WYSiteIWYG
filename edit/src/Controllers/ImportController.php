@@ -8,11 +8,53 @@ use WYSite\Http\Flash;
 use WYSite\Http\Request;
 use WYSite\Http\Response;
 use WYSite\Http\Router;
+use WYSite\Import\ImportRetirement;
 
 final class ImportController
 {
+    /**
+     * IMP-R: on a site whose import was already used, starting another import needs the typed confirmation.
+     * Returns null to go ahead, or the confirmation page (URL imports) / a redirect with the reason (file uploads).
+     *
+     * @param array<string, string> $carry form fields to carry onto the confirmation page
+     */
+    private static function retiredGate(App $app, Request $req, string $action, string $source, string $mode, bool $overwrite, array $carry, ?array $user): ?Response
+    {
+        $ret = $app->importRetirement();
+        if (!$ret->isRetired() || $ret->confirmed($req->inputString('confirm_import'))) {
+            return null;
+        }
+        if ($carry === []) {
+            Flash::error($ret->warning($source, $mode, $overwrite) . ' Type "' . ImportRetirement::CONFIRM_WORD . '" in the confirmation box to go ahead.');
+            return Response::redirect($app->appUrl() . '/index.php?action=import');
+        }
+        return Response::html($app->view()->render('import/confirm', [
+            'action' => $action,
+            'source' => $source,
+            'mode' => $mode,
+            'overwrite' => $overwrite,
+            'carry' => $carry,
+            'warning' => $ret->warning($source, $mode, $overwrite),
+            'preflight' => $ret->preflight($overwrite),
+            'typed_wrong' => trim($req->inputString('confirm_import')) !== '',
+        ], $user, 'import', 'Import again? — WYSite'));
+    }
+
+    /** Audit details for an import started on a retired site. @return array<string, mixed> */
+    private static function retiredAudit(App $app): array
+    {
+        return $app->importRetirement()->isRetired() ? ['retired_override' => true] : [];
+    }
+
     public static function register(Router $router, App $app): void
     {
+        $router->add('import-mark-done', static function (Request $req, ?array $user) use ($app): Response {
+            $app->importRetirement()->markDone('marked done by ' . (string) $user['username']);
+            $app->audit()->record((string) $user['username'], 'import-mark-done', 'import', [], $req->clientIp());
+            Flash::success('Import is marked as done. It stays under Tools, behind a confirmation.');
+            return Response::redirect($app->appUrl() . '/index.php?action=tools');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
         $router->add('import', static function (Request $req, ?array $user) use ($app): Response {
             $recentJobs = array_values(array_filter(
                 $app->jobs()->listRecent(12),
@@ -28,6 +70,9 @@ final class ImportController
                 'standalone_count' => count($standalone),
                 'public_url_warning' => $publicUrl === '',
                 'keep_scripts_default' => (bool) $app->settings()->get('keep_imported_scripts', false),
+                'retired_at' => $app->importRetirement()->retiredAt(),
+                'retired_how' => $app->importRetirement()->retiredHow(),
+                'preflight' => $app->importRetirement()->preflight(true),
             ], $user, 'import', 'Import Website — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'admin']);
 
@@ -48,6 +93,16 @@ final class ImportController
             $url = trim($req->inputString('url'));
             $knownRaw = trim($req->inputString('known_urls'));
             $knownUrls = $knownRaw !== '' ? array_values(array_filter(array_map('trim', preg_split("/\r\n|\n|\r/", $knownRaw) ?: []))) : [];
+            $gate = self::retiredGate($app, $req, 'import-start-crawl', $url, 'exact mirror', $req->inputBool('overwrite', false), [
+                'url' => $url,
+                'overwrite' => $req->inputBool('overwrite', false) ? '1' : '',
+                'keep_scripts' => $req->inputBool('keep_scripts', false) ? '1' : '',
+                'max_pages' => (string) max(0, $req->inputInt('max_pages', 0)),
+                'known_urls' => $knownRaw,
+            ], $user);
+            if ($gate !== null) {
+                return $gate;
+            }
             try {
                 $job = $app->jobs()->create('crawl', 'Mirror ' . $url, [
                     'url' => $url,
@@ -56,7 +111,7 @@ final class ImportController
                     'max_pages' => max(0, $req->inputInt('max_pages', 0)),
                     'known_urls' => $knownUrls,
                 ], $user['username']);
-                $app->audit()->record($user['username'], 'import-start-crawl', $url, ['job_id' => $job['id']], $req->clientIp());
+                $app->audit()->record($user['username'], 'import-start-crawl', $url, ['job_id' => $job['id']] + self::retiredAudit($app), $req->clientIp());
                 if ($req->expectsJson()) {
                     return Response::json(['ok' => true, 'job' => $job]);
                 }
@@ -72,6 +127,15 @@ final class ImportController
 
         $router->add('import-start-wp-api', static function (Request $req, ?array $user) use ($app): Response {
             $url = trim($req->inputString('url'));
+            $gate = self::retiredGate($app, $req, 'import-start-wp-api', $url, 'rebuild in a WYSite theme', $req->inputBool('overwrite', false), [
+                'url' => $url,
+                'overwrite' => $req->inputBool('overwrite', false) ? '1' : '',
+                'import_enclosures' => $req->inputBool('import_enclosures', true) ? '1' : '0',
+                'enclosure_before' => trim($req->inputString('enclosure_before')),
+            ], $user);
+            if ($gate !== null) {
+                return $gate;
+            }
             try {
                 $job = $app->jobs()->create('wp-api', 'WordPress REST ' . $url, [
                     'url' => $url,
@@ -79,7 +143,7 @@ final class ImportController
                     'import_enclosures' => $req->inputBool('import_enclosures', true),
                     'enclosure_before' => trim($req->inputString('enclosure_before')),
                 ], $user['username']);
-                $app->audit()->record($user['username'], 'import-start-wp-api', $url, ['job_id' => $job['id']], $req->clientIp());
+                $app->audit()->record($user['username'], 'import-start-wp-api', $url, ['job_id' => $job['id']] + self::retiredAudit($app), $req->clientIp());
                 if ($req->expectsJson()) {
                     return Response::json(['ok' => true, 'job' => $job]);
                 }
@@ -94,6 +158,11 @@ final class ImportController
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('import-start-wxr', static function (Request $req, ?array $user) use ($app): Response {
+            $file = $req->file('wxr_file');
+            $gate = self::retiredGate($app, $req, 'import-start-wxr', (string) ($file['name'] ?? 'a WordPress export file'), 'WordPress export', $req->inputBool('overwrite', false), [], $user);
+            if ($gate !== null) {
+                return $gate;
+            }
             try {
                 $file = $req->file('wxr_file');
                 if ($file === null || (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
@@ -105,7 +174,7 @@ final class ImportController
                     'mirror_media' => $req->inputBool('mirror_media', true),
                     'overwrite' => $req->inputBool('overwrite', false),
                 ], $user['username']);
-                $app->audit()->record($user['username'], 'import-start-wxr', (string) ($file['name'] ?? 'export.xml'), ['job_id' => $job['id'], 'items' => $prep['total_items']], $req->clientIp());
+                $app->audit()->record($user['username'], 'import-start-wxr', (string) ($file['name'] ?? 'export.xml'), ['job_id' => $job['id'], 'items' => $prep['total_items']] + self::retiredAudit($app), $req->clientIp());
                 return Response::redirect($app->appUrl() . '/index.php?action=import&job=' . rawurlencode($job['id']));
             } catch (\Throwable $e) {
                 Flash::error($e->getMessage());
@@ -120,6 +189,7 @@ final class ImportController
             $preselectPath = trim($req->queryString('path'));
             $activeJobId = trim($req->queryString('job'));
             return Response::html($app->view()->render('import/adopt', [
+                'retired_at' => $app->importRetirement()->retiredAt(),
                 'standalone' => $standalone,
                 'map' => $map,
                 'themes' => $app->themes()->listThemes(),
@@ -162,6 +232,11 @@ final class ImportController
                 Flash::warning('Choose at least one standalone page to adopt.');
                 return Response::redirect($app->appUrl() . '/index.php?action=import-adopt');
             }
+            // Bulk adoption retires with Import; adopting one page stays (IMP-R).
+            if (count($paths) > 1 && $app->importRetirement()->isRetired() && !$app->importRetirement()->confirmed($req->inputString('confirm_import'))) {
+                Flash::error('Bulk adoption is retired with Import (' . $app->importRetirement()->retiredDate() . '). To adopt ' . count($paths) . ' pages at once, type "' . ImportRetirement::CONFIRM_WORD . '" in the confirmation box.');
+                return Response::redirect($app->appUrl() . '/index.php?action=import-adopt');
+            }
             try {
                 $job = $app->jobs()->create('adopt', 'Adopt ' . count($paths) . ' page(s)', [
                     'paths' => array_values(array_map('strval', $paths)),
@@ -171,7 +246,7 @@ final class ImportController
                     'clean_markup' => $req->inputBool('clean_markup', true),
                     'apply_identity' => $req->inputBool('apply_identity', true),
                 ], $user['username']);
-                $app->audit()->record($user['username'], 'adopt-start', count($paths) . ' pages', ['job_id' => $job['id']], $req->clientIp());
+                $app->audit()->record($user['username'], 'adopt-start', count($paths) . ' pages', ['job_id' => $job['id']] + (count($paths) > 1 ? self::retiredAudit($app) : []), $req->clientIp());
                 return Response::redirect($app->appUrl() . '/index.php?action=import-adopt&job=' . rawurlencode($job['id']));
             } catch (\Throwable $e) {
                 Flash::error($e->getMessage());

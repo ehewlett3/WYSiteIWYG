@@ -173,7 +173,10 @@ $headerActions = '<button type="button" class="ws-btn" data-ws-open-dialog="ws-c
                       <a class="ws-btn ws-btn--sm ws-btn--ghost" href="<?= h($liveHref) ?>" target="_blank" rel="noopener" title="Open live page">↗</a>
                     <?php endif; ?>
                     <?php if ($isAdmin && $mode !== 'adopted' && !$isDraft && $lock === null): ?>
-                      <a class="ws-btn ws-btn--sm ws-btn--ghost" href="<?= h($appUrl . '/index.php?action=import-adopt&path=' . rawurlencode((string) $p['path'])) ?>" title="Optionally adopt into theme">Adopt</a>
+                      <?php $adoptHref = $app->importRetirement()->isRetired()
+                          ? $appUrl . '/index.php?action=page-details&path=' . rawurlencode($key)
+                          : $appUrl . '/index.php?action=import-adopt&path=' . rawurlencode((string) $p['path']); ?>
+                      <a class="ws-btn ws-btn--sm ws-btn--ghost" href="<?= h($adoptHref) ?>" title="Optionally adopt into theme">Adopt</a>
                     <?php endif; ?>
                   </div>
                 </td>

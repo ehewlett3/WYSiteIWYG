@@ -14,6 +14,7 @@ $themes = is_array($data['themes'] ?? null) ? $data['themes'] : [];
 $activeThemeId = (string) ($data['active_theme_id'] ?? 'editorial');
 $preselectPath = trim((string) ($data['preselect_path'] ?? ''));
 $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
+$retiredDate = substr((string) ($data['retired_at'] ?? ''), 0, 10);
 $clusters = is_array($map['clusters'] ?? null) ? $map['clusters'] : [];
 $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
 ?>
@@ -189,6 +190,12 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
         </table>
       </div>
 
+      <?php if ($retiredDate !== ''): ?>
+        <label class="ws-field">
+          <span>Bulk adoption was retired with Import (<?= h($retiredDate) ?>). To adopt more than one page at once, type <code><?= h(\WYSite\Import\ImportRetirement::CONFIRM_WORD) ?></code></span>
+          <input type="text" name="confirm_import" autocomplete="off">
+        </label>
+      <?php endif; ?>
       <div class="ws-row">
         <button type="submit" class="ws-btn ws-btn--primary">Adopt Selected Pages</button>
         <span class="ws-small ws-faint">A full backup snapshot is automatically created before modifying any file.</span>

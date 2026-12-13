@@ -7,6 +7,7 @@ use WYSite\App;
 use WYSite\Http\Request;
 use WYSite\Http\Response;
 use WYSite\Http\Router;
+use WYSite\Content\MemberAreas;
 use WYSite\Security\CspBuilder;
 
 final class EditorController
@@ -110,6 +111,17 @@ final class EditorController
                 if ($file === null) {
                     return Response::json(['ok' => false, 'error' => 'No image file provided.'], 400);
                 }
+                // Images for a member-area page go into that area's media/ folder, never the site library (PA-4).
+                $pagePath = $req->inputString('path');
+                if (MemberAreas::isAreaKey($pagePath)) {
+                    $key = $app->paths()->normalizePageKey($pagePath);
+                    $app->areaAccess()->assertCanEdit($user, $key);
+                    [$area, $rel] = $app->memberAreas()->parseKey($key);
+                    $stored = $app->media()->uploadImageToFolder($file, $app->memberAreas()->mediaDir($area['id']));
+                    $url = MemberAreas::relativeFromPage($rel, $stored['name']);
+                    $app->audit()->record($user['username'], 'upload-image', $key . ' → ' . MemberAreas::MEDIA_DIR . '/' . $stored['name'], ['size' => $stored['size']], $req->clientIp());
+                    return Response::json(['ok' => true, 'path' => $url, 'url' => $url]);
+                }
                 $stored = $app->media()->uploadImage($file);
                 $app->audit()->record($user['username'], 'upload-image', $stored['path'], ['size' => $stored['size']], $req->clientIp());
                 return Response::json(['ok' => true, 'path' => $stored['path'], 'url' => $stored['url']]);
@@ -131,6 +143,21 @@ final class EditorController
         }, ['methods' => ['GET'], 'auth' => 'user', 'response' => 'json']);
 
         $router->add('media-index', static function (Request $req) use ($app): Response {
+            // A member-area page sees only its own area's media, as URLs relative to the page (PA-4).
+            $pagePath = $req->queryString('path');
+            if (MemberAreas::isAreaKey($pagePath)) {
+                try {
+                    [$area, $rel] = $app->memberAreas()->parseKey($pagePath);
+                } catch (\InvalidArgumentException $e) {
+                    return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
+                }
+                $media = [];
+                foreach ($app->media()->listFolderImages($app->memberAreas()->mediaDir($area['id'])) as $m) {
+                    $url = MemberAreas::relativeFromPage($rel, $m['name']);
+                    $media[] = ['path' => $url, 'url' => $url, 'name' => $m['name'], 'is_image' => true];
+                }
+                return Response::json(['ok' => true, 'media' => $media]);
+            }
             $base = rtrim($app->siteUrl(), '/') . '/';
             $media = [];
             foreach (array_slice($app->media()->listMedia(false), 0, 60) as $m) {

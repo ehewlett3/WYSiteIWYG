@@ -1,5 +1,5 @@
 <?php
-// The first thing edit/index.php, edit/public.php and edit/cli.php load.
+// The first thing edit/index.php, edit/public.php, edit/tick.php and edit/cli.php load.
 // WYSite needs PHP 8.2. On an older PHP the code fails part-way through a request (or does not even parse), and
 // the browser shows a blank "HTTP ERROR 500", so this says why instead. Keep this file, and the lines before its
 // require in those three files, readable by old PHP versions (CI runs the entry points on PHP 7.4 and 8.1).

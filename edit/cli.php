@@ -17,6 +17,17 @@ $app = new App(dirname(__DIR__), __DIR__, '/edit', '');
 $args = array_slice($argv, 1);
 $cmd = $args[0] ?? 'help';
 
+/** Every value of a repeatable --name=value flag. @return list<string> */
+$flags = static function (string $name) use ($args): array {
+    $out = [];
+    foreach ($args as $a) {
+        if (str_starts_with($a, '--' . $name . '=')) {
+            $out[] = substr($a, strlen($name) + 3);
+        }
+    }
+    return $out;
+};
+
 $flag = static function (string $name, ?string $default = null) use ($args): ?string {
     foreach ($args as $a) {
         if ($a === '--' . $name) {
@@ -31,6 +42,87 @@ $flag = static function (string $name, ?string $default = null) use ($args): ?st
 
 try {
     switch ($cmd) {
+        case 'import-done':
+            $retirement = $app->importRetirement();
+            if ($retirement->isRetired()) {
+                echo 'Import was already marked as used on ' . $retirement->retiredDate() . ' (' . $retirement->retiredHow() . ").\n";
+                break;
+            }
+            $retirement->markDone('marked done from the CLI');
+            $app->audit()->record('cli', 'import-mark-done', 'import');
+            echo "Import is marked as done: it moves under Tools and asks for confirmation before running again.\n";
+            break;
+
+        case 'upgrade':
+            $res = $app->runUpgrades(true);
+            if ($res === null || $res['already']) {
+                echo "Nothing to upgrade.\n";
+            } else {
+                printf("Footer is now a shared block: %d template(s), %d page(s) marked, %d re-rendered, %d locked page(s) skipped. Backup: %s\n",
+                    $res['templates'], $res['pages'], $res['rerendered'], $res['locked'], $res['backup_id']);
+            }
+            break;
+
+        case 'locks':
+            $rules = $app->pageLocks()->rules();
+            if ($rules === []) {
+                echo "No locks.\n";
+                break;
+            }
+            $keys = array_values(array_map(static fn(array $p): string => (string) $p['key'], $app->pageIndex()->all(false)));
+            foreach ($rules as $r) {
+                $cov = $app->pageLocks()->coverage($r['path'], $keys);
+                printf("%-7s %-40s %4d page(s)%s\n", $r['level'], $r['path'] === '' ? '(whole site)' : $r['path'], $cov['governed'], $r['note'] !== '' ? '  ' . $r['note'] : '');
+            }
+            break;
+
+        case 'lock':
+            $path = $args[1] ?? null;
+            $level = $args[2] ?? null;
+            if ($path === null || $level === null) {
+                fwrite(STDERR, "Usage: php edit/cli.php lock <path> layout|full|none [--note=…]   (path: \"\" or / for the whole site, folder/ or page.html)\n");
+                exit(1);
+            }
+            $locks = $app->pageLocks();
+            $norm = \WYSite\Security\PageLocks::normalizePath($path);
+            $strength = ['none' => 0, 'layout' => 1, 'full' => 2];
+            $probe = $norm === '' ? '.site-probe.html' : (str_ends_with($norm, '/') ? $norm . '.probe.html' : $norm);
+            $current = $locks->levelFor($probe);
+            if (($strength[$level] ?? -1) < ($strength[$current] ?? 0) && $flag('confirm') === null) {
+                fwrite(STDERR, 'This weakens the ' . $current . ' lock on ' . \WYSite\Security\PageLocks::describePath($norm) . '. '
+                    . \WYSite\Controllers\LocksController::unlockEffect($current) . "\nRun again with --confirm to go ahead.\n");
+                exit(1);
+            }
+            $rule = $locks->set($norm, $level, (string) $flag('note', ''), 'cli');
+            $app->audit()->record('cli', 'lock-set', \WYSite\Security\PageLocks::describePath($norm), ['path' => $norm, 'level' => $level, 'previous' => $current]);
+            echo 'Set a ' . $rule['level'] . ' rule for ' . \WYSite\Security\PageLocks::describePath($norm) . ".\n";
+            break;
+
+        case 'unlock':
+            $path = $args[1] ?? null;
+            if ($path === null) {
+                fwrite(STDERR, "Usage: php edit/cli.php unlock <path> --confirm\n");
+                exit(1);
+            }
+            $locks = $app->pageLocks();
+            $norm = \WYSite\Security\PageLocks::normalizePath($path);
+            $rule = $locks->ruleAt($norm);
+            if ($rule === null) {
+                fwrite(STDERR, 'There is no rule for ' . \WYSite\Security\PageLocks::describePath($norm) . ".\n");
+                exit(1);
+            }
+            $warning = 'Removing the ' . $rule['level'] . ' lock on ' . \WYSite\Security\PageLocks::describePath($norm) . '. '
+                . \WYSite\Controllers\LocksController::unlockEffect((string) $rule['level']);
+            if ($flag('confirm') === null) {
+                fwrite(STDERR, $warning . "\nRun again with --confirm to go ahead.\n");
+                exit(1);
+            }
+            echo $warning . "\n";
+            $locks->remove($norm);
+            $app->audit()->record('cli', 'lock-remove', \WYSite\Security\PageLocks::describePath($norm), ['path' => $norm, 'level' => $rule['level']]);
+            echo "Removed.\n";
+            break;
+
         case 'import':
             $url = $args[1] ?? '';
             if ($url === '') {
@@ -40,6 +132,15 @@ try {
                 exit(1);
             }
             $useApi = $flag('api') !== null;
+            $retirement = $app->importRetirement();
+            if ($retirement->isRetired()) {
+                $warning = $retirement->warning($url, $useApi ? 'rebuild in a WYSite theme' : 'exact mirror', $flag('overwrite') !== null);
+                if ($flag('confirm') === null) {
+                    fwrite(STDERR, $warning . "\nRun again with --confirm to go ahead.\n");
+                    exit(1);
+                }
+                echo $warning . "\n";
+            }
             echo $useApi
                 ? "Rebuilding the WordPress posts and pages in the active WYSite theme.\n"
                 : "Mirroring the site exactly (WordPress is detected and read automatically).\n";
@@ -50,6 +151,7 @@ try {
                 'keep_scripts' => $flag('keep-scripts') !== null,
                 'max_pages' => (int) ($flag('max-pages', '0') ?? '0'),
             ], 'cli');
+            $app->audit()->record('cli', 'import-start-' . $jobType, $url, ['job_id' => $job['id']] + ($retirement->isRetired() ? ['retired_override' => true] : []));
             echo "Started job {$job['id']} ({$jobType})…\n";
             $final = $app->jobs()->runToCompletion($job['id'], 20.0, static function (array $st): void {
                 echo sprintf("\r[%3d%%] %s (%d/%d)   ", $st['percent'], $st['phase'], $st['processed'], $st['total']);
@@ -62,7 +164,19 @@ try {
             $map = $app->adoption()->analyzeStandalonePages();
             echo "Found {$map['pages_total']} standalone page(s) in " . count($map['clusters']) . " layout cluster(s).\n";
             if ($flag('apply') !== null) {
+                $paths = $flags('path');
+                $all = $flag('all') !== null;
+                if ($paths === [] && !$all) {
+                    fwrite(STDERR, "Choose what to adopt: --path=<page> (repeatable), or --all for every standalone page ({$map['pages_total']}).\n");
+                    exit(1);
+                }
+                if (($all || count($paths) > 1) && $app->importRetirement()->isRetired() && $flag('confirm') === null) {
+                    fwrite(STDERR, 'Bulk adoption was retired with Import (' . $app->importRetirement()->retiredDate() . "). Run again with --confirm to adopt several pages at once.\n");
+                    exit(1);
+                }
                 $job = $app->jobs()->create('adopt', 'CLI Adopt', [
+                    'paths' => $paths,
+                    'all' => $all && $paths === [],
                     'mode' => $flag('in-place') !== null ? 'in_place' : 'theme',
                     'derive_theme_name' => (string) ($flag('derive-theme', '') ?? ''),
                     'theme_id' => (string) ($flag('theme', '') ?? ''),
@@ -73,7 +187,7 @@ try {
                 echo ($final['summary'] ?: $final['error']) . "\n";
                 exit($final['status'] === 'completed' ? 0 : 1);
             }
-            echo "Pass --apply to adopt pages (with optional --in-place or --derive-theme=\"Name\" or --theme=editorial).\n";
+            echo "Pass --apply with --path=<page> (repeatable) or --all to adopt pages (with optional --in-place or --derive-theme=\"Name\" or --theme=editorial).\n";
             break;
 
         case 'rebuild':
@@ -87,9 +201,12 @@ try {
             break;
 
         case 'cron':
-            $pub = $app->pages()->publishDueDrafts();
-            $ran = $app->plugins()->runDueSchedules();
-            echo 'Cron complete: ' . count($pub) . ' scheduled draft(s) published, ' . count($ran) . " plugin task(s) run.\n";
+            $res = $app->ticker()->run('cron', true);
+            if ($res === null) {
+                echo "Scheduled work is already running (a page view or the dashboard started it).\n";
+                break;
+            }
+            echo 'Cron complete: ' . count($res['drafts']) . ' scheduled draft(s) published, ' . count($res['tasks']) . " plugin task(s) run.\n";
             break;
 
         case 'rescan':
@@ -218,8 +335,11 @@ try {
 WYSite 2.0 CLI
 
 Commands:
-  import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0]
-  adopt [--apply] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
+  import <url> [--api|--crawl] [--overwrite] [--keep-scripts] [--max-pages=0] [--confirm (once Import was used)]
+  import-done (mark the import as used: it moves under Tools, behind a confirmation)
+  adopt [--apply (--path=<page> ... | --all)] [--in-place | --derive-theme="Name" | --theme=<id>] [--clean]
+  upgrade (one-time content upgrades, e.g. footer → shared block)
+  locks | lock <path> layout|full|none [--note=…] [--confirm] | unlock <path> --confirm
   rebuild
   publish-due
   cron

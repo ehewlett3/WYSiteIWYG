@@ -103,6 +103,7 @@
         else if (activeFilter === "archives") matchFilter = tr.dataset.archive === "1";
         else if (activeFilter === "drafts") matchFilter = isDraft;
         else if (activeFilter === "unlisted") matchFilter = isUnlisted;
+        else if (activeFilter === "locked") matchFilter = (tr.dataset.locked || "") !== "";
 
         const matchSearch = !q || hay.includes(q);
         tr.hidden = !(matchFilter && matchSearch);

@@ -203,6 +203,10 @@ final class PluginManager
         $out = [];
         foreach ($this->loaded as $reg) {
             foreach ($reg->embeds as $type => $def) {
+                // An alias never replaces a plugin's own registration of the type, whatever the load order.
+                if (!empty($def['alias']) && isset($out[$type]) && empty($out[$type]['alias'])) {
+                    continue;
+                }
                 $out[$type] = $def;
             }
         }
@@ -316,6 +320,21 @@ final class PluginManager
             $this->store->write($this->scheduleFile, $lastRun);
         }
         return $ran;
+    }
+
+    /** When the next plugin schedule falls due (Unix time), or null when no enabled plugin has one. */
+    public function nextScheduleDue(): ?int
+    {
+        $this->boot();
+        $lastRun = $this->store->read($this->scheduleFile, []);
+        $next = null;
+        foreach ($this->loaded as $id => $reg) {
+            foreach ($reg->schedules as $s) {
+                $due = (int) ($lastRun[$id . ':' . $s['name']] ?? 0) + (int) $s['interval'];
+                $next = $next === null ? $due : min($next, $due);
+            }
+        }
+        return $next;
     }
 
     /** Register all enabled plugins' custom jobs into the unified JobRunner. */

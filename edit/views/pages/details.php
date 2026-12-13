@@ -22,10 +22,21 @@ $mode = (string) ($page['mode'] ?? 'standalone');
 $kind = (string) ($page['kind'] ?? 'page');
 $isDraft = !empty($page['is_draft']);
 $meta = is_array($page['meta'] ?? null) ? $page['meta'] : [];
+$lock = is_array($data['lock'] ?? null) ? $data['lock'] : null;
+$fullLock = $lock !== null && $lock['level'] === 'full';
+$unlockUrl = $appUrl . '/index.php?action=settings&tab=locks&page=' . rawurlencode($key) . '#ws-unlock';
 
 $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pages') . '">← All Pages</a>'
     . '<a class="ws-btn ws-btn--primary" href="' . h($appUrl . '/index.php?action=preview&path=' . rawurlencode($key)) . '">Open Visual Editor</a>';
 ?>
+
+<?php if ($lock !== null): ?>
+  <div class="ws-flash <?= $fullLock ? 'ws-flash--error' : 'ws-flash--warning' ?>" role="status" style="margin-bottom:16px;">
+    🔒 <?= $fullLock ? '<strong>Full lock:</strong> this page can\'t be changed.' : '<strong>Layout lock:</strong> this page can be edited in place, but not adopted into the theme or overwritten by an import.' ?>
+    Rule for <?= h(\WYSite\Security\PageLocks::describePath((string) $lock['path'])) ?><?= ($lock['note'] ?? '') !== '' ? ': “' . h((string) $lock['note']) . '”' : '' ?>.
+    <a href="<?= h($unlockUrl) ?>"><?= $isAdmin ? 'Unlock…' : 'Details' ?></a>
+  </div>
+<?php endif; ?>
 
 <div class="ws-grid ws-grid--2" style="align-items:start;">
   <!-- Metadata & Publishing Settings -->
@@ -157,7 +168,7 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
               <input type="hidden" name="path" value="<?= h($key) ?>">
               <input type="hidden" name="mode" value="theme">
               <input type="hidden" name="back" value="details">
-              <button type="submit" class="ws-btn">Adopt into Active Theme</button>
+              <button type="submit" class="ws-btn" <?= $lock !== null ? 'disabled title="' . h('Blocked by the ' . $lock['level'] . ' lock (rule for ' . \WYSite\Security\PageLocks::describePath((string) $lock['path']) . ')') . '"' : '' ?>>Adopt into Active Theme</button>
             </form>
             <form method="post" action="<?= h($appUrl . '/index.php?action=adopt-page') ?>">
               <?= $csrfField ?>

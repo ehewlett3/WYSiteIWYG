@@ -42,6 +42,7 @@ final class AdoptionService
         private readonly ThemeManager $themes,
         private readonly ThemeImporter $themeImporter,
         string $storageDir,
+        private readonly ?\WYSite\Content\SharedBlocks $shared = null,
     ) {
         $this->mapFile = rtrim($storageDir, '/') . '/adoption-map.local.json';
     }
@@ -126,9 +127,16 @@ final class AdoptionService
         $applyIdentity = !empty($params['apply_identity']);
 
         $map = $this->currentMap();
-        if ($selectedPaths === []) {
-            foreach ($this->index->standalonePages() as $p) {
-                $selectedPaths[] = (string) $p['path'];
+        if (empty($job['state']['initialized'])) {
+            if ($selectedPaths === [] && empty($params['all'])) {
+                // ADP-0: an empty selection never means "every page". Adopting a whole imported site is a
+                // deliberate choice (`all` / CLI --all), not a default.
+                throw new \RuntimeException('No pages were chosen. Choose the pages to adopt, or choose all standalone pages explicitly.');
+            }
+            if ($selectedPaths === []) {
+                foreach ($this->index->standalonePages() as $p) {
+                    $selectedPaths[] = (string) $p['path'];
+                }
             }
         }
 
@@ -139,6 +147,12 @@ final class AdoptionService
 
             if ($applyIdentity && is_array($map['identity'] ?? null)) {
                 $this->settings->applyDiscoveredIdentity($map['identity']);
+                // A discovered footer seeds the shared footer block, unless someone has already edited it.
+                $found = trim((string) ($map['identity']['footer_html'] ?? ''));
+                $current = $this->shared?->current(\WYSite\Content\SharedBlocks::FOOTER);
+                if ($found !== '' && $current !== null && \WYSite\Content\SharedBlocks::isDefaultFooter($current)) {
+                    $this->shared->sync(\WYSite\Content\SharedBlocks::FOOTER, \WYSite\Security\Sanitizer::html($found), false);
+                }
             }
 
             // Optionally derive a self-contained theme from the analyzed pages first!
@@ -205,13 +219,20 @@ final class AdoptionService
                 $selector = (string) ($info['content_selector'] ?? '');
                 $kind = (string) ($info['kind'] ?? '');
 
+                // Locked pages are skipped; the job log and summary list them (LCK-2).
+                $absRel = $this->paths->rootPath() . '/' . $rel;
+                if (!$this->fs->permitsPage($absRel, $mode === 'in_place' ? 'adopt-in-place' : 'adopt-theme')) {
+                    $st['locked'] = (int) ($st['locked'] ?? 0) + 1;
+                    continue;
+                }
+
                 // Prevent /blog/ or /category/* archive pages from colliding with generated blog/tag pages!
                 if ($mode === 'theme' && ($rel === 'blog/index.html' || $kind === 'blog')) {
                     if ($rel === 'blog/index.html') {
                         // Let BlogService regenerate /blog/ cleanly
                         $abs = $this->paths->rootPath() . '/' . $rel;
                         if (is_file($abs)) {
-                            @unlink($abs);
+                            $this->fs->deleteSitePage($abs);
                         }
                     }
                     $st['skipped_archives']++;
@@ -240,6 +261,7 @@ final class AdoptionService
             'converted' => $st['converted'],
             'skipped_archives' => $st['skipped_archives'],
             'failed' => $st['failed'],
+            'locked' => (int) ($st['locked'] ?? 0),
             'backup_id' => $st['backup_id'],
         ];
 

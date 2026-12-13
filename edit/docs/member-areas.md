@@ -1,0 +1,117 @@
+# Member areas
+
+A member area is a folder of members-only pages. A separate membership app serves it, decides who can read
+it, and decides who can edit it. WYSite only edits the pages.
+
+WYSite has no visitor accounts of its own, and it doesn't serve these pages. It edits them in place and asks
+the membership app, called the **provider** here, whether the person editing may do so.
+
+## Requirements
+
+- **The folder must be outside the public web root,** so the web server can't serve its pages directly.
+  The provider serves them at a URL prefix, after its own sign-in check.
+- **The PHP user that runs WYSite must be able to write to the folder.** See
+  [DEPLOYMENT.md](../../DEPLOYMENT.md#member-areas-file-permissions).
+- **The provider must answer two small JSON endpoints.** See *Provider contract* below.
+
+## Setting up (administrators)
+
+Set areas up under **Settings → Member areas**.
+
+**For each area:**
+
+| Field | Example | Notes |
+|---|---|---|
+| Id | `library` | Lowercase letters, digits and hyphens. |
+| Label | `Library` | Shown in the dashboard. |
+| Folder | `/srv/members/library` | Absolute; it must exist; not a symlink; outside the web root and `edit/`. |
+| URL prefix | `/members/library/` | Where the provider serves the folder. |
+| Edit permission | `library.edit` | The permission the provider checks. |
+| Default lock | `layout` | `layout`, `none` or `full`; see [site-safeguards.md](site-safeguards.md#locks). Folder and page lock rules (`@library/…`) still apply. |
+
+**For the provider:** the "me" and "can" addresses, the name of its session cookie, and a timeout (1–10
+seconds; 3 by default).
+
+Invalid settings are refused with the reason, and nothing is saved.
+
+## Linking accounts
+
+Each WYSite user who should edit member pages links their provider account once:
+1. Sign in to the provider in the same browser.
+2. Open **Settings → My Account → Link portal account**.
+
+WYSite stores only the provider's stable account id, and the name and email shown for it. Administrators can
+see the links under **Settings → Users**, and can unlink anyone. Linking and unlinking are recorded in the
+audit log.
+
+## Editing
+
+The **Member areas** screen lists each area's pages and has a **New page** form.
+
+**Every save asks the provider again.**
+
+| WYSite role | Effect on member pages |
+|---|---|
+| Administrator | No extra rights. |
+| Editor | No fewer rights. |
+
+A save goes through only if all of these are true:
+1. The user's account is linked.
+2. The provider says the browser is signed in as that same account.
+3. The provider allows the area's edit permission on that page's URL.
+
+**When a save isn't allowed, the editor opens read-only and says why:**
+- the account isn't linked;
+- the browser is signed out of the provider;
+- the browser is signed in as someone else;
+- the account isn't allowed to edit;
+- the provider isn't answering.
+
+**How member pages differ from site pages**
+- **Editing modes:** in-place editing and in-place adoption only. Member pages never take the site theme,
+  menu, tags or blog features. They can't be moved, duplicated or unpublished from WYSite, but they can
+  be deleted.
+- **Preview:** loads the page's images and styles from its URL, so you need to be signed in to the
+  provider to see them. The editor says so when you aren't.
+- **New pages:** copied from `<folder>/_template.html`, with `{{TITLE}}` (or else the `<title>` text)
+  set to the new title. Without that file, the screen explains why it can't create the page.
+- **Images:** uploaded while editing go into `<folder>/media/`, with links relative to the page. They
+  never go into the site's media library. The image picker shows only that area's media.
+- **Ignored files:** names that start with `.` or `_`, the `media/` folder, and symlinks are never pages.
+- **Kept private:** member pages stay out of the sitemap, feeds, menus, static export, Site Health
+  report, and AI features.
+- **Backups and history:** backups and page revisions include member pages.
+
+## Provider contract
+
+WYSite makes two server-side `GET` requests to the provider. Each carries only the provider's cookie, as
+`Cookie: <cookie name>=<value>` taken from the editor's current request, and an `Accept: application/json`
+header. WYSite never stores, logs or forwards the cookie anywhere else. It doesn't follow redirects, reads at
+most 64 KB, and treats any response other than `200` as "not answering". The requests go through WYSite's
+SSRF guard, so the addresses must resolve to public IPs: no loopback or private addresses.
+
+**Who is signed in: `GET <me_url>`**
+
+```json
+{"signed_in": true, "user": {"link_id": "a-stable-id", "given_name": "Ada", "family_name": "Lovelace", "email": "ada@example.org"}}
+```
+
+- `link_id` must be stable for the account and never reused for anyone else.
+- A signed-out browser gets `{"signed_in": false}`.
+
+**May they? `GET <can_url>?permission=<edit permission>&resource=<page URL>`**
+
+```json
+{"allowed": true}
+```
+
+- `resource` is the page's public path, such as `/members/library/history/founding.html`. A folder's
+  `index.html` is sent as the folder, `/members/library/`.
+- Anything other than a JSON `true` counts as not allowed.
+- A missing `allowed` key counts as "not answering".
+
+**What the provider is responsible for**
+- serving the folder at the URL prefix, and refusing pages to people who may not read them;
+- not serving `_template.html` and other `_`- or `.`-prefixed files;
+- sending its session cookie on requests to the WYSite dashboard. For example, use cookie `Path=/` on the
+  same host.

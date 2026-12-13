@@ -12,7 +12,29 @@ $recentJobs = is_array($data['recent_jobs'] ?? null) ? $data['recent_jobs'] : []
 $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
 $standaloneCount = (int) ($data['standalone_count'] ?? 0);
 $keepScriptsDefault = !empty($data['keep_scripts_default']);
+$retiredAt = (string) ($data['retired_at'] ?? '');
+$isRetired = $retiredAt !== '';
+$pf = is_array($data['preflight'] ?? null) ? $data['preflight'] : ['pages' => 0, 'could_overwrite' => 0, 'locked' => 0];
+$confirmWord = \WYSite\Import\ImportRetirement::CONFIRM_WORD;
+$confirmField = $isRetired
+    ? '<label class="ws-field"><span>Import was already used: type <code>' . h($confirmWord) . '</code> to run it again</span><input type="text" name="confirm_import" autocomplete="off"></label>'
+    : '';
 ?>
+
+<?php if ($isRetired): ?>
+  <div class="ws-flash ws-flash--warning" role="status" style="margin-bottom:16px;">
+    <strong>Import was used on <?= h(substr($retiredAt, 0, 10)) ?></strong><?= ($data['retired_how'] ?? '') !== '' ? ' (' . h((string) $data['retired_how']) . ')' : '' ?>.
+    It's for setting a site up, so it is retired: running it again asks for confirmation.
+    This site has <?= (int) $pf['pages'] ?> page(s); with “overwrite” on, an import could replace up to <?= (int) $pf['could_overwrite'] ?> of them.
+    <?= (int) $pf['locked'] ?> locked page(s) are always skipped.
+  </div>
+<?php elseif ((int) $pf['pages'] > 0): ?>
+  <form method="post" action="<?= h($appUrl . '/index.php?action=import-mark-done') ?>" class="ws-row" style="margin-bottom:16px;" data-ws-confirm="Mark the import as done? Import moves under Tools and asks for confirmation before running again.">
+    <?= $csrfField ?>
+    <span class="ws-small ws-muted">Site already set up? </span>
+    <button type="submit" class="ws-btn ws-btn--sm">Mark the import as done</button>
+  </form>
+<?php endif; ?>
 
 <div class="ws-tabs">
   <a class="ws-tab is-active" href="<?= h($appUrl . '/index.php?action=import') ?>">Import Website</a>
@@ -97,6 +119,7 @@ $keepScriptsDefault = !empty($data['keep_scripts_default']);
         </label>
       </div>
 
+      <?= $confirmField ?>
       <div class="ws-row">
         <button type="submit" class="ws-btn ws-btn--primary">Start Unlimited Import</button>
       </div>
@@ -132,6 +155,7 @@ $keepScriptsDefault = !empty($data['keep_scripts_default']);
         <span>Overwrite existing pages with matching URLs</span>
       </label>
 
+      <?= $confirmField ?>
       <div class="ws-row">
         <button type="submit" class="ws-btn ws-btn--primary">Upload &amp; Import XML</button>
       </div>

@@ -11,6 +11,7 @@ use WYSite\Security\Sanitizer;
 use WYSite\Storage\Filesystem;
 use WYSite\Storage\SettingsStore;
 use WYSite\Storage\SitePath;
+use WYSite\Themes\ThemeContext;
 use function WYSite\h;
 
 /**
@@ -31,12 +32,51 @@ final class NavigationService
         private readonly string $siteBaseUrl,
     ) {}
 
+    private ?ThemeContext $themes = null;
+
+    /** Area themes (THM-A): each theme's templates hold its own menu, shared by the pages using that theme. */
+    public function setThemeContext(ThemeContext $themes): void
+    {
+        $this->themes = $themes;
+    }
+
+    /** The site theme's templates folder, unless another theme's is given. */
+    private function scopeDir(?string $templatesDir): string
+    {
+        return $templatesDir ?? ($this->paths->editPath() . '/templates');
+    }
+
+    /**
+     * Every theme scope: null for the site theme, then each area theme's templates folder (THM-A).
+     *
+     * @return list<?string>
+     */
+    public function scopeDirs(): array
+    {
+        $dirs = [null];
+        foreach ($this->themes?->areaThemes() ?? [] as $themeId) {
+            $dir = $this->themes->templatesDirForTheme($themeId);
+            if (is_dir($dir)) {
+                $dirs[] = $dir;
+            }
+        }
+        return $dirs;
+    }
+
+    /** True when a page renders from the templates in $dir (always, on a site without area themes). */
+    public function pageInScope(array $page, string $dir): bool
+    {
+        return $this->themes === null
+            || $this->themes->templatesDirFor((string) $page['key'], (string) ($page['kind'] ?? 'page')) === $dir;
+    }
+
     /**
      * Load the canonical page-neutral shared menu HTML (stripped of aria-current / is-current).
+     * $templatesDir picks a theme area's menu; the default is the site's.
      */
-    public function currentMenuHtml(): string
+    public function currentMenuHtml(?string $templatesDir = null): string
     {
-        $templatesDir = $this->paths->editPath() . '/templates';
+        $templatesDir = $this->scopeDir($templatesDir);
         foreach (['page.html', 'home.html', 'blog-post.html', 'blog-index.html'] as $tpl) {
             $file = $templatesDir . '/' . $tpl;
             if (!is_file($file)) {
@@ -58,6 +98,9 @@ final class NavigationService
 
         // Fall back to first adopted page on disk
         foreach ($this->index->adoptedPages(false, false) as $page) {
+            if (!$this->pageInScope($page, $templatesDir)) {
+                continue;
+            }
             $raw = @file_get_contents((string) $page['abs_path']);
             if (!is_string($raw)) {
                 continue;
@@ -166,17 +209,20 @@ final class NavigationService
      * while leaving standalone / exclude_template="1" pages completely untouched.
      * Wrapped in withoutRevisions() so editing one menu link does not spam N duplicate revisions!
      *
-     * @return array{updated_pages: int, updated_templates: int}
+     * Fully locked pages are skipped and counted in locked_pages.
+     *
+     * @return array{updated_pages: int, updated_templates: int, locked_pages: int}
      */
-    public function syncMenu(string $rawMenuHtml): array
+    public function syncMenu(string $rawMenuHtml, ?string $templatesDir = null): array
     {
         $canonical = $this->normalizeMenuHtml($rawMenuHtml);
         $updatedTemplates = 0;
         $updatedPages = 0;
+        $lockedPages = 0;
+        $templatesDir = $this->scopeDir($templatesDir);
 
-        $this->fs->withoutRevisions(function () use ($canonical, &$updatedTemplates, &$updatedPages): void {
-            // 1. Update active templates in edit/templates/*.html
-            $templatesDir = $this->paths->editPath() . '/templates';
+        $this->fs->withoutRevisions(function () use ($canonical, $templatesDir, &$updatedTemplates, &$updatedPages, &$lockedPages): void {
+            // 1. Update the active templates of this theme (edit/templates/*.html, or a theme area's folder)
             if (is_dir($templatesDir)) {
                 foreach (glob($templatesDir . '/*.html') ?: [] as $tplFile) {
                     $raw = @file_get_contents($tplFile);
@@ -194,6 +240,9 @@ final class NavigationService
             // 2. Propagate to EVERY theme-adopted page (including generated blog/tag indexes & drafts!)
             // Strictly skips standalone and exclude_template="1" pages!
             foreach ($this->index->adoptedPages(true, true) as $page) {
+                if (!$this->pageInScope($page, $templatesDir)) {
+                    continue; // pages of another theme keep that theme's menu
+                }
                 $abs = (string) $page['abs_path'];
                 $rel = (string) $page['path'];
                 $raw = @file_get_contents($abs);
@@ -203,13 +252,17 @@ final class NavigationService
                 $forPage = $this->renderForPage($canonical, $rel);
                 $updated = MarkerCodec::replaceBlock($raw, 'main-menu', $forPage);
                 if ($updated !== null && $updated !== $raw) {
+                    if (!$this->fs->permitsPage($abs, 'shared-sync')) {
+                        $lockedPages++;
+                        continue;
+                    }
                     $this->fs->writeSitePage($abs, $updated, false);
                     $updatedPages++;
                 }
             }
         });
 
-        return ['updated_pages' => $updatedPages, 'updated_templates' => $updatedTemplates];
+        return ['updated_pages' => $updatedPages, 'updated_templates' => $updatedTemplates, 'locked_pages' => $lockedPages];
     }
 
     /**

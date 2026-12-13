@@ -231,7 +231,7 @@ final class WorkspaceController
         // ==================== SETTINGS ====================
         $router->add('settings', static function (Request $req, ?array $user) use ($app): Response {
             $tab = $req->queryString('tab', 'site');
-            if (!$user['is_admin'] && !in_array($tab, ['account'], true)) {
+            if (!$user['is_admin'] && !in_array($tab, ['account', 'locks'], true)) {
                 $tab = 'account';
             }
             $data = [
@@ -246,10 +246,12 @@ final class WorkspaceController
                 'plugins' => $tab === 'plugins' ? $app->plugins()->listAll() : [],
                 'checks' => $tab === 'system' ? $app->systemCheck()->run($app->absoluteAppUrl()) : null,
                 'audit' => $tab === 'system' ? $app->audit()->recent(60) : [],
+                'tick_state' => $tab === 'system' ? $app->ticker()->state() : [],
                 'installed_release' => $tab === 'system' ? $app->updater()->installedInfo() : [],
                 'update_is_git' => $tab === 'system' && $app->updater()->isGitCheckout(),
                 'update_has_rollback' => $tab === 'system' && $app->updater()->hasRollback(),
-            ];
+            ] + ($tab === 'locks' ? LocksController::viewData($app, $req) : [])
+              + (in_array($tab, ['areas', 'account', 'users'], true) ? AreasController::settingsData($app, $tab, $user) : []);
             return Response::html($app->view()->render('settings/index', $data, $user, 'settings', 'Settings — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'user']);
 
@@ -321,6 +323,7 @@ final class WorkspaceController
         $router->add('settings-save-site', static function (Request $req, ?array $user) use ($app): Response {
             $excludeRaw = trim($req->inputString('exclude_paths'));
             $excludes = $excludeRaw !== '' ? array_values(array_filter(array_map('trim', preg_split('/[\r\n,]+/', $excludeRaw) ?: []))) : [];
+            $oldSiteName = (string) $app->settings()->get('site_name', 'My Site');
 
             $app->settings()->save([
                 'site_name' => trim($req->inputString('site_name')) ?: 'My Site',
@@ -329,19 +332,30 @@ final class WorkspaceController
                 'public_url' => rtrim(trim($req->inputString('public_url')), '/'),
                 'logo' => trim($req->inputString('logo')),
                 'favicon' => trim($req->inputString('favicon')),
-                'footer_html' => Sanitizer::html($req->inputString('footer_html')),
                 'permalink_pattern' => $req->inputString('permalink_pattern', '{slug}'),
                 'posts_per_page' => max(1, min(100, $req->inputInt('posts_per_page', 10))),
                 'tag_prefix' => trim(preg_replace('/[^a-z0-9-]/', '', strtolower($req->inputString('tag_prefix'))) ?? ''),
                 'home_shows_posts' => $req->inputBool('home_shows_posts', false),
                 'blog_listings' => $req->inputString('blog_listings', 'generated') === 'mirror' ? 'mirror' : 'generated',
                 'live_banner' => $req->inputBool('live_banner', false),
+                'page_view_ticks' => $req->inputBool('page_view_ticks', false),
                 'public_csp' => $req->inputBool('public_csp', false),
                 'import_image_variants' => $req->inputString('import_image_variants', 'largest') === 'all' ? 'all' : 'largest',
                 'import_byte_budget_mb' => max(50, $req->inputInt('import_byte_budget_mb', 2048)),
                 'keep_imported_scripts' => $req->inputBool('keep_imported_scripts', false),
                 'exclude_paths' => $excludes,
             ], true);
+
+            // The footer is a shared block now (edited on the pages themselves). The one exception: while it is
+            // still WYSite's starting "© year site name" line, it follows a new site name.
+            $newSiteName = (string) $app->settings()->get('site_name', 'My Site');
+            $footerNow = $app->sharedBlocks()->current(\WYSite\Content\SharedBlocks::FOOTER);
+            if ($newSiteName !== $oldSiteName && $footerNow !== null && \WYSite\Content\SharedBlocks::isDefaultFooter($footerNow)
+                && str_contains($footerNow, \WYSite\h($oldSiteName))
+            ) {
+                // Templates only: the rebuild job below re-renders the pages from them.
+                $app->sharedBlocks()->sync(\WYSite\Content\SharedBlocks::FOOTER, \WYSite\Security\Sanitizer::html('<p>&copy; ' . gmdate('Y') . ' ' . \WYSite\h($newSiteName) . '</p>'), false, false);
+            }
 
             // Settings are saved; re-rendering every adopted page happens in a resumable job. If a rebuild
             // is already queued or running it is cancelled and restarted: it may have rendered some pages

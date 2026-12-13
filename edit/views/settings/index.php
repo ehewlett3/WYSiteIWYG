@@ -21,8 +21,10 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
     <a class="ws-tab <?= $tab === 'users' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=users') ?>">Users</a>
     <a class="ws-tab <?= $tab === 'ai' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=ai') ?>">AI</a>
     <a class="ws-tab <?= $tab === 'plugins' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=plugins') ?>">Plugins</a>
+    <a class="ws-tab <?= $tab === 'areas' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=areas') ?>">Member areas</a>
     <a class="ws-tab <?= $tab === 'system' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=system') ?>">System</a>
   <?php endif; ?>
+  <a class="ws-tab <?= $tab === 'locks' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=locks') ?>">Locks</a>
   <a class="ws-tab <?= $tab === 'account' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=account') ?>">My Account</a>
 </nav>
 
@@ -102,10 +104,14 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <span>Home page lists the latest posts (like a WordPress front page showing "Your latest posts"). A Home page you create in Pages replaces the list.</span>
       </label>
 
-      <label class="ws-field">
-        <span>Footer HTML</span>
-        <textarea name="footer_html" rows="3"><?= h((string) ($s['footer_html'] ?? '')) ?></textarea>
-      </label>
+      <div class="ws-field">
+        <span>Footer</span>
+        <p class="ws-small ws-muted" style="margin:0;">
+          The footer is a shared block: edit it on any page and the change applies to every page in the theme
+          (administrators only).
+          <a href="<?= h($appUrl . '/index.php?action=preview&path=index.html') ?>">Edit the footer on the home page</a>
+        </p>
+      </div>
 
       <hr class="ws-divider" style="margin:6px 0;">
       <h3>Import &amp; Security Defaults</h3>
@@ -134,6 +140,10 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <label class="ws-check">
           <input type="checkbox" name="live_banner" value="1" <?= !empty($s['live_banner']) ? 'checked' : '' ?>>
           <span>Show lightweight "Edit this page" floating banner on live site pages when signed in (zero session cookies for anonymous visitors)</span>
+        </label>
+        <label class="ws-check">
+          <input type="checkbox" name="page_view_ticks" value="1" <?= !empty($s['page_view_ticks']) ? 'checked' : '' ?>>
+          <span>Let page views run scheduled work (scheduled drafts, plugin refreshes) without server cron: adopted pages send one empty request at most every 15 minutes per visitor; rebuild pages after changing this</span>
         </label>
         <label class="ws-check">
           <input type="checkbox" name="public_csp" value="1" <?= !empty($s['public_csp']) ? 'checked' : '' ?>>
@@ -223,6 +233,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
             <th>Username</th>
             <th>Role</th>
             <th>Created</th>
+            <th>Portal account</th>
             <th style="text-align:right;">Actions</th>
           </tr>
         </thead>
@@ -232,6 +243,19 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
               <td style="font-weight:600;"><?= h((string) $u['username']) ?></td>
               <td><span class="ws-badge <?= !empty($u['is_admin']) ? 'ws-badge--adopted' : '' ?>"><?= h((string) $u['role']) ?></span></td>
               <td class="ws-small ws-muted"><?= h(substr((string) ($u['created_at'] ?? ''), 0, 10)) ?></td>
+              <td class="ws-small">
+                <?php $pl = is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null; ?>
+                <?php if ($pl !== null): ?>
+                  <?= h((string) (($pl['name'] ?? '') !== '' ? $pl['name'] : ($pl['email'] ?? ''))) ?>
+                  <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-provider-unlink') ?>" style="display:inline;" data-ws-confirm="Unlink <?= h((string) $u['username']) ?>'s portal account? They can't edit member-area pages until they link again.">
+                    <?= $csrfField ?>
+                    <input type="hidden" name="username" value="<?= h((string) $u['username']) ?>">
+                    <button type="submit" class="ws-btn ws-btn--sm ws-btn--ghost">Unlink</button>
+                  </form>
+                <?php else: ?>
+                  <span class="ws-faint">—</span>
+                <?php endif; ?>
+              </td>
               <td>
                 <div class="ws-row-actions">
                   <button
@@ -486,6 +510,225 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
     <?php endif; ?>
   </section>
 
+<?php elseif ($tab === 'locks'): ?>
+  <?php
+    $lockRules = is_array($data['lock_rules'] ?? null) ? $data['lock_rules'] : [];
+    $lockFocus = is_array($data['lock_focus'] ?? null) ? $data['lock_focus'] : null;
+    $lockKeys = is_array($data['lock_page_keys'] ?? null) ? $data['lock_page_keys'] : [];
+    $describe = static fn(string $p): string => \WYSite\Security\PageLocks::describePath($p);
+    $levelBadge = static fn(string $l): string => match ($l) {
+        'full' => '<span class="ws-badge ws-badge--fail">Full lock</span>',
+        'layout' => '<span class="ws-badge ws-badge--warn">Layout lock</span>',
+        default => '<span class="ws-badge ws-badge--pass">Unlocked (exception)</span>',
+    };
+  ?>
+  <?php if ($lockFocus !== null): ?>
+    <?php $fr = is_array($lockFocus['rule'] ?? null) ? $lockFocus['rule'] : null; ?>
+    <section class="ws-card ws-card--danger ws-stack" id="ws-unlock">
+      <h2>Unlock <?= h((string) $lockFocus['page']) ?>?</h2>
+      <?php if ($fr === null || ($fr['level'] ?? 'none') === 'none'): ?>
+        <p>This page is not locked.</p>
+      <?php else: ?>
+        <?php
+          $frPath = (string) $fr['path'];
+          $frLevel = (string) $fr['level'];
+          $cov = is_array($lockFocus['coverage'] ?? null) ? $lockFocus['coverage'] : ['covered' => 1, 'governed' => 1];
+          $isOwnRule = $frPath === (string) $lockFocus['page'];
+          $typed = $frLevel === 'full' || !$isOwnRule;
+        ?>
+        <p>
+          <?= $levelBadge($frLevel) ?>
+          The rule for <strong><?= h($describe($frPath)) ?></strong> governs this page<?= !empty($fr['area_default']) ? ' (the member area\'s default)' : '' ?>.
+          It covers <?= (int) $cov['covered'] ?> page(s)<?= (int) $cov['governed'] !== (int) $cov['covered'] ? ', ' . (int) $cov['governed'] . ' of them directly' : '' ?>.
+          <?php if (($fr['note'] ?? '') !== ''): ?>Note: “<?= h((string) $fr['note']) ?>”.<?php endif; ?>
+        </p>
+        <p><strong>What becomes possible:</strong> <?= h(\WYSite\Controllers\LocksController::unlockEffect($frLevel)) ?></p>
+        <?php if ($isAdmin): ?>
+          <form method="post" action="<?= h($appUrl . '/index.php?action=locks-set') ?>" class="ws-stack">
+            <?= $csrfField ?>
+            <input type="hidden" name="path" value="<?= h((string) $lockFocus['page']) ?>">
+            <input type="hidden" name="level" value="none">
+            <input type="hidden" name="return_page" value="<?= h((string) $lockFocus['page']) ?>">
+            <input type="hidden" name="note" value="Exception: this page only">
+            <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1" required> <span>I understand that this page is no longer protected by the lock.</span></label>
+            <?php if ($frLevel === 'full'): ?>
+              <label class="ws-field"><span>Type <code><?= h((string) $lockFocus['page']) ?></code> to confirm</span><input type="text" name="confirm_path" autocomplete="off" required></label>
+            <?php endif; ?>
+            <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Allow this page only</button></div>
+          </form>
+          <?php if (empty($fr['area_default'])): ?>
+            <details>
+              <summary>Remove the lock for <?= h($describe($frPath)) ?> instead</summary>
+              <form method="post" action="<?= h($appUrl . '/index.php?action=locks-remove') ?>" class="ws-stack" style="margin-top:10px;">
+                <?= $csrfField ?>
+                <input type="hidden" name="path" value="<?= h($frPath) ?>">
+                <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1" required> <span>I understand that every page this rule covers loses its protection.</span></label>
+                <?php if ($typed): ?>
+                  <label class="ws-field"><span>Type <code><?= h($frPath === '' ? 'site' : $frPath) ?></code> to confirm</span><input type="text" name="confirm_path" autocomplete="off" required></label>
+                <?php endif; ?>
+                <div class="ws-row"><button type="submit" class="ws-btn ws-btn--danger">Remove this lock</button></div>
+              </form>
+            </details>
+          <?php endif; ?>
+        <?php else: ?>
+          <p class="ws-muted">Only an administrator can unlock it.</p>
+        <?php endif; ?>
+      <?php endif; ?>
+    </section>
+  <?php endif; ?>
+
+  <section class="ws-card ws-stack">
+    <h2>Locks</h2>
+    <p class="ws-muted">
+      Locks protect pages from accidental changes. A <strong>layout lock</strong> stops adopting pages into the theme and
+      stops imports overwriting them; editing in place still works. A <strong>full lock</strong> stops every change WYSite
+      could make. The nearest rule wins: a page's own rule, then its deepest folder, then the whole site. Locks are not
+      visitor access control: locked pages stay public.
+    </p>
+    <?php if ($lockRules === []): ?>
+      <p>No locks yet.</p>
+    <?php else: ?>
+      <div class="ws-table-wrap">
+        <table class="ws-table">
+          <thead><tr><th>Applies to</th><th>Level</th><th>Pages</th><th>Note</th><th>Set by</th><?php if ($isAdmin): ?><th></th><?php endif; ?></tr></thead>
+          <tbody>
+            <?php foreach ($lockRules as $r): ?>
+              <?php $rPath = (string) $r['path']; $rLevel = (string) $r['level']; $rTyped = $rPath === '' || str_ends_with($rPath, '/') || $rLevel === 'full'; ?>
+              <tr>
+                <td><?= $rPath === '' ? '<strong>Whole site</strong>' : '<code>' . h($rPath) . '</code>' ?></td>
+                <td><?= $levelBadge($rLevel) ?></td>
+                <td class="ws-small"><?= (int) $r['coverage']['governed'] ?><?= (int) $r['coverage']['covered'] !== (int) $r['coverage']['governed'] ? ' <span class="ws-faint">of ' . (int) $r['coverage']['covered'] . '</span>' : '' ?></td>
+                <td class="ws-small"><?= h((string) $r['note']) ?></td>
+                <td class="ws-small ws-faint"><?= h((string) $r['by']) ?><?= ($r['at'] ?? '') !== '' ? ' · ' . h(substr((string) $r['at'], 0, 10)) : '' ?></td>
+                <?php if ($isAdmin): ?>
+                  <td>
+                    <details>
+                      <summary class="ws-btn ws-btn--sm ws-btn--danger-outline">Remove…</summary>
+                      <form method="post" action="<?= h($appUrl . '/index.php?action=locks-remove') ?>" class="ws-stack" style="margin-top:8px; min-width:260px;">
+                        <?= $csrfField ?>
+                        <input type="hidden" name="path" value="<?= h($rPath) ?>">
+                        <?php if ($rLevel !== 'none'): ?>
+                          <p class="ws-small"><?= h(\WYSite\Controllers\LocksController::unlockEffect($rLevel)) ?></p>
+                          <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1"> <span>I understand</span></label>
+                          <?php if ($rTyped): ?>
+                            <label class="ws-field"><span>Type <code><?= h($rPath === '' ? 'site' : $rPath) ?></code></span><input type="text" name="confirm_path" autocomplete="off"></label>
+                          <?php endif; ?>
+                        <?php endif; ?>
+                        <button type="submit" class="ws-btn ws-btn--sm ws-btn--danger">Remove rule</button>
+                      </form>
+                    </details>
+                  </td>
+                <?php endif; ?>
+              </tr>
+            <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php endif; ?>
+  </section>
+
+  <?php if ($isAdmin): ?>
+    <section class="ws-card ws-stack">
+      <h2>Add a lock</h2>
+      <form method="post" action="<?= h($appUrl . '/index.php?action=locks-set') ?>" class="ws-stack">
+        <?= $csrfField ?>
+        <div class="ws-grid ws-grid--3">
+          <label class="ws-field">
+            <span>Page or folder</span>
+            <input type="text" name="path" list="ws-lock-paths" placeholder="2019/ or about/index.html (empty: whole site)">
+            <small>A folder ends with <code>/</code>. Leave empty for the whole site.</small>
+            <datalist id="ws-lock-paths">
+              <?php
+                $folders = [];
+                foreach ($lockKeys as $k) {
+                    $parts = explode('/', (string) $k);
+                    array_pop($parts);
+                    $acc = '';
+                    foreach ($parts as $seg) { $acc .= $seg . '/'; $folders[$acc] = true; }
+                }
+                ksort($folders);
+              ?>
+              <?php foreach (array_keys($folders) as $f): ?><option value="<?= h((string) $f) ?>"><?php endforeach; ?>
+              <?php foreach ($lockKeys as $k): ?><?php if (!str_starts_with((string) $k, 'draft:')): ?><option value="<?= h((string) $k) ?>"><?php endif; ?><?php endforeach; ?>
+            </datalist>
+          </label>
+          <label class="ws-field">
+            <span>Level</span>
+            <select name="level">
+              <option value="layout">Layout lock (no adopt into theme, no import overwrite)</option>
+              <option value="full">Full lock (no changes at all)</option>
+              <option value="none">Exception (unlocked inside a locked folder)</option>
+            </select>
+          </label>
+          <label class="ws-field">
+            <span>Note <small class="ws-faint">(optional)</small></span>
+            <input type="text" name="note" maxlength="300" placeholder="Why it's locked">
+          </label>
+        </div>
+        <p class="ws-small ws-faint">A rule weaker than the one that applies now counts as unlocking: it asks for confirmation.</p>
+        <details>
+          <summary class="ws-small">Confirm an unlock</summary>
+          <label class="ws-check"><input type="checkbox" name="confirm_unlock" value="1"> <span>I understand that this weakens a lock</span></label>
+          <label class="ws-field"><span>For a folder, the whole site (<code>site</code>) or a full lock, type its path</span><input type="text" name="confirm_path" autocomplete="off"></label>
+        </details>
+        <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Save rule</button></div>
+      </form>
+    </section>
+  <?php endif; ?>
+<?php elseif ($tab === 'areas' && $isAdmin): ?>
+  <?php
+    $areaRows = is_array($data['areas_raw'] ?? null) ? array_values($data['areas_raw']) : [];
+    $areaRows[] = ['id' => '', 'label' => '', 'dir' => '', 'url_prefix' => '', 'edit_permission' => '', 'default_lock' => 'layout'];
+    $prov = is_array($data['provider_raw'] ?? null) ? $data['provider_raw'] : [];
+  ?>
+  <section class="ws-card ws-stack">
+    <h2>Member areas</h2>
+    <p class="ws-small ws-muted" style="margin:0;">
+      Folders of members-only pages that a membership app serves at a URL prefix from <strong>outside</strong> the public
+      web root. WYSite edits them in place, in their own look; the membership app decides who may edit (the edit permission,
+      asked for each page's address). They never appear in the sitemap, feeds, menus, exports, reports or AI features.
+    </p>
+    <?php foreach ((array) ($data['areas_errors'] ?? []) as $err): ?>
+      <p class="ws-small" style="margin:0; color:#b91c1c;"><?= h((string) $err) ?></p>
+    <?php endforeach; ?>
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-save-areas') ?>" class="ws-stack">
+      <?= $csrfField ?>
+      <h3 style="margin:0;">Membership provider</h3>
+      <div class="ws-grid ws-grid--2">
+        <label class="ws-field"><span>“Who is signed in” address (me)</span><input type="url" name="me_url" value="<?= h((string) ($prov['me_url'] ?? '')) ?>" placeholder="https://example.org/members/api/v1/me"></label>
+        <label class="ws-field"><span>“May they?” address (can)</span><input type="url" name="can_url" value="<?= h((string) ($prov['can_url'] ?? '')) ?>" placeholder="https://example.org/members/api/v1/can"></label>
+        <label class="ws-field"><span>Its session cookie's name</span><input type="text" name="cookie_name" value="<?= h((string) ($prov['cookie_name'] ?? '')) ?>"></label>
+        <label class="ws-field"><span>Timeout (seconds)</span><input type="number" name="timeout_s" min="1" max="10" value="<?= (int) ($prov['timeout_s'] ?? 3) ?>"></label>
+      </div>
+      <p class="ws-small ws-muted" style="margin:0;">WYSite forwards only that cookie from the editor's own request, to these two addresses only, and never stores it.</p>
+      <h3 style="margin:0;">Areas</h3>
+      <?php foreach ($areaRows as $i => $a): ?>
+        <fieldset class="ws-card ws-stack" style="padding:12px;">
+          <div class="ws-grid ws-grid--3">
+            <label class="ws-field"><span>Id</span><input type="text" name="areas[<?= (int) $i ?>][id]" value="<?= h((string) ($a['id'] ?? '')) ?>" pattern="[a-z0-9][a-z0-9-]{0,39}" placeholder="library"></label>
+            <label class="ws-field"><span>Label</span><input type="text" name="areas[<?= (int) $i ?>][label]" value="<?= h((string) ($a['label'] ?? '')) ?>"></label>
+            <label class="ws-field"><span>Edit permission</span><input type="text" name="areas[<?= (int) $i ?>][edit_permission]" value="<?= h((string) ($a['edit_permission'] ?? '')) ?>" placeholder="library.edit"></label>
+            <label class="ws-field"><span>Folder (absolute)</span><input type="text" name="areas[<?= (int) $i ?>][dir]" value="<?= h((string) ($a['dir'] ?? '')) ?>" placeholder="/srv/members/library"></label>
+            <label class="ws-field"><span>URL prefix</span><input type="text" name="areas[<?= (int) $i ?>][url_prefix]" value="<?= h((string) ($a['url_prefix'] ?? '')) ?>" placeholder="/members/library/"></label>
+            <label class="ws-field"><span>Default lock</span>
+              <select name="areas[<?= (int) $i ?>][default_lock]">
+                <?php foreach (['layout' => 'Layout (edit in place only)', 'none' => 'None', 'full' => 'Full (read-only)'] as $lv => $lbl): ?>
+                  <option value="<?= h($lv) ?>" <?= ($a['default_lock'] ?? 'layout') === $lv ? 'selected' : '' ?>><?= h($lbl) ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+          </div>
+          <?php if (($a['id'] ?? '') !== ''): ?>
+            <label class="ws-check"><input type="checkbox" name="areas[<?= (int) $i ?>][remove]" value="1"><span>Remove this area from WYSite (its files stay)</span></label>
+          <?php else: ?>
+            <p class="ws-small ws-faint" style="margin:0;">Fill in to add an area.</p>
+          <?php endif; ?>
+        </fieldset>
+      <?php endforeach; ?>
+      <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Save member areas</button></div>
+    </form>
+  </section>
+
 <?php elseif ($tab === 'system' && $isAdmin): ?>
   <?php
     $checks = is_array($data['checks'] ?? null) ? $data['checks'] : ['ok' => true, 'checks' => []];
@@ -512,6 +755,20 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <?php endforeach; ?>
       </ul>
       <div class="ws-small ws-faint">PHP <?= h(PHP_VERSION) ?></div>
+      <?php $tickState = is_array($data['tick_state'] ?? null) ? $data['tick_state'] : []; ?>
+      <div class="ws-small" data-ws-tick-status>
+        <strong>Scheduled work</strong>
+        <?php if (($tickState['last_run'] ?? '') === ''): ?>
+          <span class="ws-faint">has not run yet.</span>
+        <?php else: ?>
+          last ran <?= h(str_replace('T', ' ', substr((string) $tickState['last_run'], 0, 16))) ?> UTC, triggered by <?= h((string) ($tickState['last_trigger'] ?? '')) ?>
+          (<?= (int) ($tickState['last_drafts'] ?? 0) ?> draft(s) published, <?= (int) ($tickState['last_tasks'] ?? 0) ?> plugin task(s) run<?= ($tickState['last_error'] ?? '') !== '' ? '; failed: ' . h((string) $tickState['last_error']) : '' ?>).
+          <?php foreach ((array) ($tickState['runs'] ?? []) as $by => $at): ?>
+            <span class="ws-faint">Last by <?= h((string) $by) ?>: <?= h(str_replace('T', ' ', substr((string) $at, 0, 16))) ?>.</span>
+          <?php endforeach; ?>
+          <?php if (!empty($tickState['next_due'])): ?><span class="ws-faint">Next check after <?= h(gmdate('Y-m-d H:i', (int) $tickState['next_due'])) ?> UTC.</span><?php endif; ?>
+        <?php endif; ?>
+      </div>
     </section>
 
     <section class="ws-card ws-stack">
@@ -577,6 +834,25 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
 
 <?php else: ?>
   <!-- My Account (all authenticated users) -->
+  <?php if (!empty($data['provider_configured'])): ?>
+    <?php $myLink = is_array($data['provider_link'] ?? null) ? $data['provider_link'] : null; ?>
+    <section class="ws-card ws-stack" style="max-width:520px; margin-bottom:16px;" data-ws-provider-link>
+      <h2>Portal account</h2>
+      <?php if ($myLink !== null): ?>
+        <p class="ws-small" style="margin:0;">Linked to <strong><?= h($myLink['name'] !== '' ? $myLink['name'] : $myLink['email']) ?></strong><?= $myLink['email'] !== '' && $myLink['name'] !== '' ? ' (' . h($myLink['email']) . ')' : '' ?> since <?= h(substr($myLink['linked_at'], 0, 10)) ?>. Member-area pages are editable when you are signed in to the portal as this account and it allows editing.</p>
+        <form method="post" action="<?= h($appUrl . '/index.php?action=account-provider-unlink') ?>">
+          <?= $csrfField ?>
+          <button type="submit" class="ws-btn">Unlink portal account</button>
+        </form>
+      <?php else: ?>
+        <p class="ws-small" style="margin:0;">To edit member-area pages, link your portal account: sign in to the portal in this browser, then press the button.</p>
+        <form method="post" action="<?= h($appUrl . '/index.php?action=account-provider-link') ?>">
+          <?= $csrfField ?>
+          <button type="submit" class="ws-btn ws-btn--primary">Link portal account</button>
+        </form>
+      <?php endif; ?>
+    </section>
+  <?php endif; ?>
   <section class="ws-card" style="max-width:520px;">
     <form method="post" action="<?= h($appUrl . '/index.php?action=settings-change-own-password') ?>" class="ws-stack">
       <?= $csrfField ?>

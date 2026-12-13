@@ -34,6 +34,7 @@ final class TemplateRenderer
         private readonly SitePath $paths,
         private readonly string $appBaseUrl,
         private readonly string $siteBaseUrl,
+        private readonly ?\Closure $footerBlock = null,
     ) {}
 
     /**
@@ -308,18 +309,23 @@ final class TemplateRenderer
 
     public function renderPublicBridge(): string
     {
+        $base = rtrim($this->appBaseUrl, '/');
+        $app = $base !== '' ? $base : '/edit';
+        // Page views trigger scheduled work (TICK-1): an external file, so it fits the public CSP ('self').
+        $tick = $this->settings->get('page_view_ticks', true)
+            ? '<script src="' . h($app . '/assets/tick.js') . '" data-tick="' . h($app . '/tick.php') . '" defer data-wysite="tick"></script>'
+            : '';
         if (!$this->settings->get('live_banner', true)) {
-            return '';
+            return $tick;
         }
         $cookie = (string) ($this->settings->get('hint_cookie_name', 'wysite_editor') ?: 'wysite_editor');
-        $base = rtrim($this->appBaseUrl, '/');
-        $jsUrl = ($base !== '' ? $base : '/edit') . '/assets/live-edit-banner.js';
+        $jsUrl = $app . '/assets/live-edit-banner.js';
         // Tiny inline loader: zero network request for ordinary visitors (only loads banner when hint cookie exists!)
         $script = '(function(){if(document.cookie.indexOf("' . $cookie . '=1")===-1)return;'
             . 'var s=document.createElement("script");s.src=' . json_encode($jsUrl, JSON_UNESCAPED_SLASHES) . ';'
             . 's.defer=true;s.dataset.appUrl=' . json_encode($base !== '' ? $base : '/edit', JSON_UNESCAPED_SLASHES) . ';'
             . 'document.head.appendChild(s);})();';
-        return '<script data-wysite="bridge">' . $script . '</script>';
+        return '<script data-wysite="bridge">' . $script . '</script>' . $tick;
     }
 
     private function renderSiteLogo(string $siteName): string
@@ -334,6 +340,10 @@ final class TemplateRenderer
 
     private function renderFooter(string $siteName): string
     {
+        // {{FOOTER}} is where a theme puts the shared footer block (FTR-1).
+        if ($this->footerBlock !== null) {
+            return (string) ($this->footerBlock)();
+        }
         $custom = trim((string) $this->settings->get('footer_html', ''));
         if ($custom !== '') {
             return $custom;

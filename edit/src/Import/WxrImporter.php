@@ -309,6 +309,10 @@ final class WxrImporter
             $st['skipped_existing']++;
             return;
         }
+        if (!$isDraft && !$this->fs->permitsImportWrite($absPath)) {
+            $st['skipped_existing']++;
+            return;
+        }
 
         $body = ContentCleaner::wpautop((string) $it['content']);
         $body = ContentCleaner::stripPodcastPluginBloat($body);

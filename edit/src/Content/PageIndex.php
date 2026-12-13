@@ -30,11 +30,39 @@ final class PageIndex
     /** @var list<array<string, mixed>>|null */
     private ?array $draftsCache = null;
 
+    private ?MemberAreas $areas = null;
+
     public function __construct(
         private readonly Filesystem $fs,
         private readonly SitePath $paths,
         private readonly SettingsStore $settings,
     ) {}
+
+    /** Member areas (PA-1) are listed only through areaPages(): never in all(), allPublicPages() or anything built on them. */
+    public function setMemberAreas(MemberAreas $areas): void
+    {
+        $this->areas = $areas;
+    }
+
+    /**
+     * The pages of one member area, each scanned separately from the site.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function areaPages(string $areaId): array
+    {
+        if ($this->areas === null) {
+            return [];
+        }
+        $out = [];
+        foreach ($this->areas->pages($areaId) as $rel) {
+            $rec = $this->inspectKey(MemberAreas::KEY_PREFIX . $areaId . '/' . $rel);
+            if ($rec !== null) {
+                $out[] = $rec;
+            }
+        }
+        return $out;
+    }
 
     public function invalidate(): void
     {
@@ -74,7 +102,7 @@ final class PageIndex
         }
         return array_values(array_filter(
             $this->publicCache,
-            static fn(array $p): bool => empty($p['is_redirect'])
+            static fn(array $p): bool => empty($p['is_redirect']) && empty($p['area'])
         ));
     }
 
@@ -228,6 +256,9 @@ final class PageIndex
         } catch (\InvalidArgumentException) {
             return null;
         }
+        if (MemberAreas::isAreaKey($norm)) {
+            return $this->inspectFile($abs, $norm, false);
+        }
         return $this->inspectFile($abs, $this->paths->stripDraftPrefix($norm), $this->paths->isDraftPath($norm));
     }
 
@@ -280,11 +311,24 @@ final class PageIndex
         if (!in_array($kind, MarkerCodec::VALID_KINDS, true)) {
             $kind = ($relativePath === 'index.html' || $relativePath === 'index.htm') ? 'home' : 'page';
         }
+        // A member-area page (PA-1): its key is its path; it is served by the membership app at the area's URL.
+        $area = '';
+        if (MemberAreas::isAreaKey($relativePath)) {
+            // Never part of the site's theme, menus or blog: edited in place, in its own look.
+            $area = (string) substr(explode('/', $relativePath, 2)[0], 1);
+            $kind = 'page';
+            $isDraft = false;
+            $excludeTemplate = true;
+            $mode = $mode === 'adopted' ? 'standalone_marked' : $mode;
+            $meta['hashtags'] = '';
+        }
 
         $tags = MarkerCodec::parseHashtags((string) ($meta['hashtags'] ?? ''));
         $urlStyle = (string) $this->settings->get('url_style', 'folder');
         $key = $isDraft ? (SitePath::DRAFT_PREFIX . $relativePath) : $relativePath;
-        $publicUrl = $this->paths->publicUrlForRelative($relativePath, $urlStyle);
+        $publicUrl = $area !== '' && $this->areas !== null
+            ? $this->areas->urlFor($relativePath)
+            : $this->paths->publicUrlForRelative($relativePath, $urlStyle);
 
         return [
             'key' => $key,
@@ -295,7 +339,8 @@ final class PageIndex
             'kind' => $kind,
             'mode' => $mode, // 'adopted' | 'standalone_marked' | 'standalone'
             'is_draft' => $isDraft,
-            'is_unlisted' => strtolower((string) ($meta['visibility'] ?? '')) === PageVisibility::UNLISTED,
+            'is_unlisted' => $area !== '' || strtolower((string) ($meta['visibility'] ?? '')) === PageVisibility::UNLISTED,
+            'area' => $area,
             'is_generated' => ($meta['generated'] ?? '') === 'tag-index',
             'is_redirect' => $redirect !== null,
             'redirect_to' => $redirect ?? '',

@@ -70,6 +70,10 @@ body {
   color: #fcd34d !important;
   font-size: 11.5px !important;
 }
+.ws-bar__lock--page { text-decoration: none !important; margin-left: 4px !important; }
+.ws-bar__lock--page[data-ws-page-lock="full"] { background: rgba(239, 68, 68, 0.22) !important; color: #fca5a5 !important; }
+.ws-bar__btn[aria-disabled="true"] { opacity: 0.45 !important; cursor: not-allowed !important; }
+body.ws-page-readonly .ws-bar__modes .ws-mode-btn:not([data-ws-mode="edit"]) { opacity: 0.4 !important; cursor: not-allowed !important; }
 
 .ws-bar__modes {
   display: inline-flex !important;

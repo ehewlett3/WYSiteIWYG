@@ -124,8 +124,9 @@ function initEditorShell(context) {
     return data;
   }
 
-  async function apiGet(action) {
-    const res = await fetch(`${context.appUrl}/index.php?action=${encodeURIComponent(action)}`, {
+  async function apiGet(action, params = {}) {
+    const query = Object.entries(params).map(([k, v]) => `&${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("");
+    const res = await fetch(`${context.appUrl}/index.php?action=${encodeURIComponent(action)}${query}`, {
       credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
@@ -138,6 +139,7 @@ function initEditorShell(context) {
     const fd = new FormData();
     fd.append("csrf_token", context.csrfToken);
     fd.append("image", file);
+    fd.append("path", context.pageKey); // member-area pages keep their images in the area's own media folder
     const res = await fetch(`${context.appUrl}/index.php?action=upload-image`, {
       method: "POST",
       credentials: "same-origin",
@@ -158,7 +160,7 @@ function initEditorShell(context) {
     return embedsCache;
   };
   const mediaSuggestions = () => {
-    mediaCache ??= apiGet("media-index").then((d) => d?.media || []);
+    mediaCache ??= apiGet("media-index", context.area ? { path: context.pageKey } : {}).then((d) => d?.media || []);
     return mediaCache;
   };
 
@@ -222,8 +224,8 @@ function initEditorShell(context) {
       message: "The site name and logo are shared by every page: set them under Settings → Site.",
     },
     footer: {
-      label: "Site footer · Settings → Site",
-      message: "The footer is shared by every page: edit it under Settings → Site (Footer HTML).",
+      label: "Shared footer · Edit the footer block itself",
+      message: "The footer is a shared block: click its text to edit it (administrators), and the change applies to every page in the theme.",
     },
     heading: {
       label: "Page heading · Double-click the title to rename the page",
@@ -252,6 +254,7 @@ function initEditorShell(context) {
       const blockType = region?.dataset.wsType || "page";
       const propagates = region?.dataset.wsPropagates === "1";
       const readonly = region?.dataset.wsReadonly === "1";
+      const shared = region?.dataset.wsShared === "1";
       return {
         kind: propagates ? "nav-block" : "block",
         scope: propagates ? "nav" : "block",
@@ -262,7 +265,9 @@ function initEditorShell(context) {
         readonly,
         label: propagates
           ? `Shared Navigation (${blockName}) · Updates all adopted pages`
-          : `${region?.dataset.wsLabel || blockName} · Page content`,
+          : shared
+            ? `Shared ${region?.dataset.wsLabel || blockName} · ${readonly ? "Admins only" : "Updates every page in the theme"}`
+            : `${region?.dataset.wsLabel || blockName} · Page content`,
       };
     }
 
@@ -340,7 +345,20 @@ function initEditorShell(context) {
   }
 
   // ---------- Open ProseMirror Editor ----------
+  // A fully locked page opens read-only (LCK-3): every way into editing stops here.
+  const readOnly = Boolean(context.readOnly);
+  function refuseIfReadOnly() {
+    if (!readOnly) return false;
+    toast(context.readOnlyReason || "This page is locked.", "error");
+    return true;
+  }
+  if (readOnly) {
+    document.body.classList.add("ws-page-readonly");
+    toast(context.readOnlyReason || "This page is locked.");
+  }
+
   async function openBlockEditor(blockName, embedElToSelect = null) {
+    if (refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit first.", "error");
       return;
@@ -349,14 +367,17 @@ function initEditorShell(context) {
     const slot = region?.querySelector(`[data-ws-slot="${CSS.escape(blockName)}"]`);
     if (!slot) return;
     if (region?.dataset.wsReadonly === "1") {
-      toast("This raw HTML block can only be edited by an administrator.", "error");
+      toast(region.dataset.wsReadonlyReason || "This block can only be edited by an administrator.", "error");
       return;
     }
 
     const isNav = region?.dataset.wsPropagates === "1";
+    const isSharedSync = region?.dataset.wsSharedPropagates === "1";
     const statusText = isNav
       ? "Shared Navigation — saving propagates to all theme-adopted pages"
-      : `${region?.dataset.wsLabel || blockName} — Ctrl/Cmd+S to save`;
+      : isSharedSync
+        ? `Shared ${region?.dataset.wsLabel || blockName} — saving updates every page in the theme`
+        : `${region?.dataset.wsLabel || blockName} — Ctrl/Cmd+S to save`;
 
     document.body.classList.add("ws-editing-active");
     startLock();
@@ -381,6 +402,9 @@ function initEditorShell(context) {
           context.fileHash = data.hash;
           if (data.menu_propagated > 0) {
             toast(`Saved navigation and propagated to ${data.menu_propagated} adopted page(s).`);
+          } else if (typeof data.shared_propagated === "number") {
+            const locked = data.locked_pages > 0 ? ` ${data.locked_pages} locked page(s) left as they were.` : "";
+            toast(`Saved. Updated ${data.shared_propagated} page(s) and ${data.shared_templates} template(s).${locked}`);
           } else {
             toast("Saved changes.");
           }
@@ -412,6 +436,7 @@ function initEditorShell(context) {
   }
 
   async function openSectionEditor(info) {
+    if (refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit first.", "error");
       return;
@@ -504,6 +529,7 @@ function initEditorShell(context) {
 
   // ---------- Inline page-title editor (adopted pages: the template element holding {{TITLE}}) ----------
   function openTitleEditor(el) {
+    if (refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit first.", "error");
       return;
@@ -660,7 +686,7 @@ function initEditorShell(context) {
   }
 
   // On standalone pages (with zero WYSITE blocks), Edit mode ALSO offers hover-and-click section editing immediately!
-  const inspectorActive = () => !activeInstance && (mode === "select" || (mode === "edit" && !hasBlocks));
+  const inspectorActive = () => !readOnly && !activeInstance && (mode === "select" || (mode === "edit" && !hasBlocks));
 
   document.addEventListener("mousemove", (e) => {
     if (!inspectorActive()) {
@@ -719,6 +745,7 @@ function initEditorShell(context) {
 
   // ---------- Mode Switcher ----------
   function setMode(nextMode) {
+    if (nextMode !== "edit" && refuseIfReadOnly()) return;
     if (activeInstance) {
       toast("Save or cancel your current edit before switching modes.", "error");
       return;

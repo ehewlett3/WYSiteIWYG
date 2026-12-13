@@ -3,3 +3,6 @@
 
 # The installer zip is rebuilt by tools/build-release.php, never merged by hand.
 /dist/*.zip binary
+
+# iCalendar fixtures keep their CRLF line endings, as real feeds have them.
+*.ics -text

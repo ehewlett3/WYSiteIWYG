@@ -85,7 +85,10 @@ final class Registrar
      * Renderer receives `(array $attrs, string $pageRelPath, PluginContext $ctx)` and returns
      * `['html' => string, 'css' => list<string>, 'js' => list<string>]`.
      *
-     * @param array{label: string, insertable?: bool, editPage?: string, listItems?: callable(PluginContext): list<array{id: string, label: string}>} $opts
+     * `alias: true` registers another plugin's embed type (for example a predecessor's), so pages made with it keep
+     * rendering; an alias yields whenever a plugin that registers the type as its own is enabled.
+     *
+     * @param array{label: string, insertable?: bool, editPage?: string, alias?: bool, listItems?: callable(PluginContext): list<array{id: string, label: string}>} $opts
      */
     public function embed(string $type, callable $renderer, array $opts): self
     {
@@ -97,6 +100,7 @@ final class Registrar
             'insertable' => array_key_exists('insertable', $opts) ? (bool) $opts['insertable'] : true,
             'editPage' => (string) ($opts['editPage'] ?? ''),
             'listItems' => $opts['listItems'] ?? null,
+            'alias' => !empty($opts['alias']),
         ];
         return $this;
     }

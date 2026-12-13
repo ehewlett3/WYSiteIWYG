@@ -1,0 +1,18 @@
+/* WYSite Calendar: a plain layout. Selectors use :where(), so any theme rule overrides them. */
+:where(.wysite-agenda) { margin: 0; padding: 0; list-style: none; border-top: 1px solid rgba(127, 127, 127, .3); }
+:where(.wysite-agenda) > li { margin: 0; }
+:where(.wysite-agenda-wrap) [hidden] { display: none !important; }
+:where(.wysite-agenda__day) { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: 1rem; padding: .8rem 0; border-bottom: 1px solid rgba(127, 127, 127, .3); }
+:where(.wysite-agenda__date) { text-align: center; line-height: 1.1; }
+:where(.wysite-agenda__weekday, .wysite-agenda__month) { display: block; font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; }
+:where(.wysite-agenda__num) { display: block; font-size: 1.8rem; }
+:where(.wysite-agenda__events) { margin: 0; padding: 0; list-style: none; }
+:where(.wysite-agenda__events) > li { margin: 0; padding: .25rem 0; }
+:where(.wysite-agenda__time) { display: inline-block; min-width: 5.5rem; font-variant-numeric: tabular-nums; }
+:where(.wysite-agenda__where) { display: block; margin-left: 5.5rem; font-size: .9em; font-style: italic; }
+:where(.wysite-agenda__updated) { margin-top: .75rem; font-size: .85em; text-align: right; }
+@media (max-width: 30rem) {
+  :where(.wysite-agenda__day) { grid-template-columns: 3.5rem minmax(0, 1fr); }
+  :where(.wysite-agenda__time) { display: block; min-width: 0; }
+  :where(.wysite-agenda__where) { margin-left: 0; }
+}

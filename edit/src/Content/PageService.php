@@ -18,6 +18,7 @@ use WYSite\Storage\Backups;
 use WYSite\Storage\Filesystem;
 use WYSite\Storage\SettingsStore;
 use WYSite\Storage\SitePath;
+use WYSite\Themes\ThemeContext;
 use function WYSite\h;
 
 /**
@@ -41,7 +42,101 @@ final class PageService
         private readonly BlogService $blog,
         private readonly Backups $backups,
         private readonly string $siteBaseUrl,
+        private readonly ?SharedBlocks $shared = null,
     ) {}
+
+    private ?MemberAreas $areas = null;
+    private ?ThemeContext $themes = null;
+
+    /** Area themes (THM-A): pages in a theme area render from that theme's templates and stylesheet. */
+    public function setThemeContext(ThemeContext $themes): void
+    {
+        $this->themes = $themes;
+    }
+
+    /** The templates folder a page renders from (the site's, unless it lies in a theme area). */
+    public function templatesDirFor(?string $pageKey, string $kind = 'page'): string
+    {
+        return $this->themes?->templatesDirFor($pageKey, $kind) ?? ($this->paths->editPath() . '/templates');
+    }
+
+    /**
+     * Render-context entries for a page in a theme area: its theme's stylesheet and asset base. Site pages get
+     * none, so they render exactly as before.
+     *
+     * @return array<string, string>
+     */
+    private function themeRenderCtx(?string $pageKey, string $kind): array
+    {
+        $ctx = $this->themes?->forPage($pageKey, $kind);
+        if ($ctx === null || $ctx['area'] === '') {
+            return [];
+        }
+        return ['theme_css_href' => $ctx['css_href'], 'theme_asset_base' => '/assets/theme/' . $ctx['theme'] . '/'];
+    }
+
+    public function setMemberAreas(MemberAreas $areas): void
+    {
+        $this->areas = $areas;
+    }
+
+    /** Operations that only make sense on site pages (themes, menus, URLs, drafts) refuse member-area pages. */
+    private static function assertSitePage(string $pageKey, string $what): void
+    {
+        if (MemberAreas::isAreaKey($pageKey)) {
+            throw new InvalidArgumentException($what . " isn't available for member-area pages: they keep their own look and live in the area's folder.");
+        }
+    }
+
+    /**
+     * A new page in a member area (PA-4): a copy of the area's _template.html with its title set ({{TITLE}}
+     * placeholders, else the <title> element). The path is relative to the area; folders are created as needed.
+     *
+     * @return array<string, mixed> the new page
+     */
+    public function createAreaPage(string $areaId, string $path, string $title): array
+    {
+        if ($this->areas === null || ($area = $this->areas->get($areaId)) === null) {
+            throw new InvalidArgumentException('Unknown member area: ' . $areaId);
+        }
+        $title = trim(preg_replace('/\s+/u', ' ', $title) ?? $title);
+        if ($title === '' || mb_strlen($title) > 300) {
+            throw new InvalidArgumentException('Give the page a title (300 characters at most).');
+        }
+        $path = trim($path);
+        if ($path === '') {
+            $path = SitePath::slugifySegment($title);
+        }
+        if (!preg_match('/\.html?$/i', $path)) {
+            $path = implode('/', array_map(static fn(string $s): string => SitePath::slugifySegment($s), explode('/', trim($path, '/')))) . '.html';
+        }
+        $rel = MemberAreas::normalizeRelative($path);
+        $template = $this->areas->templatePath($areaId);
+        if ($template === null) {
+            throw new RuntimeException('New pages in "' . $area['label'] . '" are copied from ' . $area['dir'] . '/' . MemberAreas::TEMPLATE . ', which does not exist. Ask whoever runs the area to add one.');
+        }
+        if (!is_writable($area['dir'])) {
+            throw new RuntimeException('WYSite cannot write to ' . $area['dir'] . '. Ask whoever runs the server to let the web server\'s user write to that folder.');
+        }
+        $key = MemberAreas::KEY_PREFIX . $areaId . '/' . $rel;
+        $abs = $this->areas->resolveInArea($area, $rel, false);
+        if (file_exists($abs)) {
+            throw new InvalidArgumentException('A page already exists at ' . $rel . '.');
+        }
+        $html = (string) file_get_contents($template);
+        $safe = h($title);
+        if (str_contains($html, '{{TITLE}}')) {
+            $html = str_replace('{{TITLE}}', $safe, $html);
+        } elseif (preg_match('/<title\b[^>]*>.*?<\/title>/si', $html)) {
+            $html = preg_replace('/<title\b[^>]*>.*?<\/title>/si', '<title>' . $safe . '</title>', $html, 1) ?? $html;
+        }
+        $dir = dirname($abs);
+        if (!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) {
+            throw new RuntimeException('WYSite cannot create the folder ' . $dir . '.');
+        }
+        $this->fs->writeSitePage($abs, $html, false);
+        return $this->readPage($key);
+    }
 
     /** @return array<string, mixed> */
     public function readPage(string $pageKey): array
@@ -116,12 +211,16 @@ final class PageService
         if (is_file($targetAbs) && empty($input['overwrite']) && !self::isRedirectStub($targetAbs) && !$replacesPostList) {
             throw new RuntimeException('A page already exists at "' . $relPath . '".');
         }
+        $this->fs->assertPagePermits($targetAbs, 'edit');
+        if (is_file($targetAbs) && !empty($input['overwrite'])) {
+            $this->fs->assertPagePermits($targetAbs, 'import-overwrite');
+        }
         if (!$isDraft && $tags !== []) {
             $this->blog->assertTagsDoNotCollide($tags, $relPath);
         }
 
-        $templateHtml = $this->loadActiveTemplate($kind);
-        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), $relPath);
+        $templateHtml = $this->loadActiveTemplate($kind, $relPath);
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml($this->templatesDirFor($relPath, $kind)), $relPath);
         $meta = [];
         if ($isDraft) {
             $meta['status'] = 'draft';
@@ -151,7 +250,7 @@ final class PageService
             ],
             'blog_post_content' => $bodyHtml,
             'meta' => $meta,
-        ]);
+        ] + $this->themeRenderCtx($relPath, $kind));
 
         $this->fs->writeSitePage($targetAbs, $html);
         if ($replacesPostList && $this->settings->get('home_shows_posts', false)) {
@@ -185,6 +284,7 @@ final class PageService
         bool $isAdmin
     ): array {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page was modified by someone else since you opened it. Reload to see the latest version.');
         }
@@ -214,9 +314,28 @@ final class PageService
 
         $menuPropagated = 0;
 
+        // Shared blocks (FTR-1): admins only; on an adopted page the edit goes to every page in the theme.
+        if (SharedBlocks::isShared($targetBlock)) {
+            if (!$isAdmin) {
+                throw new RuntimeException('Only administrators may edit the shared "' . $targetBlock['label'] . '" block: it appears on every page.');
+            }
+            if (($page['mode'] ?? '') === 'adopted' && $this->shared !== null) {
+                $sync = $this->shared->sync($blockName, $cleanHtml, true, true, $this->templatesDirFor($pageKey, (string) $page['kind']));
+                $reloaded = $this->readPage($pageKey);
+                return [
+                    'ok' => true,
+                    'hash' => $reloaded['hash'],
+                    'menu_propagated' => 0,
+                    'shared_propagated' => $sync['updated_pages'],
+                    'shared_templates' => $sync['updated_templates'],
+                    'locked_pages' => $sync['locked_pages'],
+                ];
+            }
+        }
+
         // Shared Navigation Propagation on theme-adopted pages!
         if (($targetBlock['type'] === 'menu' || $blockName === 'main-menu') && ($page['mode'] ?? '') === 'adopted') {
-            $sync = $this->navigation->syncMenu($cleanHtml);
+            $sync = $this->navigation->syncMenu($cleanHtml, $this->templatesDirFor($pageKey, (string) $page['kind']));
             $menuPropagated = $sync['updated_pages'];
             $reloaded = $this->readPage($pageKey);
             return [
@@ -233,8 +352,8 @@ final class PageService
 
         $updated = HtmlSplicer::applyOptionalSlots($updated);
 
-        // Link wysite-components.css if section styles were pasted
-        if (str_contains($updated, 'wy-c-')
+        // Link wysite-components.css if section styles were pasted (site pages: the file is in the site's assets)
+        if (empty($page['area']) && str_contains($updated, 'wy-c-')
             && !str_contains($updated, 'wysite-components.css')
             && is_file($this->paths->rootPath() . '/assets/wysite-components.css')
             && stripos($updated, '</head>') !== false
@@ -252,7 +371,7 @@ final class PageService
         $written = $this->fs->writeSitePage((string) $page['abs_path'], $updated);
 
         // Refresh blog/RSS excerpts if a published post body changed
-        if (!$page['is_draft'] && ($page['kind'] === 'blog-post' || ($page['tags'] ?? []) !== [])) {
+        if (empty($page['area']) && !$page['is_draft'] && ($page['kind'] === 'blog-post' || ($page['tags'] ?? []) !== [])) {
             $this->blog->rebuildAll();
         }
 
@@ -298,6 +417,7 @@ final class PageService
     public function saveTitle(string $pageKey, string $title, ?string $baseHash): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
         }
@@ -331,7 +451,7 @@ final class PageService
     {
         self::assertBlocksPreserved($before, $after);
         if (self::templateTokens($before) !== self::templateTokens($after)) {
-            throw new RuntimeException('This part of the theme shows per-page or site-wide values (page title, page content, logo, footer…), so editing it here would copy this page\'s values onto every adopted page. Edit the title in Page details, content in its blocks, and site name/footer in Settings — or select a smaller element that holds only fixed theme text.');
+            throw new RuntimeException('This part of the theme shows per-page or site-wide values (page title, page content, logo…), so editing it here would copy this page\'s values onto every adopted page. Edit the title in Page details, content in its blocks, the footer in its own block, and the site name in Settings — or select a smaller element that holds only fixed theme text.');
         }
     }
 
@@ -357,6 +477,7 @@ final class PageService
         $outer = !empty($payload['outer']);
 
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
         }
@@ -366,7 +487,7 @@ final class PageService
 
         // Case 1: Editing shared nav on an adopted page -> propagates to ALL adopted pages!
         if ($scope === 'nav' && ($page['mode'] ?? '') === 'adopted') {
-            $sync = $this->navigation->syncMenu($cleanHtml);
+            $sync = $this->navigation->syncMenu($cleanHtml, $this->templatesDirFor($pageKey, (string) $page['kind']));
             $reloaded = $this->readPage($pageKey);
             return [
                 'ok' => true,
@@ -387,7 +508,7 @@ final class PageService
             $targetTag = strtolower(trim((string) ($payload['tag'] ?? '')));
 
             $kind = (string) $page['kind'];
-            $tplFile = $this->activeTemplatePath($kind);
+            $tplFile = $this->activeTemplatePath($kind, $pageKey);
             if (!is_file($tplFile)) {
                 throw new RuntimeException('Active template file not found for kind "' . $kind . '".');
             }
@@ -418,7 +539,7 @@ final class PageService
             // When editing a shared header / nav / footer across all adopted pages,
             // also splice matching semantic landmark in sibling active templates!
             if ($propagateAll && in_array($targetTag, ['header', 'nav', 'footer'], true)) {
-                $templatesDir = $this->paths->editPath() . '/templates';
+                $templatesDir = dirname($tplFile);
                 foreach (['home' => 'home.html', 'page' => 'page.html', 'blog-post' => 'blog-post.html', 'blog' => 'blog-index.html'] as $sibKind => $fname) {
                     $sibFile = $templatesDir . '/' . $fname;
                     if ($sibFile === $tplFile || !is_file($sibFile)) {
@@ -445,7 +566,7 @@ final class PageService
                 }
             }
 
-            $rebuilt = $this->rebuildAdoptedPages(array_values(array_unique($affectedKinds)));
+            $rebuilt = $this->rebuildAdoptedPages(array_values(array_unique($affectedKinds)), dirname($tplFile));
             $reloaded = $this->readPage($pageKey);
 
             return [
@@ -526,6 +647,12 @@ final class PageService
     public function saveMetadata(string $pageKey, array $input, bool $isAdmin): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
+        if (!empty($page['area'])) {
+            // Member-area pages: only the title (and the editor's own fields); no theme, menu, tags or blog.
+            $input = array_intersect_key($input, array_flip(['title', 'excerpt', 'author', 'image', 'date']))
+                + ['kind' => 'page', 'hashtags' => '', 'exclude_template' => true, 'visibility' => PageVisibility::UNLISTED];
+        }
         $oldMeta = $page['meta'];
         $wasUnlisted = PageVisibility::isUnlisted($page);
 
@@ -598,6 +725,10 @@ final class PageService
             $this->fs->writeSitePage((string) $page['abs_path'], $html);
         }
 
+        if (!empty($page['area'])) {
+            return $this->readPage($pageKey);
+        }
+
         // Remove from menu once when transitioning Public -> Unlisted
         if (!$wasUnlisted && $visibility === PageVisibility::UNLISTED && !$page['is_draft']) {
             $this->navigation->removeLink($page['url']);
@@ -624,6 +755,7 @@ final class PageService
         if (is_file($publicAbs)) {
             throw new RuntimeException('Cannot publish: "' . $publicRel . '" already exists publicly.');
         }
+        $this->fs->assertPagePermits($publicAbs, 'edit');
         if ($page['tags'] !== []) {
             $this->blog->assertTagsDoNotCollide($page['tags'], $publicRel);
         }
@@ -650,10 +782,12 @@ final class PageService
      */
     public function unpublishPage(string $publicKey): array
     {
+        self::assertSitePage($publicKey, 'Unpublishing');
         if ($this->paths->isDraftPath($publicKey)) {
             throw new InvalidArgumentException('Page is already a draft.');
         }
         $page = $this->readPage($publicKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'delete');
         $draftKey = $this->paths->toDraftPath($page['path']);
         $draftAbs = $this->paths->resolvePage($draftKey, false);
 
@@ -684,6 +818,9 @@ final class PageService
                 continue;
             }
             if (substr($at, 0, 10) <= $today) {
+                if (!$this->fs->permitsPage($this->paths->resolvePage((string) $draft['path'], false), 'edit')) {
+                    continue;
+                }
                 try {
                     $this->publishDraft((string) $draft['key']);
                     $published[] = (string) $draft['path'];
@@ -693,6 +830,24 @@ final class PageService
             }
         }
         return $published;
+    }
+
+    /** When the next scheduled draft falls due (UTC midnight of its date, as publishDueDrafts reads it), or null. */
+    public function nextDraftDue(): ?int
+    {
+        $today = gmdate('Y-m-d');
+        $next = null;
+        foreach ($this->index->allDrafts() as $draft) {
+            $at = trim((string) ($draft['publish_at'] ?? ''));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}/', $at) || substr($at, 0, 10) <= $today) {
+                continue;
+            }
+            $ts = strtotime(substr($at, 0, 10) . 'T00:00:00Z');
+            if ($ts !== false) {
+                $next = $next === null ? $ts : min($next, $ts);
+            }
+        }
+        return $next;
     }
 
     /**
@@ -705,6 +860,7 @@ final class PageService
      */
     public function movePage(string $pageKey, string $newSlug, bool $rebuild = true, ?string $urlStyle = null): array
     {
+        self::assertSitePage($pageKey, 'Moving');
         $page = $this->readPage($pageKey);
         $urlStyle ??= (string) $this->settings->get('url_style', 'folder');
         $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
@@ -717,6 +873,8 @@ final class PageService
         if (is_file($newAbs) && !self::isRedirectStub($newAbs)) {
             throw new RuntimeException('Destination "' . $newRel . '" already exists.');
         }
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'move');
+        $this->fs->assertPagePermits($newAbs, 'edit');
 
         $oldUrl = $page['url'];
         $newUrl = $this->paths->publicUrlForRelative($newRel, $urlStyle);
@@ -780,6 +938,7 @@ final class PageService
 
     public function duplicatePage(string $pageKey, string $newSlug): array
     {
+        self::assertSitePage($pageKey, 'Duplicating');
         $page = $this->readPage($pageKey);
         $urlStyle = (string) $this->settings->get('url_style', 'folder');
         $newRel = $this->paths->relativeForSlug($newSlug, $urlStyle);
@@ -788,6 +947,7 @@ final class PageService
         if (is_file($newAbs)) {
             throw new RuntimeException('Destination "' . $newRel . '" already exists.');
         }
+        $this->fs->assertPagePermits($newAbs, 'edit');
 
         $meta = $page['meta'];
         $meta['title'] = $page['title'] . ' (Copy)';
@@ -808,8 +968,9 @@ final class PageService
     public function deletePage(string $pageKey): void
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'delete');
         $this->fs->deleteSitePage((string) $page['abs_path']);
-        if (!$page['is_draft']) {
+        if (!$page['is_draft'] && empty($page['area'])) {
             $this->navigation->removeLink($page['url']);
             $this->blog->rebuildAll();
         }
@@ -822,6 +983,7 @@ final class PageService
     public function adoptPageInPlace(string $pageKey, ?string $contentSelector = null): array
     {
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'adopt-in-place');
         $html = $page['html'];
 
         $meta = $page['meta'];
@@ -858,7 +1020,9 @@ final class PageService
         ?string $forceKind = null,
         bool $cleanMarkup = false
     ): array {
+        self::assertSitePage($pageKey, 'Adopting into the theme');
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'adopt-theme');
         $dom = HtmlParser::parseDocument($page['html']);
 
         // Extract content
@@ -893,8 +1057,8 @@ final class PageService
         // Avoid duplicate H1 when the theme template renders {{TITLE}} in an <h1>
         $bodyHtml = $this->stripLeadingDuplicateH1($bodyHtml, $title);
 
-        $templateHtml = $this->loadActiveTemplate($kind);
-        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml(), $page['path']);
+        $templateHtml = $this->loadActiveTemplate($kind, (string) $page['key']);
+        $menuHtml = $this->navigation->renderForPage($this->navigation->currentMenuHtml($this->templatesDirFor((string) $page['key'], $kind)), $page['path']);
         $meta = $page['meta'];
         unset($meta['exclude_template']);
 
@@ -913,7 +1077,7 @@ final class PageService
             ],
             'blog_post_content' => $bodyHtml,
             'meta' => $meta,
-        ]);
+        ] + $this->themeRenderCtx((string) $page['key'], $kind));
 
         $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
         return $this->readPage($pageKey);
@@ -924,7 +1088,9 @@ final class PageService
      */
     public function detachFromTheme(string $pageKey): array
     {
+        self::assertSitePage($pageKey, 'Detaching from the theme');
         $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         $meta = $page['meta'];
         $meta['exclude_template'] = '1';
         $html = MarkerCodec::writeMeta($page['html'], $meta);
@@ -938,12 +1104,19 @@ final class PageService
      *
      * @param list<string>|null $onlyKinds
      */
-    public function rebuildAdoptedPages(?array $onlyKinds = null): int
+    public function rebuildAdoptedPages(?array $onlyKinds = null, ?string $templatesDir = null): int
     {
         $count = 0;
-        $this->fs->withoutRevisions(function () use ($onlyKinds, &$count): void {
+        $this->fs->withoutRevisions(function () use ($onlyKinds, $templatesDir, &$count): void {
             foreach ($this->index->adoptedPages(true, false) as $summary) {
                 if ($onlyKinds !== null && !in_array($summary['kind'], $onlyKinds, true)) {
+                    continue;
+                }
+                // Only the pages of one theme, when a theme's templates changed (THM-A)
+                if ($templatesDir !== null && $this->templatesDirFor((string) $summary['key'], (string) $summary['kind']) !== $templatesDir) {
+                    continue;
+                }
+                if (!$this->fs->permitsPage((string) $summary['abs_path'], 'rebuild')) {
                     continue;
                 }
                 $page = $this->readPage((string) $summary['key']);
@@ -951,7 +1124,8 @@ final class PageService
                 $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
                 $count++;
             }
-            if ($onlyKinds === null || in_array('blog', $onlyKinds, true)) {
+            if (($onlyKinds === null || in_array('blog', $onlyKinds, true))
+                && ($templatesDir === null || $templatesDir === $this->templatesDirFor(null))) {
                 $this->blog->rebuildAll();
             }
         });
@@ -980,6 +1154,9 @@ final class PageService
                 $cursor++;
                 try {
                     $page = $this->readPage($key);
+                    if (!$this->fs->permitsPage((string) $page['abs_path'], 'rebuild')) {
+                        continue;
+                    }
                     $rendered = $this->renderExistingPageFromTemplate($page, $page['meta'], $page['kind'], $page['tags']);
                     $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
                     $rebuilt++;
@@ -1008,13 +1185,14 @@ final class PageService
         ?string $overrideAssetBase = null,
         bool $skipCsp = false
     ): string {
-        $templateHtml = $overrideTemplateHtml ?? $this->loadActiveTemplate($kind);
+        $templateHtml = $overrideTemplateHtml ?? $this->loadActiveTemplate($kind, (string) ($page['key'] ?? ''));
         $contentBlocks = [];
         $blogPostParts = [];
         $blogIndexContent = '';
 
         foreach ((array) ($page['blocks'] ?? []) as $b) {
-            if ($b['type'] === 'menu' || $b['name'] === 'main-menu') {
+            // The menu and shared blocks (the footer…) come from the template, not from the page.
+            if ($b['type'] === 'menu' || $b['name'] === 'main-menu' || SharedBlocks::isShared($b)) {
                 continue;
             }
             if ($b['name'] === 'blog-index-content') {
@@ -1060,6 +1238,9 @@ final class PageService
         if (str_contains($templateHtml, '{{BLOG_ITEMS}}')) {
             $ctx['blog_items'] = $this->blog->renderPostCards($this->index->listedBlogPosts());
         }
+        if ($overrideTemplateHtml === null) {
+            $ctx = $this->themeRenderCtx((string) ($page['key'] ?? ''), $kind) + $ctx;
+        }
         if ($overrideCssHref !== null) {
             $ctx['theme_css_href'] = $overrideCssHref;
         }
@@ -1100,6 +1281,9 @@ final class PageService
         $none = ['old_url' => '', 'new_url' => ''];
         if (is_file($this->paths->rootPath() . '/' . $targetRel)) {
             return ['moved' => false, 'detail' => 'Skipped ' . $rel . ' (' . $targetRel . ' already exists)'] + $none;
+        }
+        if (!$this->fs->permitsPage($this->paths->rootPath() . '/' . $rel, 'move')) {
+            return ['moved' => false, 'detail' => 'Skipped ' . $rel . ' (locked)'] + $none;
         }
         try {
             $this->movePage($rel, $stem, false, 'folder');
@@ -1222,9 +1406,10 @@ final class PageService
             . "</body>\n</html>\n";
     }
 
-    public function activeTemplatePath(string $kind): string
+    /** The active template of a kind: the site theme's, or (given a page key in a theme area) that theme's. */
+    public function activeTemplatePath(string $kind, ?string $pageKey = null): string
     {
-        $dir = $this->paths->editPath() . '/templates';
+        $dir = $this->templatesDirFor($pageKey, $kind);
         $map = [
             'home' => $dir . '/home.html',
             'page' => $dir . '/page.html',
@@ -1237,9 +1422,9 @@ final class PageService
         return $map[$kind] ?? $map['page'];
     }
 
-    public function loadActiveTemplate(string $kind): string
+    public function loadActiveTemplate(string $kind, ?string $pageKey = null): string
     {
-        $file = $this->activeTemplatePath($kind);
+        $file = $this->activeTemplatePath($kind, $pageKey !== '' ? $pageKey : null);
         if (is_file($file)) {
             $raw = @file_get_contents($file);
             if (is_string($raw) && trim($raw) !== '') {

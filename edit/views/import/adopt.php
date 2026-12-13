@@ -14,6 +14,7 @@ $themes = is_array($data['themes'] ?? null) ? $data['themes'] : [];
 $activeThemeId = (string) ($data['active_theme_id'] ?? 'editorial');
 $preselectPath = trim((string) ($data['preselect_path'] ?? ''));
 $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
+$retiredDate = substr((string) ($data['retired_at'] ?? ''), 0, 10);
 $clusters = is_array($map['clusters'] ?? null) ? $map['clusters'] : [];
 $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
 ?>
@@ -109,7 +110,7 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
 
   <!-- Select Pages & Adoption Mode -->
   <section class="ws-card">
-    <form method="post" action="<?= h($appUrl . '/index.php?action=adopt-start') ?>" class="ws-stack">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=adopt-start') ?>" class="ws-stack" data-ws-confirm="Adopt the selected pages? A backup is taken first, but adopting into a theme replaces each page's own layout.">
       <?= $csrfField ?>
       <div class="ws-card__head" style="margin-bottom:0;">
         <h2>Choose Pages &amp; Adoption Mode</h2>
@@ -165,8 +166,8 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
         <table class="ws-table">
           <thead>
             <tr>
-              <th style="width:36px;"><input type="checkbox" data-ws-check-all=".ws-adopt-cb" <?= $preselectPath === '' ? 'checked' : '' ?> aria-label="Select all standalone pages"></th>
-              <th>Page</th>
+              <th style="width:36px;"><input type="checkbox" data-ws-check-all=".ws-adopt-cb" aria-label="Select all standalone pages"></th>
+              <th>Page <span class="ws-small ws-faint">(<?= count($standalone) ?> standalone; tick the box on the left to choose them all)</span></th>
               <th>File Path</th>
               <th>URL</th>
             </tr>
@@ -175,7 +176,8 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
             <?php foreach ($standalone as $p): ?>
               <?php
                 $pPath = (string) $p['path'];
-                $checked = $preselectPath === '' || $preselectPath === $pPath;
+                // ADP-0: nothing is pre-selected except a page the editor came from.
+                $checked = $preselectPath !== '' && $preselectPath === $pPath;
               ?>
               <tr>
                 <td><input type="checkbox" class="ws-adopt-cb" name="paths[]" value="<?= h($pPath) ?>" <?= $checked ? 'checked' : '' ?>></td>
@@ -188,6 +190,12 @@ $identity = is_array($map['identity'] ?? null) ? $map['identity'] : [];
         </table>
       </div>
 
+      <?php if ($retiredDate !== ''): ?>
+        <label class="ws-field">
+          <span>Bulk adoption was retired with Import (<?= h($retiredDate) ?>). To adopt more than one page at once, type <code><?= h(\WYSite\Import\ImportRetirement::CONFIRM_WORD) ?></code></span>
+          <input type="text" name="confirm_import" autocomplete="off">
+        </label>
+      <?php endif; ?>
       <div class="ws-row">
         <button type="submit" class="ws-btn ws-btn--primary">Adopt Selected Pages</button>
         <span class="ws-small ws-faint">A full backup snapshot is automatically created before modifying any file.</span>

@@ -40,6 +40,7 @@ final class ThemesController
                 'standalone_pages' => $app->pageIndex()->standalonePages(),
                 'adopted_count' => count($app->pageIndex()->adoptedPages(true, false)),
                 'active_job_id' => trim($req->queryString('job')),
+                'area_themes' => $app->themeContext()->areas(),
             ], $user, 'themes', 'Themes — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'admin']);
 
@@ -84,6 +85,9 @@ final class ThemesController
                 $app->settings()->saveThemeVariables($themeId, $clean);
                 if ($themeId === $app->themes()->activeThemeId()) {
                     $app->themes()->publishStylesheet($themeId, $theme);
+                }
+                if (in_array($themeId, $app->themeContext()->areaThemes(), true)) {
+                    $app->themes()->publishStylesheet($themeId, $theme, ltrim(\WYSite\Themes\ThemeContext::cssHrefForTheme($themeId), '/'));
                 }
                 Flash::success('Saved theme customization (updated /assets/site.css).');
             } catch (\Throwable $e) {
@@ -192,6 +196,30 @@ final class ThemesController
                 Flash::error($e->getMessage());
             }
             return Response::redirect($app->appUrl() . '/index.php?action=themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        // Area themes (THM-A): a folder of the site uses another theme. Saving publishes and re-renders.
+        $router->add('theme-areas-save', static function (Request $req, ?array $user) use ($app): Response {
+            $rows = $req->input('areas', []);
+            $raw = [];
+            foreach (is_array($rows) ? $rows : [] as $row) {
+                if (is_array($row) && trim((string) ($row['path'] ?? '')) !== '' && empty($row['remove'])) {
+                    $raw[] = ['path' => (string) $row['path'], 'theme' => trim((string) ($row['theme'] ?? ''))];
+                }
+            }
+            $check = \WYSite\Themes\ThemeContext::validate($raw, array_keys($app->themes()->listThemes()), $app->themes()->activeThemeId());
+            if ($check['errors'] !== []) {
+                Flash::error('Not saved. ' . implode(' ', $check['errors']));
+                return Response::redirect($app->appUrl() . '/index.php?action=themes#ws-area-themes');
+            }
+            try {
+                $res = $app->themes()->applyAreaThemes($check['areas'], $app->themeContext());
+                $app->audit()->record($user['username'], 'theme-areas-save', 'area themes', ['areas' => $check['areas'], 'backup_id' => $res['backup_id']], $req->clientIp());
+                Flash::success('Saved ' . count($check['areas']) . ' area theme(s); re-rendered ' . $res['pages_updated'] . ' page(s). Backup ' . $res['backup_id'] . '.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=themes#ws-area-themes');
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('theme-delete', static function (Request $req, ?array $user) use ($app): Response {

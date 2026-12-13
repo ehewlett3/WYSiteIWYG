@@ -20,6 +20,9 @@ final class Backups
 
     private readonly string $backupsDir;
 
+    /** @var (\Closure(): array<string, string>)|null member-area pages: "@area/page.html" => absolute path */
+    private ?\Closure $areaPages = null;
+
     public function __construct(
         private readonly Filesystem $fs,
         private readonly SitePath $paths,
@@ -27,6 +30,12 @@ final class Backups
         private readonly int $maxBackups = 10,
     ) {
         $this->backupsDir = rtrim($storageDir, '/') . '/backups';
+    }
+
+    /** Backups include member-area pages (PA-4), stored under their keys and restored into their areas. */
+    public function setAreaPages(\Closure $areaPages): void
+    {
+        $this->areaPages = $areaPages;
     }
 
     public function create(string $label = 'snapshot'): string
@@ -198,11 +207,24 @@ final class Backups
             $this->collectHtmlFiles($root, '', $entries);
         }
 
+        if ($this->areaPages !== null) {
+            foreach (($this->areaPages)() as $key => $abs) {
+                $entries[$key] = $abs;
+            }
+        }
+
         // Active templates
         $templatesDir = $this->paths->editPath() . '/templates';
         if (is_dir($templatesDir)) {
             foreach (glob($templatesDir . '/*.html') ?: [] as $tpl) {
                 $entries['edit/templates/' . basename($tpl)] = $tpl;
+            }
+            // Area themes' active templates (THM-A)
+            foreach (glob($templatesDir . '/*/*.html') ?: [] as $tpl) {
+                $theme = basename(dirname($tpl));
+                if (preg_match('/^[a-z0-9-]+$/', $theme) && !is_link(dirname($tpl))) {
+                    $entries['edit/templates/' . $theme . '/' . basename($tpl)] = $tpl;
+                }
             }
         }
 
@@ -261,7 +283,7 @@ final class Backups
         if ($arcName === '' || str_contains($arcName, '..') || str_contains($arcName, "\0")) {
             return false;
         }
-        if (str_starts_with($arcName, 'edit/templates/') && preg_match('#^edit/templates/[a-z0-9-]+\.html$#', $arcName)) {
+        if (str_starts_with($arcName, 'edit/templates/') && preg_match('#^edit/templates/(?:[a-z0-9-]+/)?[a-z0-9-]+\.html$#', $arcName)) {
             $dest = $this->paths->editPath() . '/' . substr($arcName, 5);
             $this->fs->atomicWrite($dest, $contents);
             return true;

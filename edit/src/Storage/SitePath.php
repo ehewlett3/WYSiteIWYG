@@ -16,6 +16,8 @@ final class SitePath
     private readonly string $rootReal;
     private readonly string $editReal;
     private readonly string $draftsDir;
+    /** @var (\Closure(): ?\WYSite\Content\MemberAreas)|null */
+    private ?\Closure $areas = null;
 
     public function __construct(
         private readonly string $rootPath,
@@ -26,6 +28,30 @@ final class SitePath
         $this->rootReal = $rootReal !== false ? rtrim(str_replace('\\', '/', $rootReal), '/') : rtrim(str_replace('\\', '/', $rootPath), '/');
         $this->editReal = $editReal !== false ? rtrim(str_replace('\\', '/', $editReal), '/') : rtrim(str_replace('\\', '/', $editPath), '/');
         $this->draftsDir = $this->editReal . '/storage/drafts';
+    }
+
+    /**
+     * Member-area keys (`@area/page.html`, PA-1) resolve through MemberAreas, inside the area's own folder.
+     *
+     * @param \Closure(): ?\WYSite\Content\MemberAreas $areas
+     */
+    public function setMemberAreas(\Closure $areas): void
+    {
+        $this->areas = $areas;
+    }
+
+    public function isAreaKey(string $path): bool
+    {
+        return \WYSite\Content\MemberAreas::isAreaKey($path);
+    }
+
+    private function memberAreas(): \WYSite\Content\MemberAreas
+    {
+        $areas = $this->areas !== null ? ($this->areas)() : null;
+        if ($areas === null) {
+            throw new InvalidArgumentException('Member areas are not configured.');
+        }
+        return $areas;
     }
 
     public function rootPath(): string
@@ -122,6 +148,9 @@ final class SitePath
      */
     public function normalizePageKey(string $path): string
     {
+        if ($this->isAreaKey($path)) {
+            return $this->memberAreas()->normalizeKey($path);
+        }
         if ($this->isDraftPath($path)) {
             return self::DRAFT_PREFIX . $this->normalizeRelative($this->stripDraftPrefix($path));
         }
@@ -133,6 +162,9 @@ final class SitePath
      */
     public function resolvePage(string $path, bool $mustExist = true): string
     {
+        if ($this->isAreaKey($path)) {
+            return $this->memberAreas()->resolve($path, $mustExist);
+        }
         if ($this->isDraftPath($path)) {
             return $this->resolveDraft($this->stripDraftPrefix($path), $mustExist);
         }

@@ -108,6 +108,28 @@ or in PHP-FPM / systemd:
 UMask=0002
 ```
 
+## Member Areas: File Permissions
+
+Member-area folders (see `edit/docs/member-areas.md`) live **outside** the public web root and are served by
+your membership app. WYSite writes pages, new pages and uploaded images there as the PHP user that runs it, and
+it never changes ownership or modes. So:
+
+- Give the PHP user write access to each area folder, typically through a group shared with the membership app.
+  Make the folder setgid (`chmod g+ws`) and run PHP with `UMask=0002` (or `SetEnv WYSITE_FILE_MODE 0664`).
+  New files then stay group-writable for both programs.
+- The membership app needs read access, plus write access if it also changes these files.
+- Don't put symlinks in an area: WYSite refuses paths through them.
+- If WYSite can't write to an area, the Member areas screen names the folder and does nothing else.
+
+The provider endpoints are called from the server through WYSite's SSRF guard, so their addresses must resolve to
+public IP addresses, not loopback or private ones. Calling your own public hostname is fine.
+
+## Area Themes: Files
+
+A folder with its own theme (Themes → Area themes) gets its active templates in `edit/templates/<theme>/` and its
+stylesheet in `/assets/site-<theme>.css`, beside the site's `edit/templates/*.html` and `/assets/site.css`. Both
+are created and removed by WYSite and are included in backups; nothing needs configuring.
+
 ## First-Run Setup Gate
 
 When no users exist, `/edit/` opens the initial installer for **30 minutes** after `edit/index.php` was uploaded/unpacked (its file change time).
@@ -118,7 +140,12 @@ If that window has closed, unlock installation safely using either:
 
 ## Optional Cron Job (Scheduled Publishing & Plugin Schedules)
 
-WYSite lazily runs scheduled publishing when you open the Studio, or you can run it automatically every 5 minutes via cron:
+Cron is optional. By default page views start scheduled work: adopted pages send a small beacon to `edit/tick.php`
+(at most once per visitor every 15 minutes; the endpoint runs due work at most once a minute and answers `204`
+straight away), and opening Pages in the Studio does the same. See "Scheduled work" in `edit/docs/plugins.md` for
+the trade-off: on a quiet site the first visitor after a long gap can see the page from before the refresh.
+
+For exact timing on a quiet site, run it every 5 minutes via cron as well:
 
 ```cron
 */5 * * * * /usr/bin/php /path/to/webroot/edit/cli.php cron >/dev/null 2>&1

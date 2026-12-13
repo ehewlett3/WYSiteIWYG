@@ -3,8 +3,8 @@
 // template, and every page of that kind got the same <h1>.
 //
 // Now the preview marks such elements as fields: the title is renamed in place (only this page's details change),
-// the footer and other token-bearing parts are read-only with a pointer to where they are edited, and a hand-made
-// template-scope save of the title is still refused by the server.
+// other token-bearing parts are read-only with a pointer to where they are edited (the footer is a shared block,
+// edited in place), and a hand-made template-scope save of the title is still refused by the server.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { watchPage } from "./lib.mjs";
@@ -55,11 +55,15 @@ export default async function ({ browser, site }) {
   if (!/<title>[^<]* CHANGED/.test(about)) problems.push({ check: "the new title is in the About page's <title>" });
   if (!/WYSITE:META[^>]*title="[^"]* CHANGED"/.test(about)) problems.push({ check: "the new title is in the About page's details" });
 
-  // Select mode: the footer is read-only and says where it is edited; nothing opens.
+  // Select mode: the footer's frame (theme markup around the shared footer block) says the footer is a shared block
+  // edited in place; nothing opens. The block itself has its own edit button for administrators.
   await page.click('[data-ws-mode="select"]');
-  await page.click("footer");
-  await page.waitForFunction(() => /Settings → Site/.test(document.getElementById("ws-toast-stack")?.textContent ?? ""));
-  if (await page.$(".ws-modal, .pm-dropin")) problems.push({ check: "clicking the footer opens no editor" });
+  await page.click("footer", { position: { x: 2, y: 2 } });
+  await page.waitForFunction(() => /footer is a shared block/.test(document.getElementById("ws-toast-stack")?.textContent ?? ""));
+  if (await page.$(".ws-modal, .pm-dropin")) problems.push({ check: "clicking the footer's frame opens no editor" });
+  if ((await page.locator('footer [data-ws-edit-block="site-footer"]').count()) !== 1) {
+    problems.push({ check: "the shared footer block has its own edit button for administrators" });
+  }
 
   // A hand-made shared-template save of the title element is refused, and nothing changes.
   const ctx = await page.evaluate(() => window.WYSITE_PREVIEW_CONTEXT);

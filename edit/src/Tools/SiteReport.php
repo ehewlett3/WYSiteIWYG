@@ -158,7 +158,7 @@ final class SiteReport
      * - retarget-forms: other forms send to $param (an absolute URL) instead.
      * Removals are byte-exact: the rest of each page stays as it was. One backup is taken first.
      *
-     * @return array{fixed: int, pages: int, skipped: int, backup_id: string}
+     * @return array{fixed: int, pages: int, skipped: int, locked: int, backup_id: string}
      */
     public function applyFix(string $fixType, string $param = ''): array
     {
@@ -175,12 +175,17 @@ final class SiteReport
         $fixed = 0;
         $pagesChanged = 0;
         $skipped = 0;
+        $locked = 0;
 
-        $this->fs->withoutRevisions(function () use ($fixType, $param, &$fixed, &$pagesChanged, &$skipped): void {
+        $this->fs->withoutRevisions(function () use ($fixType, $param, &$fixed, &$pagesChanged, &$skipped, &$locked): void {
             foreach ($this->index->allPublicPages(false) as $page) {
                 $abs = (string) $page['abs_path'];
                 $raw = @file_get_contents($abs);
                 if (!is_string($raw) || stripos($raw, '<form') === false) {
+                    continue;
+                }
+                if (!$this->fs->permitsPage($abs, 'bulk')) {
+                    $locked++;
                     continue;
                 }
 
@@ -244,13 +249,13 @@ final class SiteReport
             }
         });
 
-        return ['fixed' => $fixed, 'pages' => $pagesChanged, 'skipped' => $skipped, 'backup_id' => $backupId];
+        return ['fixed' => $fixed, 'pages' => $pagesChanged, 'skipped' => $skipped, 'locked' => $locked, 'backup_id' => $backupId];
     }
 
     /**
      * One line for the dashboard and the CLI.
      *
-     * @param array{fixed: int, pages: int, skipped: int, backup_id: string} $res
+     * @param array{fixed: int, pages: int, skipped: int, locked?: int, backup_id: string} $res
      */
     public static function fixSummary(string $fixType, array $res): string
     {
@@ -261,6 +266,9 @@ final class SiteReport
         };
         if ($res['skipped'] > 0) {
             $what .= sprintf(' %d could not be located exactly in their page and were left as they were.', $res['skipped']);
+        }
+        if ((int) ($res['locked'] ?? 0) > 0) {
+            $what .= sprintf(' %d locked page(s) were left as they were.', (int) $res['locked']);
         }
         return $what . ' Backup: ' . $res['backup_id'] . '.';
     }

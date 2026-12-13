@@ -43,6 +43,18 @@ final class JobRunner
      *
      * @param callable(array<string, mixed>, float): array<string, mixed> $handler
      */
+    /** @var list<callable(array<string, mixed>|null): mixed> */
+    private array $tickObservers = [];
+
+    /**
+     * Observe every tick: called with null just before the handler runs, then with the job after it
+     * (the observer returns the job, possibly annotated).
+     */
+    public function addTickObserver(callable $observer): void
+    {
+        $this->tickObservers[] = $observer;
+    }
+
     public function registerHandler(string $type, callable $handler): void
     {
         $this->handlers[$type] = $handler;
@@ -149,6 +161,9 @@ final class JobRunner
             $job['status'] = 'running';
             $deadline = $maxSeconds > 0 ? (microtime(true) + $maxSeconds) : (microtime(true) + 86400.0);
 
+            foreach ($this->tickObservers as $observer) {
+                $observer(null);
+            }
             try {
                 $job = $handler($job, $deadline);
             } catch (\Throwable $e) {
@@ -156,6 +171,9 @@ final class JobRunner
                 $job['error'] = $e->getMessage();
                 $job['phase'] = 'Failed';
                 $job = self::appendLog($job, 'Error: ' . $e->getMessage());
+            }
+            foreach ($this->tickObservers as $observer) {
+                $job = $observer($job);
             }
 
             // Recompute percentage cleanly

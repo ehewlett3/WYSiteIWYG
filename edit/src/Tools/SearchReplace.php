@@ -30,6 +30,7 @@ final class SearchReplace
         private readonly PageIndex $index,
         private readonly NavigationService $navigation,
         private readonly Backups $backups,
+        private readonly ?\WYSite\Content\SharedBlocks $shared = null,
     ) {}
 
     /**
@@ -91,10 +92,25 @@ final class SearchReplace
         $menuMatches = 0;
         if ($apply) {
             $this->fs->withoutRevisions(function () use ($o, &$menuMatches): void {
-                $res = $this->replaceInFragment($this->navigation->currentMenuHtml(), $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
-                if ($res['count'] > 0) {
-                    $this->navigation->syncMenu($res['html']);
-                    $menuMatches = $res['count'];
+                // Once per theme: the site's, then each area theme's own menu and shared blocks (THM-A).
+                foreach ($this->navigation->scopeDirs() as $dir) {
+                    $res = $this->replaceInFragment($this->navigation->currentMenuHtml($dir), $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                    if ($res['count'] > 0) {
+                        $this->navigation->syncMenu($res['html'], $dir);
+                        $menuMatches += $res['count'];
+                    }
+                    // Shared blocks (the footer…) likewise live in one place and are synced once.
+                    foreach (array_keys($this->shared?->names($dir) ?? []) as $name) {
+                        $current = $this->shared->current($name, $dir);
+                        if ($current === null) {
+                            continue;
+                        }
+                        $sr = $this->replaceInFragment($current, $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
+                        if ($sr['count'] > 0) {
+                            $this->shared->sync($name, $sr['html'], false, true, $dir);
+                            $menuMatches += $sr['count'];
+                        }
+                    }
                 }
             });
         }
@@ -168,6 +184,10 @@ final class SearchReplace
     private function processPage(array $page, array $o, bool $apply): ?array
     {
         $abs = (string) $page['abs_path'];
+        // Fully locked pages are left alone, in previews too, so a preview matches what an apply does.
+        if (!$this->fs->permitsPage($abs, 'bulk')) {
+            return ['count' => 0, 'samples' => []];
+        }
         $raw = @file_get_contents($abs);
         if (!is_string($raw)) {
             return null;
@@ -183,7 +203,7 @@ final class SearchReplace
             // Replace only inside non-admin, non-menu blocks (the menu is handled once, in start())
             $edits = [];
             foreach ($blocks as $b) {
-                if ($b['type'] === 'menu' || $b['name'] === 'main-menu') {
+                if ($b['type'] === 'menu' || $b['name'] === 'main-menu' || $b['type'] === 'shared') {
                     if (!$apply) {
                         $mr = $this->replaceInFragment($b['content'], $o['find'], $o['replace'], $o['regex'], $o['case'], $o['scope']);
                         $pageCount += $mr['count'];

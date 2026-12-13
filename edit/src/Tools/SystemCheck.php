@@ -74,7 +74,7 @@ final class SystemCheck
             ];
         }
 
-        // 5. Shared-group setgid directory check (from stjohnofshanghai lessons!)
+        // 5. Shared-group setgid directory check
         $rootPerms = @fileperms($root);
         if (is_int($rootPerms) && ($rootPerms & 02000) !== 0 && ($rootPerms & 00020) !== 0) {
             $newFileMode = $this->fs->publicFileMode();

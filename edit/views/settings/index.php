@@ -14,6 +14,7 @@ $isAdmin = is_array($user) && !empty($user['is_admin']);
 $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
 ?>
 
+<?php if ($isAdmin || $tab === 'locks'): ?>
 <nav class="ws-tabs" aria-label="Settings sections">
   <?php if ($isAdmin): ?>
     <a class="ws-tab <?= $tab === 'site' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=site') ?>">Site</a>
@@ -27,6 +28,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
   <a class="ws-tab <?= $tab === 'locks' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=locks') ?>">Locks</a>
   <a class="ws-tab <?= $tab === 'account' ? 'is-active' : '' ?>" href="<?= h($appUrl . '/index.php?action=settings&tab=account') ?>">My Account</a>
 </nav>
+<?php endif; ?>
 
 <?php if ($tab === 'site' && $isAdmin): ?>
   <?= $app->view()->renderPartial('partials/job-monitor', ['active_job_id' => (string) ($data['active_job_id'] ?? '')]) ?>
@@ -114,7 +116,8 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
       </div>
 
       <hr class="ws-divider" style="margin:6px 0;">
-      <h3>Import &amp; Security Defaults</h3>
+      <details class="ws-options" <?= $app->importRetirement()->isRetired() ? '' : 'open' ?>>
+        <summary>Import defaults</summary>
 
       <div class="ws-grid ws-grid--2">
         <label class="ws-field">
@@ -131,6 +134,12 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         </label>
       </div>
 
+        <label class="ws-check">
+          <input type="checkbox" name="keep_imported_scripts" value="1" <?= !empty($s['keep_imported_scripts']) ? 'checked' : '' ?>>
+          <span>Default to keeping original JavaScript when mirroring sites</span>
+        </label>
+      </details>
+      <h3>Site protection and background tasks</h3>
       <label class="ws-field">
         <span>Excluded Top-Level Directories <small class="ws-faint">(comma-separated folders WYSite should ignore)</small></span>
         <input type="text" name="exclude_paths" value="<?= h(implode(', ', (array) ($s['exclude_paths'] ?? []))) ?>" placeholder="legacy-app, private-downloads">
@@ -148,10 +157,6 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <label class="ws-check">
           <input type="checkbox" name="public_csp" value="1" <?= !empty($s['public_csp']) ? 'checked' : '' ?>>
           <span>Emit exact SHA-256 Content-Security-Policy meta tag on adopted public pages</span>
-        </label>
-        <label class="ws-check">
-          <input type="checkbox" name="keep_imported_scripts" value="1" <?= !empty($s['keep_imported_scripts']) ? 'checked' : '' ?>>
-          <span>Default to keeping original JavaScript when mirroring sites</span>
         </label>
       </div>
 
@@ -221,7 +226,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
     <div class="ws-row ws-row--between">
       <div>
         <h2>Users &amp; Roles</h2>
-        <p class="ws-small ws-muted" style="margin:4px 0 0;">Administrators manage themes, imports, settings, and users. Editors edit pages and upload media.</p>
+        <p class="ws-small ws-muted" style="margin:4px 0 0;">Editors create and publish pages and posts, edit content in the site theme and upload images. Administrators also manage standalone pages, shared layouts, plugins and accounts.</p>
       </div>
       <button type="button" class="ws-btn ws-btn--primary" data-ws-open-dialog="ws-user-create-dialog">+ Add User</button>
     </div>
@@ -306,15 +311,18 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
       <div class="ws-dialog__body ws-stack">
         <label class="ws-field">
           <span>Username</span>
-          <input type="text" name="username" required pattern="[a-zA-Z0-9._-]{3,40}">
+          <input type="text" name="username" required minlength="2" maxlength="32" autocomplete="off">
         </label>
         <label class="ws-field">
           <span>Password (min 10 characters)</span>
           <input type="password" name="password" required minlength="10">
         </label>
-        <label class="ws-check">
-          <input type="checkbox" name="is_admin" value="1">
-          <span>Administrator privileges</span>
+        <label class="ws-field">
+          <span>Role</span>
+          <select name="is_admin">
+            <option value="0">Editor</option>
+            <option value="1">Administrator</option>
+          </select>
         </label>
         <label class="ws-field">
           <span>Your Current Admin Password <small class="ws-faint">(required when granting admin)</small></span>

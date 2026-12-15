@@ -19,6 +19,7 @@ use WYSite\Controllers\PagesController;
 use WYSite\Controllers\ThemesController;
 use WYSite\Controllers\WorkspaceController;
 use WYSite\Http\Request;
+use WYSite\Http\Response;
 use WYSite\Http\Router;
 
 $app = new App(dirname(__DIR__), __DIR__);
@@ -34,5 +35,13 @@ LocksController::register($router, $app);
 AreasController::register($router, $app);
 
 $request = Request::fromGlobals();
-$response = $router->dispatch($request, $app->auth(), $app->appUrl());
+try {
+    $response = $router->dispatch($request, $app->auth(), $app->appUrl());
+} catch (WYSite\Storage\StateUnreadableException $e) {
+    // Never treat a damaged account file as "no accounts": that would reopen first-run setup.
+    error_log('WYSite: ' . $e->getMessage());
+    $response = Response::html('<!doctype html><meta charset="utf-8"><title>WYSite needs attention</title>'
+        . '<p>WYSite cannot read its account file (<code>edit/storage/users.local.json</code>). Nobody can sign in until it is fixed.</p>'
+        . '<p>Restore that file from a backup, or check its permissions. To start accounts over, delete it and run first-run setup with the install token (see DEPLOYMENT.md).</p>', 503);
+}
 $response->send();

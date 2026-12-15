@@ -435,6 +435,6 @@ body.ws-mode-edit:not(.ws-editing-active) [data-wysite-field="title"]:hover {
 
 @media (max-width: 820px) {
   .ws-bar { height: auto !important; padding: 8px 10px !important; flex-wrap: wrap !important; }
-  .ws-bar__title, .ws-bar__viewports { display: none !important; }
+  .ws-bar__hint, .ws-bar__title, .ws-bar__viewports { display: none !important; }
   .ws-toast-stack { bottom: 96px !important; }
 }

@@ -82,7 +82,9 @@ final class Auth
         }
 
         $users = $this->loadUsers();
-        if (!isset($users[$username])) {
+        // A password reset, role change or deleted-and-recreated account ends every older session.
+        if (!isset($users[$username])
+            || !hash_equals((string) ($users[$username]['session_gen'] ?? ''), (string) ($_SESSION['wysite_gen'] ?? ''))) {
             $this->logout();
             return null;
         }
@@ -184,13 +186,14 @@ final class Auth
                 $all[$norm]['last_login_at'] = gmdate('Y-m-d\TH:i:s\Z');
             }
             return $all;
-        });
+        }, [], true);
         $this->usersCache = null;
 
         $this->startSession(true);
         if (session_status() === PHP_SESSION_ACTIVE) {
             @session_regenerate_id(true);
             $_SESSION['wysite_user'] = $norm;
+            $_SESSION['wysite_gen'] = (string) ($record['session_gen'] ?? '');
             $_SESSION['wysite_last_active'] = time();
             Csrf::rotate();
         }
@@ -238,24 +241,29 @@ final class Auth
         $this->setHintCookie(false);
     }
 
-    public function createUser(string $username, string $password, bool $isAdmin = false): void
+    public function createUser(string $username, string $password, bool $isAdmin = false, bool $firstOnly = false): void
     {
         $norm = $this->assertValidUsername($username);
         $this->assertValidPassword($password);
         $hash = $this->hashPassword($password);
+        $gen = self::newGeneration();
 
-        $this->store->update($this->usersFile, static function (array $all) use ($norm, $hash, $isAdmin): array {
+        $this->store->update($this->usersFile, static function (array $all) use ($norm, $hash, $isAdmin, $firstOnly, $gen): array {
+            if ($firstOnly && $all !== []) {
+                throw new RuntimeException('Setup is already complete. Please sign in.');
+            }
             if (isset($all[$norm])) {
                 throw new InvalidArgumentException('User "' . $norm . '" already exists.');
             }
             $all[$norm] = [
                 'password_hash' => $hash,
                 'is_admin' => $isAdmin,
+                'session_gen' => $gen,
                 'created_at' => gmdate('Y-m-d\TH:i:s\Z'),
                 'last_login_at' => '',
             ];
             return $all;
-        });
+        }, [], true);
         $this->usersCache = null;
     }
 
@@ -264,31 +272,44 @@ final class Auth
         $norm = $this->normalizeUsername($username);
         $this->assertValidPassword($newPassword);
         $hash = $this->hashPassword($newPassword);
+        $gen = self::newGeneration();
 
-        $this->store->update($this->usersFile, static function (array $all) use ($norm, $hash): array {
+        $this->store->update($this->usersFile, static function (array $all) use ($norm, $hash, $gen): array {
             if (!isset($all[$norm]) || !is_array($all[$norm])) {
                 throw new InvalidArgumentException('User not found.');
             }
             $all[$norm]['password_hash'] = $hash;
+            $all[$norm]['session_gen'] = $gen;
             return $all;
-        });
+        }, [], true);
         $this->usersCache = null;
+        $this->keepOwnSession($norm, $gen);
     }
 
     public function setRole(string $username, bool $isAdmin): void
     {
         $norm = $this->normalizeUsername($username);
-        $this->store->update($this->usersFile, function (array $all) use ($norm, $isAdmin): array {
+        $gen = self::newGeneration();
+        $changed = false;
+        $this->store->update($this->usersFile, function (array $all) use ($norm, $isAdmin, $gen, &$changed): array {
             if (!isset($all[$norm]) || !is_array($all[$norm])) {
                 throw new InvalidArgumentException('User not found.');
             }
             if (!$isAdmin && !empty($all[$norm]['is_admin']) && $this->countAdmins($all) <= 1) {
                 throw new RuntimeException('Cannot demote the last remaining administrator.');
             }
+            if (!empty($all[$norm]['is_admin']) !== $isAdmin) {
+                // The user signs in again under the new role.
+                $all[$norm]['session_gen'] = $gen;
+                $changed = true;
+            }
             $all[$norm]['is_admin'] = $isAdmin;
             return $all;
-        });
+        }, [], true);
         $this->usersCache = null;
+        if ($changed) {
+            $this->keepOwnSession($norm, $gen);
+        }
     }
 
     public function deleteUser(string $username): void
@@ -303,7 +324,7 @@ final class Auth
             }
             unset($all[$norm]);
             return $all;
-        });
+        }, [], true);
         $this->usersCache = null;
     }
 
@@ -346,7 +367,7 @@ final class Auth
                 ];
             }
             return $all;
-        });
+        }, [], true);
         $this->usersCache = null;
     }
 
@@ -373,14 +394,29 @@ final class Auth
         ]);
     }
 
+    private static function newGeneration(): string
+    {
+        return bin2hex(random_bytes(16));
+    }
+
+    /** After changing your own password or role, this session stays signed in and every other one ends. */
+    private function keepOwnSession(string $norm, string $gen): void
+    {
+        if (session_status() === PHP_SESSION_ACTIVE && ($_SESSION['wysite_user'] ?? null) === $norm) {
+            @session_regenerate_id(true);
+            $_SESSION['wysite_gen'] = $gen;
+            Csrf::rotate();
+        }
+    }
+
     /** @return array<string, array<string, mixed>> */
     private function loadUsers(): array
     {
         if ($this->usersCache === null) {
-            $raw = $this->store->read($this->usersFile, []);
+            $raw = $this->store->read($this->usersFile, [], true);
             $clean = [];
             foreach ($raw as $k => $v) {
-                if (is_string($k) && is_array($v) && isset($v['password_hash'])) {
+                if (is_array($v) && isset($v['password_hash'])) {
                     $clean[$k] = $v;
                 }
             }

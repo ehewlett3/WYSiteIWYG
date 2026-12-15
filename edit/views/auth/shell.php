@@ -22,7 +22,7 @@ $flashes = is_array($data['flashes'] ?? null) ? $data['flashes'] : [];
   <div class="ws-auth-card">
     <div class="ws-row" style="margin-bottom:18px;">
       <span class="ws-brand-icon" aria-hidden="true">W</span>
-      <strong>WYSite Studio</strong>
+      <strong>WYSite</strong>
     </div>
     <?php if ($flashes !== []): ?>
       <div class="ws-flash-stack" style="margin-bottom:16px;">

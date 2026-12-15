@@ -423,7 +423,8 @@ $t->test('Router declarative audit verifies CSRF on EVERY POST route and admin a
 $t->test('Auth Argon2id, dual-bucket rate limit, last-admin protection, and InstallGate lifecycle', static function () use ($newBox): void {
     $box = $newBox();
     $auth = $box['app']->auth();
-    $auth->createUser('admin', 'Str0ngPassphrase!', true);
+    $auth->createUser('admin', 'Str0ngPassphrase!', true, firstOnly: true);
+    TestRunner::assertThrows(static fn() => $auth->createUser('second', 'Str0ngPassphrase!', true, firstOnly: true));
     $auth->createUser('editor', 'Ed1torPassphrase!', false);
 
     TestRunner::assertTrue($auth->verifyPassword('admin', 'Str0ngPassphrase!'));
@@ -456,6 +457,34 @@ $t->test('Auth Argon2id, dual-bucket rate limit, last-admin protection, and Inst
     $tokData = (new JsonStore($box['app']->fs()))->read($box['root'] . '/edit/storage/install-token.local.json', []);
     $okVerify = $gate->verify((string) ($tokData['token'] ?? ''), '198.51.100.20', $now, $now - 3600);
     TestRunner::assertTrue($okVerify['ok']);
+});
+
+$t->test('Auth: resets, role changes and re-created names end older sessions; a damaged account file fails closed', static function () use ($newBox): void {
+    $box = $newBox();
+    $auth = $box['app']->auth();
+    $file = $box['root'] . '/edit/storage/users.local.json';
+    $gen = static fn(string $u): string => (string) (json_decode((string) file_get_contents($file), true)[$u]['session_gen'] ?? '');
+    $auth->createUser('admin', 'Str0ngPassphrase!', true, firstOnly: true);
+    $auth->createUser('ed', 'Ed1torPassphrase!', false);
+    $g0 = $gen('ed');
+    TestRunner::assertTrue(strlen($g0) === 32, 'New accounts get a session generation');
+    $auth->updatePassword('ed', 'An0therPassphrase!');
+    $g1 = $gen('ed');
+    TestRunner::assertTrue($g1 !== $g0, 'A password reset rotates the generation');
+    $auth->setRole('ed', false);
+    TestRunner::assertSame($g1, $gen('ed'), 'An unchanged role keeps sessions');
+    $auth->setRole('ed', true);
+    TestRunner::assertTrue($gen('ed') !== $g1, 'A role change rotates the generation');
+    $g2 = $gen('ed');
+    $auth->deleteUser('ed');
+    $auth->createUser('ed', 'Ed1torPassphrase!', false);
+    TestRunner::assertTrue($gen('ed') !== $g2, 'A re-created name never matches an old session');
+
+    file_put_contents($file, '{"admin": {"password_hash": "trunc');
+    $broken = new \WYSite\Security\Auth(new JsonStore($box['app']->fs()), $box['root'] . '/edit/storage', [], '/edit', '/');
+    TestRunner::assertThrows(static fn() => $broken->hasUsers(), 'A damaged account file is not "no accounts"');
+    TestRunner::assertThrows(static fn() => $broken->createUser('intruder', 'Str0ngPassphrase!', true, firstOnly: true));
+    TestRunner::assertSame('{"admin": {"password_hash": "trunc', (string) file_get_contents($file), 'Setup never overwrites a damaged account file');
 });
 
 // -------------------------------------------------------------------------
@@ -579,6 +608,26 @@ $t->test('Shared-template section edits refuse to overwrite {{TOKENS}} or conten
     $contact = (string) file_get_contents($box['root'] . '/contact/index.html');
     TestRunner::assertContains('<h1>Contact</h1>', $contact);
     TestRunner::assertContains('Call 555-0100.', $contact);
+});
+
+$t->test('Editors may edit adopted content and create posts without changing shared layout or navigation', static function () use ($newBox): void {
+    $box = $newBox();
+    $pages = $box['app']->pages();
+    $page = $pages->createPage(['title' => 'Article', 'kind' => 'blog-post', 'add_to_menu' => true], false);
+    $key = $page['key'];
+    TestRunner::assertNotContains('Article', $box['app']->navigation()->currentMenuHtml());
+    $pages->saveTitle($key, 'Edited title', $page['hash'], false);
+    $edited = $pages->saveMetadata($key, ['kind' => 'page', 'exclude_template' => true, 'visibility' => 'unlisted'], false);
+    TestRunner::assertSame('Edited title', $edited['title']);
+    TestRunner::assertSame('blog-post', $edited['kind']);
+    TestRunner::assertSame('adopted', $edited['mode']);
+    TestRunner::assertFalse($edited['is_unlisted']);
+    TestRunner::assertThrows(static fn() => $pages->saveBlock($key, 'main-menu', '<p>Change</p>', null, false));
+    TestRunner::assertThrows(static fn() => $pages->saveSelection(['path' => $key, 'scope' => 'nav'], false));
+    TestRunner::assertThrows(static fn() => $pages->createPage(['title' => 'Reserved', 'slug' => 'assets/internal.html'], false));
+    $pages->detachFromTheme($key);
+    TestRunner::assertThrows(static fn() => $pages->saveTitle($key, 'Standalone', null, false));
+    TestRunner::assertThrows(static fn() => $pages->saveMetadata($key, ['title' => 'Standalone'], false));
 });
 
 $t->test('Editor preview: title is an inline field, token elements are read-only fields, fixed theme markup keeps tids (all users)', static function () use ($newBox): void {
@@ -1214,13 +1263,20 @@ $t->test('Updater: check, version/App.php guards, apply then rollback restores f
     TestRunner::assertFalse(is_dir($edit . '/storage/updates/backups') && glob($edit . '/storage/updates/backups/*.zip') !== [], 'refusals leave no backup');
 
     // apply, then rollback
-    $good = $mkZip([
+    $files = [
         'edit/src/App.php' => '<?php // new',
-        'edit/src/release.json' => $release('2.1.0'),
         'edit/src-probe.txt' => 'new',
         'edit/added-by-update.txt' => 'added',
         'edit/storage/users.local.json' => 'must not be touched',
+    ];
+    $files['edit/src/release.json'] = json_encode([
+        'version' => '2.1.0', 'build' => 'b2.1.0',
+        'files' => array_map(static fn(string $body): string => hash('sha256', $body), $files),
     ]);
+    $refused($mkZip(['edit/src-probe.txt' => 'changed'] + $files), 'checksum mismatch');
+    $refused($mkZip(array_diff_key($files, ['edit/src-probe.txt' => true])), 'missing files');
+    TestRunner::assertSame('old', file_get_contents($edit . '/src-probe.txt'));
+    $good = $mkZip($files);
     TestRunner::assertFalse($app->updater()->hasRollback());
     $sha = hash_file('sha256', $good);
     $res = $app->updater()->applyZip($good, $sha);

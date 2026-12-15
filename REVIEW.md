@@ -1,3 +1,5 @@
+> Historical snapshot. See the [December 15 review and implementation guide](REVIEW-2026-12-15.md) for current behavior and open work.
+
 # WYSite 2.0 (Neon rewrite): review
 
 Reviewed 2026-12-08 by Claude. The review covered:

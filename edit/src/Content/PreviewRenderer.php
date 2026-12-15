@@ -48,7 +48,7 @@ final class PreviewRenderer
      */
     public function renderLiveEditor(string $pageKey, array $user, bool $inFrame = false): array
     {
-        $page = $this->pages->readPage($pageKey);
+        $page = $this->pages->readForEditing($pageKey, (bool) $user['is_admin']);
         $html = $page['html'];
         $nonce = bin2hex(random_bytes(16));
         // Resolve relative URLs exactly as the live page does (its own <base>, else its folder) — computed
@@ -150,10 +150,10 @@ final class PreviewRenderer
             'blocks' => $blocksMeta,
             'lockHolder' => $otherLock['holder'] ?? null,
             'inFrame' => $inFrame,
-            'studioTheme' => (string) $this->settings->stateGet('studio_theme', 'light'),
+            'studioTheme' => (string) $this->settings->workspaceTheme(),
             'publicLiveUrl' => $isArea ? (string) $page['url'] : $siteBaseHref . ltrim((string) $page['url'], '/'),
             'detailsUrl' => $appBase . '/index.php?action=page-details&path=' . rawurlencode((string) $page['key']),
-            'adoptUrl' => $isArea ? '' : $appBase . '/index.php?action=import-adopt&path=' . rawurlencode((string) $page['key']),
+            'adoptUrl' => $isArea || !$user['is_admin'] ? '' : $appBase . '/index.php?action=import-adopt&path=' . rawurlencode((string) $page['key']),
             'pageLock' => $pageLock === null ? null : [
                 'level' => $pageLock['level'],
                 'rule' => PageLocks::describePath((string) $pageLock['path']),
@@ -355,9 +355,9 @@ final class PreviewRenderer
             $isRaw = in_array($b['name'], $adminBlocks, true);
             $isShared = $b['type'] === 'shared';
             // Shared blocks (the footer…) appear on every page: admins only (FTR-1).
-            $canEdit = !$readOnly && (!$isRaw || $isAdmin) && (!$isShared || $isAdmin);
             $isNav = $b['type'] === 'menu' || $b['name'] === 'main-menu';
-            $readonlyReason = $readOnly ? 'This page is locked.' : ($isShared ? 'Only an administrator can edit the shared ' . $b['label'] . ': it appears on every page.' : 'This raw HTML block can only be edited by an administrator.');
+            $canEdit = !$readOnly && ($isAdmin || (!$isRaw && !$isShared && !$isNav));
+            $readonlyReason = $readOnly ? 'This page is locked.' : ($isShared || $isNav ? 'Only an administrator can edit the shared ' . $b['label'] . ': it appears on every page.' : 'This raw HTML block can only be edited by an administrator.');
 
             $blocksMeta[] = [
                 'name' => $b['name'],
@@ -416,7 +416,7 @@ final class PreviewRenderer
         $modeClass = $isAdopted ? 'ws-pill--adopted' : 'ws-pill--standalone';
         $liveUrl = $siteBaseHref . ltrim((string) $page['url'], '/');
         $detailsUrl = $appBase . '/index.php?action=page-details&path=' . rawurlencode((string) $page['key']);
-        $studioTheme = (string) $this->settings->stateGet('studio_theme', 'light');
+        $studioTheme = (string) $this->settings->workspaceTheme();
 
         $lockBanner = $lockHolder !== null
             ? '<span class="ws-bar__lock" title="Another user is currently editing this page">Editing: ' . h($lockHolder) . '</span>'
@@ -448,6 +448,16 @@ final class PreviewRenderer
             $lockBanner .= $areaNotice !== '' ? '<span class="ws-bar__lock" data-ws-area-notice>' . h($areaNotice) . '</span>' : '';
         }
 
+        $modes = !empty($user['is_admin']) ? <<<'MODES'
+<div class="ws-bar__modes" role="group" aria-label="Editing mode">
+    <button type="button" class="ws-mode-btn is-active" data-ws-mode="edit" aria-pressed="true" title="Edit content blocks or click sections">Edit</button>
+    <button type="button" class="ws-mode-btn" data-ws-mode="select" aria-pressed="false" title="Inspect and click any HTML section on the page">Select section</button>
+    <button type="button" class="ws-mode-btn" data-ws-mode="arrange" aria-pressed="false" title="Duplicate, reorder, copy/paste, or save sections">Arrange</button>
+  </div>
+MODES
+            : ($readOnlyReason === '' ? '<span class="ws-bar__hint">Double-click content to edit</span>' : '');
+        $viewLive = !empty($page['is_draft']) ? '' : '<a class="ws-bar__btn ws-bar__btn--ghost" href="' . h($liveUrl) . '" target="_blank" rel="noopener">View live</a>';
+
         return <<<HTML
 <div class="ws-bar" id="ws-editor-bar" data-ws-theme="{$studioTheme}" role="toolbar" aria-label="WYSite Visual Editor">
   <div class="ws-bar__left">
@@ -461,11 +471,7 @@ final class PreviewRenderer
     {$lockBanner}
   </div>
 
-  <div class="ws-bar__modes" role="group" aria-label="Editing mode">
-    <button type="button" class="ws-mode-btn is-active" data-ws-mode="edit" aria-pressed="true" title="Edit content blocks or click sections">Edit</button>
-    <button type="button" class="ws-mode-btn" data-ws-mode="select" aria-pressed="false" title="Inspect and click any HTML section on the page">Select section</button>
-    <button type="button" class="ws-mode-btn" data-ws-mode="arrange" aria-pressed="false" title="Duplicate, reorder, copy/paste, or save sections">Arrange</button>
-  </div>
+  {$modes}
 
   <div class="ws-bar__right">
     <div class="ws-bar__viewports" role="group" aria-label="Preview width">
@@ -481,7 +487,7 @@ final class PreviewRenderer
     </div>
     {$adoptBtn}
     <a class="ws-bar__btn ws-bar__btn--ghost" href="{$detailsUrl}">Details</a>
-    <a class="ws-bar__btn ws-bar__btn--ghost" href="{$liveUrl}" target="_blank" rel="noopener">View live</a>
+    {$viewLive}
     <button type="button" class="ws-icon-btn" id="ws-shortcuts-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
   </div>
 </div>

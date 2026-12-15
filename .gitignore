@@ -20,6 +20,7 @@ Thumbs.db
 !/README.md
 !/DEPLOYMENT.md
 !/REVIEW.md
+!/REVIEW-2026-12-15.md
 !/LICENSE
 !/edit/
 !/.github/
@@ -44,6 +45,7 @@ Thumbs.db
 **/id_ed25519
 /edit/storage/*
 !/edit/storage/config.php
+!/edit/storage/probe.json
 !/edit/storage/.htaccess
 /edit/templates/*
 !/edit/templates/.htaccess

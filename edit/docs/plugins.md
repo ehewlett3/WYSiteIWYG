@@ -1,5 +1,7 @@
 # WYSite Plugin Authoring Guide (API v1)
 
+Dashboard plugin pages and actions require an administrator, including plugins registered with the older `auth=user` option. Editors can still insert existing embeds in content.
+
 WYSite 2.0 includes a first-class, **zero-database** plugin system designed so you can extend your static site with embeds (Substack feeds, photo galleries, calendars), Studio admin workspaces (wikis, directories), scheduled sync tasks, and lightweight public PHP endpoints (contact forms, discussion boards, access gates) without ever touching core files.
 
 ## Folder Structure

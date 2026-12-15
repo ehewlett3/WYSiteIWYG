@@ -156,13 +156,29 @@ final class PageService
         return $summary;
     }
 
+    /** Member areas have their own provider check. Public editors work on adopted content only. */
+    public function readForEditing(string $pageKey, bool $isAdmin): array
+    {
+        $page = $this->readPage($pageKey);
+        if (!$isAdmin && empty($page['area']) && !$this->isEditorPage($page)) {
+            throw new RuntimeException('This page requires an administrator. Editors work on pages in the site theme.');
+        }
+        return $page;
+    }
+
+    public function isEditorPage(array $page): bool
+    {
+        return ($page['mode'] ?? '') === 'adopted' && empty($page['is_generated']) && empty($page['is_redirect'])
+            && !$this->index->isExcludedPage((string) $page['path']);
+    }
+
     /**
      * Create a new theme-adopted page or blog post.
      *
      * @param array<string, mixed> $input
      * @return array<string, mixed>
      */
-    public function createPage(array $input): array
+    public function createPage(array $input, bool $isAdmin = true): array
     {
         $title = trim((string) ($input['title'] ?? ''));
         if ($title === '') {
@@ -205,6 +221,12 @@ final class PageService
 
         $targetKey = $isDraft ? $this->paths->toDraftPath($relPath) : $relPath;
         $targetAbs = $this->paths->resolvePage($targetKey, false);
+        if (!$isAdmin) {
+            if ($kind === 'home' || in_array(strtolower($relPath), ['index.html', 'index.htm'], true) || $this->index->isExcludedPage($relPath) || is_file($targetAbs)) {
+                throw new RuntimeException('Choose a new page address outside reserved folders and the homepage.');
+            }
+            $input['add_to_menu'] = false;
+        }
         // A redirect stub is a moved page's old address, not a page: a new page may take it over. So may a new
         // Home page take over a generated latest-posts home page (that also turns the setting off, below).
         $replacesPostList = !$isDraft && $relPath === 'index.html' && $this->blog->isGeneratedListing('index.html');
@@ -283,7 +305,7 @@ final class PageService
         ?string $baseHash,
         bool $isAdmin
     ): array {
-        $page = $this->readPage($pageKey);
+        $page = $this->readForEditing($pageKey, $isAdmin);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page was modified by someone else since you opened it. Reload to see the latest version.');
@@ -304,6 +326,10 @@ final class PageService
         $isRawAdminBlock = in_array($blockName, $adminBlocks, true);
         if ($isRawAdminBlock && !$isAdmin) {
             throw new RuntimeException('Only administrators may edit raw HTML block "' . $blockName . '".');
+        }
+
+        if (!$isAdmin && ($targetBlock['type'] === 'menu' || $blockName === 'main-menu')) {
+            throw new RuntimeException('Only administrators may change shared navigation.');
         }
 
         // Strip preview-only template IDs and sanitize
@@ -414,9 +440,9 @@ final class PageService
      *
      * @return array{ok: bool, hash: string, title: string}
      */
-    public function saveTitle(string $pageKey, string $title, ?string $baseHash): array
+    public function saveTitle(string $pageKey, string $title, ?string $baseHash, bool $isAdmin = true): array
     {
-        $page = $this->readPage($pageKey);
+        $page = $this->readForEditing($pageKey, $isAdmin);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if ($baseHash !== null && $baseHash !== '' && !hash_equals($page['hash'], $baseHash)) {
             throw new RuntimeException('CONFLICT: This page changed since you opened it. Reload first.');
@@ -428,7 +454,7 @@ final class PageService
         if (mb_strlen($title) > 300) {
             throw new InvalidArgumentException('Title is too long (300 characters at most).');
         }
-        $this->saveMetadata($pageKey, ['title' => $title], false);
+        $this->saveMetadata($pageKey, ['title' => $title], $isAdmin);
         $reloaded = $this->readPage($pageKey);
         return ['ok' => true, 'hash' => (string) $reloaded['hash'], 'title' => (string) $reloaded['title']];
     }
@@ -469,6 +495,9 @@ final class PageService
      */
     public function saveSelection(array $payload, bool $isAdmin): array
     {
+        if (!$isAdmin) {
+            throw new RuntimeException('Only administrators may edit arbitrary sections. Edit a content block instead.');
+        }
         $pageKey = (string) ($payload['path'] ?? '');
         $scope = (string) ($payload['scope'] ?? 'page'); // 'page' | 'nav' | 'template'
         $newHtml = (string) ($payload['html'] ?? '');
@@ -499,9 +528,6 @@ final class PageService
 
         // Case 2: Editing shared template chrome on an adopted page (admin-only!)
         if ($scope === 'template' && ($page['mode'] ?? '') === 'adopted') {
-            if (!$isAdmin) {
-                throw new RuntimeException('Editing shared theme sections requires administrator privileges.');
-            }
             $tid = isset($payload['tid']) ? (int) $payload['tid'] : -1;
             $templateHash = (string) ($payload['templateHash'] ?? '');
             $propagateAll = !empty($payload['propagateAllTemplates']);
@@ -646,12 +672,16 @@ final class PageService
      */
     public function saveMetadata(string $pageKey, array $input, bool $isAdmin): array
     {
-        $page = $this->readPage($pageKey);
+        $page = $this->readForEditing($pageKey, $isAdmin);
         $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
         if (!empty($page['area'])) {
             // Member-area pages: only the title (and the editor's own fields); no theme, menu, tags or blog.
             $input = array_intersect_key($input, array_flip(['title', 'excerpt', 'author', 'image', 'date']))
                 + ['kind' => 'page', 'hashtags' => '', 'exclude_template' => true, 'visibility' => PageVisibility::UNLISTED];
+        }
+        if (!$isAdmin && empty($page['area'])) {
+            // Layout and visibility changes can also rewrite the shared navigation.
+            $input = array_intersect_key($input, array_flip(['title', 'excerpt', 'date', 'author', 'image', 'hashtags', 'publish_at']));
         }
         $oldMeta = $page['meta'];
         $wasUnlisted = PageVisibility::isUnlisted($page);
@@ -744,12 +774,12 @@ final class PageService
     /**
      * Publish a private draft into the public site root.
      */
-    public function publishDraft(string $draftKey): array
+    public function publishDraft(string $draftKey, bool $isAdmin = true): array
     {
         if (!$this->paths->isDraftPath($draftKey)) {
             throw new InvalidArgumentException('Page is not a draft.');
         }
-        $page = $this->readPage($draftKey);
+        $page = $this->readForEditing($draftKey, $isAdmin);
         $publicRel = $page['path'];
         $publicAbs = $this->paths->resolvePage($publicRel, false);
         if (is_file($publicAbs)) {

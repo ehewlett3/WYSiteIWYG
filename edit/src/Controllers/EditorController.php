@@ -22,7 +22,7 @@ final class EditorController
             $inFrame = $req->queryString('frame') === '1';
 
             try {
-                if ($themeId !== '' && $readOnly) {
+                if ($themeId !== '' && $readOnly && $user['is_admin']) {
                     $theme = $app->themes()->getTheme($themeId);
                     $page = $app->pages()->readPage($path);
                     $tpl = $app->themes()->loadTemplate($themeId, (string) $page['kind']);
@@ -81,11 +81,11 @@ final class EditorController
                 $code = str_starts_with($e->getMessage(), 'CONFLICT:') ? 409 : 400;
                 return Response::json(['ok' => false, 'error' => $e->getMessage()], $code);
             }
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
 
         $router->add('save-title', static function (Request $req, ?array $user) use ($app): Response {
             try {
-                $res = $app->pages()->saveTitle($req->inputString('path'), $req->inputString('title'), $req->inputString('baseHash') ?: null);
+                $res = $app->pages()->saveTitle($req->inputString('path'), $req->inputString('title'), $req->inputString('baseHash') ?: null, (bool) $user['is_admin']);
                 $app->audit()->record($user['username'], 'save-title', $req->inputString('path'), [], $req->clientIp());
                 $app->plugins()->emit('page.saved', ['path' => $req->inputString('path')]);
                 return Response::json($res);
@@ -97,6 +97,10 @@ final class EditorController
 
         $router->add('edit-lock', static function (Request $req, ?array $user) use ($app): Response {
             $path = $req->inputString('path');
+            if (!$user['is_admin'] && !MemberAreas::isAreaKey($path)
+                && !$app->pages()->isEditorPage($app->pageIndex()->inspectKey($path) ?? [])) {
+                return Response::json(['ok' => false, 'error' => 'Page unavailable.'], 403);
+            }
             if ($req->inputBool('release', false)) {
                 $app->locks()->release($path, $user['username']);
                 return Response::json(['ok' => true, 'released' => true]);
@@ -187,7 +191,7 @@ final class EditorController
             } catch (\Throwable $e) {
                 return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
             }
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
 
         $router->add('component-delete', static function (Request $req, ?array $user) use ($app): Response {
             try {
@@ -196,7 +200,7 @@ final class EditorController
             } catch (\Throwable $e) {
                 return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
             }
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
 
         $router->add('save-component-css', static function (Request $req) use ($app): Response {
             try {
@@ -205,6 +209,6 @@ final class EditorController
             } catch (\Throwable $e) {
                 return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
             }
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true, 'response' => 'json']);
     }
 }

@@ -40,7 +40,7 @@ $t->test('Import: a finished import retires it; the nav moves it under Tools; an
 
     $pages = $call('GET', ['action' => 'pages']);
     TestRunner::assertNotContains('<span>Import &amp; Adopt</span>', $pages->body, 'Import left the main nav');
-    TestRunner::assertContains('Import (used ' . $ret->retiredDate() . ')', $pages->body, 'it appears under Tools');
+    TestRunner::assertNotContains('action=import', $pages->body, 'retired import only appears on Tools');
     $tools = $call('GET', ['action' => 'tools']);
     TestRunner::assertContains('Open Import…', $tools->body);
     $importPage = $call('GET', ['action' => 'import']);

@@ -252,7 +252,7 @@ final class WorkspaceController
                 'update_has_rollback' => $tab === 'system' && $app->updater()->hasRollback(),
             ] + ($tab === 'locks' ? LocksController::viewData($app, $req) : [])
               + (in_array($tab, ['areas', 'account', 'users'], true) ? AreasController::settingsData($app, $tab, $user) : []);
-            return Response::html($app->view()->render('settings/index', $data, $user, 'settings', 'Settings — WYSite'));
+            return Response::html($app->view()->render('settings/index', $data, $user, 'settings', $user['is_admin'] ? 'Settings — WYSite' : 'My account — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'user']);
 
         // ---- Updater (admin only). Errors become Flash messages, never 500s. ----
@@ -540,7 +540,7 @@ final class WorkspaceController
             $ctx = $app->plugins()->contextFor($pid);
             $html = ($def['renderer'])($ctx, $req, $user);
             return Response::html($app->view()->render('settings/plugin-host', ['body_html' => $html, 'plugin_label' => $def['label']], $user, 'plugin:' . $pid . ':' . $slug, $def['label'] . ' — WYSite'));
-        }, ['methods' => ['GET'], 'auth' => 'user']);
+        }, ['methods' => ['GET'], 'auth' => 'admin']);
 
         $router->add('plugin-do', static function (Request $req, ?array $user) use ($app): Response {
             $pid = $req->inputString('plugin') ?: $req->queryString('plugin');
@@ -554,7 +554,7 @@ final class WorkspaceController
             }
             $ctx = $app->plugins()->contextFor($pid);
             return ($def['handler'])($ctx, $req, $user);
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         // ==================== UNIFIED RESUMABLE JOBS ====================
         $router->add('job-tick', static function (Request $req) use ($app): Response {

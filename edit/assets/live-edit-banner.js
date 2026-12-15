@@ -34,7 +34,7 @@
       const dash = document.createElement("a");
       dash.className = "ws-live-banner__link";
       dash.href = data.dashboardUrl || `${appUrl}/index.php?action=pages`;
-      dash.textContent = "Studio";
+      dash.textContent = "WYSite";
       bar.appendChild(dash);
 
       document.body.appendChild(bar);

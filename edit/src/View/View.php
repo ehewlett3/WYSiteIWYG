@@ -56,7 +56,7 @@ final class View
             'flashes' => Flash::consume(),
             'content' => $content,
             'header_actions' => $headerActions,
-            'studio_theme' => (string) $this->app->settings()->stateGet('studio_theme', 'light'),
+            'studio_theme' => (string) $this->app->settings()->workspaceTheme(),
             'site_name' => (string) $this->app->settings()->get('site_name', 'My Site'),
             'plugin_nav' => $user !== null ? $this->app->plugins()->navAdminPages() : [],
         ]);
@@ -70,7 +70,7 @@ final class View
             'title' => $pageTitle,
             'flashes' => Flash::consume(),
             'content' => $content,
-            'studio_theme' => (string) $this->app->settings()->stateGet('studio_theme', 'light'),
+            'studio_theme' => (string) $this->app->settings()->workspaceTheme(),
         ]);
     }
 }

@@ -12,27 +12,24 @@ $siteType = (string) ($data['site_type'] ?? 'empty');
 ?>
 <h1>Set up WYSite</h1>
 <p class="ws-muted" style="margin:0 0 18px;">
-  Create the first administrator account. Zero databases required — your pages remain plain static HTML.
+  Create the first administrator account for this site.
 </p>
 
-<div class="ws-card" style="padding:12px 14px;margin-bottom:16px;">
-  <div class="ws-row ws-row--between" style="margin-bottom:8px;">
-    <strong class="ws-small">Environment Check</strong>
-    <span class="ws-badge <?= $checks['ok'] ? 'ws-badge--pass' : 'ws-badge--fail' ?>">
-      <?= $checks['ok'] ? 'All required checks passed' : 'Action needed' ?>
-    </span>
-  </div>
+<details class="ws-card" style="padding:12px 14px;margin-bottom:16px;" <?= $checks['ok'] ? '' : 'open' ?>>
+  <summary>Server checks · <?= $checks['ok'] ? (in_array('warn', array_column($checks['checks'], 'status'), true) ? 'Review warnings' : 'Passed') : 'Action needed' ?></summary>
   <ul class="ws-list">
     <?php foreach ($checks['checks'] as $c): ?>
       <li class="ws-list__row" style="padding:5px 0;">
-        <span class="ws-small"><?= h((string) $c['label']) ?></span>
+        <span class="ws-small"><?= h((string) $c['label']) ?>
+          <?php if ($c['status'] !== 'pass'): ?><br><?= h((string) $c['detail']) ?><?php endif; ?>
+        </span>
         <span class="ws-badge ws-badge--<?= h((string) $c['status']) ?>" title="<?= h((string) $c['detail']) ?>">
           <?= h((string) $c['status']) ?>
         </span>
       </li>
     <?php endforeach; ?>
   </ul>
-</div>
+</details>
 
 <?php if ($siteType !== 'empty'): ?>
   <div class="ws-flash ws-flash--info" style="margin-bottom:16px;">
@@ -47,7 +44,7 @@ $siteType = (string) ($data['site_type'] ?? 'empty');
     <label class="ws-field">
       <span>Setup Token</span>
       <input type="text" name="setup_token" required autocomplete="off" placeholder="Paste token from <?= h((string) $gate['token_path']) ?>">
-      <small>Copy the token from <code><?= h((string) $gate['token_path']) ?></code> on the server, or re-upload <code>edit/index.php</code> to reopen the 30-minute setup window.</small>
+      <small>Copy the token from <code><?= h((string) $gate['token_path']) ?></code> on the server.</small>
     </label>
   <?php else: ?>
     <div class="ws-flash ws-flash--success">

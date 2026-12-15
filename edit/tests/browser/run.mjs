@@ -60,17 +60,21 @@ async function freePort(base) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A disposable installed site served by php -S. */
-async function createSite(tmpBase) {
+async function createSite(tmpBase, release) {
   const root = mkdtempSync(join(tmpBase, "wysite-browser-"));
-  // Copy the app as the release zip ships it: no tests, and none of this checkout's own runtime state.
-  const tests = join(editSource, "tests");
-  const storage = join(editSource, "storage");
-  cpSync(editSource, join(root, "edit"), {
-    recursive: true,
-    filter: (src) => src !== tests && !src.startsWith(tests + sep) && (!src.startsWith(storage + sep) || src === join(storage, "config.php")),
-  });
+  if (release) {
+    execFileSync(php, ["-r", '$z = new ZipArchive(); if ($z->open($argv[1]) !== true || !$z->extractTo($argv[2])) exit(1);', join(editSource, "../dist/wysite.zip"), root]);
+  } else {
+    // Copy the app as the release zip ships it: no tests, and none of this checkout's own runtime state.
+    const tests = join(editSource, "tests");
+    const storage = join(editSource, "storage");
+    cpSync(editSource, join(root, "edit"), {
+      recursive: true,
+      filter: (src) => src !== tests && !src.startsWith(tests + sep) && (!src.startsWith(storage + sep) || src === join(storage, "config.php")),
+    });
+  }
   const sessions = mkdtempSync(join(tmpBase, "wysite-browser-sessions-"));
-  const seed = JSON.parse(execFileSync(php, [join(here, "seed-site.php"), root], { encoding: "utf8" }));
+  const seed = release ? null : JSON.parse(execFileSync(php, [join(here, "seed-site.php"), root], { encoding: "utf8" }));
   const port = await freePort(Number(process.env.WYSITE_BROWSER_PORT_BASE) || 0);
   const url = `http://127.0.0.1:${port}`;
   const log = [];
@@ -78,7 +82,7 @@ async function createSite(tmpBase) {
   server.stderr.on("data", (chunk) => log.push(String(chunk)));
   for (let i = 0; i < 100; i++) {
     try {
-      if ((await fetch(`${url}/edit/index.php?action=login`)).ok) break;
+      if ((await fetch(`${url}/edit/assets/studio.css`)).ok) break;
     } catch {
       await sleep(50);
     }
@@ -138,7 +142,7 @@ try {
     try {
       const mod = await import(join(here, file));
       // A check that only needs fixtures served by page.route() opts out of the site with `export const needsSite = false`.
-      if (mod.needsSite !== false) site = await createSite(tmpBase);
+      if (mod.needsSite !== false) site = await createSite(tmpBase, mod.release);
       problems = await mod.default({ browser, site, here });
     } catch (error) {
       problems = [{ check: "check crashed", message: String(error.stack || error) }];

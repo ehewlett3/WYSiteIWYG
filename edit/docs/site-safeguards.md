@@ -3,6 +3,22 @@
 This guide covers four features that keep a site from being changed by accident, and that let parts of it
 look different.
 
+## Editors and administrators
+
+In **Settings → Users → Add User**, Editor is the default. These limits apply to existing Editor accounts after the update too.
+
+| Task | Editor | Administrator |
+|---|---|---|
+| Create a page or post, upload an image, edit adopted content, change titles and publish drafts | Yes | Yes |
+| View lock details and change own password | Yes | Yes |
+| Change standalone HTML, create a homepage, change page type or visibility after creation | No | Yes |
+| Change shared menus, footers, raw admin blocks, templates, plugins and site settings | No | Yes |
+| Move, duplicate, unpublish, delete, restore revisions or run bulk actions | No | Yes |
+
+Editors can publish any accessible adopted draft and update live content. Grant this role to trusted publishers. There is no approval queue. Full locks apply to both roles. [Member areas](member-areas.md) have separate provider checks for editing.
+
+Resetting a password, changing a role, or deleting an account and re-creating the same name signs that account out everywhere. When you change your own password, the browser you used stays signed in and every other one is signed out.
+
 ## Locks
 
 Locks are an **editing safeguard**, not visitor access control: they stop WYSite itself (people and bulk
@@ -51,7 +67,7 @@ The menu and the footer each live in one place: the active templates. Edit eithe
 adopted page, and the change goes to every template and every adopted page that uses the same theme.
 - Standalone and `exclude_template` pages are never touched.
 - Fully locked pages are skipped and counted in the result.
-- Only administrators can edit the footer.
+- Only administrators can edit the menu or footer.
 
 In theme source files, `{{FOOTER}}` marks where the shared footer goes. A theme may also define more shared
 blocks, such as a header strip or a sidebar, by marking them with type `shared`:
@@ -60,7 +76,7 @@ blocks, such as a header strip or a sidebar, by marking them with type `shared`:
 <!-- WYSITE:BEGIN name="site-footer" type="shared" label="Footer" -->…<!-- WYSITE:END name="site-footer" -->
 ```
 
-**Upgrading older sites.** On sites made before shared footers, the first visit to Pages turns the footer
+**Upgrading older sites.** On sites made before shared footers, the first administrator visit to Pages turns the footer
 into a shared block once. A backup is taken first. You can also run it from the command line with
 `php edit/cli.php upgrade`.
 
@@ -102,8 +118,7 @@ A site without area themes works exactly as before, with one set of templates an
 
 Importing is how a site starts, and it is rarely needed again. Once one import has finished, Import is
 **retired**:
-- It moves from the main menu to a small "Import (used <date>)" link under Tools.
-- It stays reachable.
+- It leaves the sidebar. Open **Tools → Import** for the last-use date and **Open Import**. Individual pages still have adoption controls in Details.
 - You can also retire it by hand with **Mark the import as done**, or `php edit/cli.php import-done`.
 
 **When it's retired, another import needs a confirmation:**

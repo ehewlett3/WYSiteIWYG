@@ -188,6 +188,12 @@ final class SettingsStore
         return $this->stateCache;
     }
 
+    /** A session preference never changes the appearance for other users. */
+    public function workspaceTheme(): string
+    {
+        return ($_SESSION['wysite_theme'] ?? $this->stateGet('studio_theme', 'light')) === 'dark' ? 'dark' : 'light';
+    }
+
     public function stateGet(string $key, mixed $default = null): mixed
     {
         $st = $this->state();

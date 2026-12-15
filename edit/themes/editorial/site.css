@@ -15,6 +15,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 html { font-size: 16px; -webkit-font-smoothing: antialiased; }
 body {
+  overflow-wrap: anywhere;
   margin: 0;
   background: var(--site-bg);
   color: var(--site-ink);
@@ -28,7 +29,9 @@ img { max-width: 100%; height: auto; border-radius: 6px; }
 
 .site-shell { max-width: var(--max-width); margin: 0 auto; padding: 0 1.5rem; }
 
+a:focus-visible { outline: 3px solid var(--site-accent); outline-offset: 4px; }
 .site-header {
+  border-top: 4px solid var(--site-accent);
   border-bottom: 1px solid var(--site-border);
   background: var(--site-surface);
   padding: 1.1rem 0;
@@ -106,7 +109,14 @@ h1, h2, h3, h4 {
   letter-spacing: -0.015em;
   color: var(--site-ink);
 }
-h1 { font-size: clamp(2rem, 4vw, 3rem); margin: 0 0 0.75rem; }
+.page-header::before, .post-header::before {
+  content: "";
+  display: block;
+  width: 3rem;
+  border-top: 3px solid var(--site-accent);
+  margin-bottom: 1rem;
+}
+h1 { text-wrap: balance; font-size: clamp(2.15rem, 5vw, 3.6rem); margin: 0 0 0.75rem; }
 h2 { font-size: clamp(1.45rem, 2.5vw, 1.9rem); margin: 2rem 0 0.75rem; }
 h3 { font-size: 1.25rem; margin: 1.5rem 0 0.5rem; }
 .page-lead { font-size: 1.15rem; color: var(--site-muted); margin: 0; }
@@ -148,7 +158,7 @@ pre code { background: none; padding: 0; color: inherit; }
 
 .blog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 1.5rem;
   margin-top: 2rem;
 }
@@ -207,7 +217,7 @@ pre code { background: none; padding: 0; color: inherit; }
 }
 .ws-feature-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 1.25rem;
   margin: 2rem 0;
 }
@@ -226,7 +236,10 @@ pre code { background: none; padding: 0; color: inherit; }
 }
 
 @media (max-width: 720px) {
+  .site-shell { padding-inline: 1.1rem; }
   .site-main { padding: 2rem 0 3rem; }
+  .main-menu a { display: inline-block; padding-block: .5rem; }
+  .pagination { flex-wrap: wrap; }
   .site-header__inner { flex-direction: column; align-items: flex-start; }
   .main-menu ul { position: static; box-shadow: none; border: 0; padding-left: 1rem; display: block; }
 }

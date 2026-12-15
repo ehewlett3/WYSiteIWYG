@@ -65,7 +65,7 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
       <div class="ws-grid ws-grid--2">
         <label class="ws-field">
           <span>Page Kind</span>
-          <select name="kind">
+          <select name="kind" <?= $isAdmin ? '' : 'disabled' ?>>
             <option value="page" <?= $kind === 'page' ? 'selected' : '' ?>>Page</option>
             <option value="blog-post" <?= $kind === 'blog-post' ? 'selected' : '' ?>>Blog Post</option>
             <option value="home" <?= $kind === 'home' ? 'selected' : '' ?>>Home</option>
@@ -102,7 +102,7 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
       <div class="ws-grid ws-grid--2">
         <label class="ws-field">
           <span>Visibility</span>
-          <select name="visibility">
+          <select name="visibility" <?= $isAdmin ? '' : 'disabled' ?>>
             <option value="" <?= empty($page['is_unlisted']) ? 'selected' : '' ?>>Public</option>
             <option value="unlisted" <?= !empty($page['is_unlisted']) ? 'selected' : '' ?>>Unlisted (noindex, excluded from feeds/sitemap)</option>
           </select>
@@ -114,12 +114,12 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
         </label>
       </div>
 
+      <?php if ($isAdmin): ?>
       <label class="ws-check">
         <input type="checkbox" name="exclude_template" value="1" <?= !empty($page['exclude_template']) ? 'checked' : '' ?>>
         <span>Keep own layout (<code>exclude_template</code> — theme rebuilds will not overwrite this page's HTML shell)</span>
       </label>
 
-      <?php if ($isAdmin): ?>
         <label class="ws-field">
           <span>Admin-Only Raw HTML Blocks <small class="ws-faint">(comma-separated block names)</small></span>
           <input type="text" name="admin_blocks" value="<?= h((string) ($meta['admin_blocks'] ?? '')) ?>" placeholder="e.g. embed-widget">
@@ -135,7 +135,7 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
   <!-- Right Column: Publishing, Theme Adoption, Move, Duplicate, Delete -->
   <div class="ws-stack">
     <section class="ws-card ws-stack">
-      <h2>Publishing &amp; Theme Mode</h2>
+      <h2>Publishing</h2>
       <div class="ws-small ws-muted">
         File: <code class="ws-mono"><?= h($relPath) ?></code> &nbsp;·&nbsp; Public URL: <code class="ws-mono">/<?= h($url) ?></code>
       </div>
@@ -147,7 +147,7 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
             <input type="hidden" name="path" value="<?= h($key) ?>">
             <button type="submit" class="ws-btn ws-btn--primary">Publish Live Now</button>
           </form>
-        <?php else: ?>
+        <?php elseif ($isAdmin): ?>
           <form method="post" action="<?= h($appUrl . '/index.php?action=unpublish-page') ?>" data-ws-confirm="Move this live page back to private drafts? Its public URL will stop serving until republished.">
             <?= $csrfField ?>
             <input type="hidden" name="path" value="<?= h($key) ?>">
@@ -182,6 +182,7 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
       </div>
     </section>
 
+    <?php if ($isAdmin): ?>
     <section class="ws-card ws-stack">
       <h2>Move or Duplicate</h2>
       <form method="post" action="<?= h($appUrl . '/index.php?action=move-page') ?>" class="ws-row">
@@ -215,9 +216,11 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
         </form>
       </div>
     </section>
+    <?php endif; ?>
   </div>
 </div>
 
+<?php if ($isAdmin): ?>
 <!-- Revision History -->
 <section class="ws-card">
   <div class="ws-card__head">
@@ -261,3 +264,4 @@ $headerActions = '<a class="ws-btn" href="' . h($appUrl . '/index.php?action=pag
     </div>
   <?php endif; ?>
 </section>
+<?php endif; ?>

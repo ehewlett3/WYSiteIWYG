@@ -51,7 +51,7 @@ final class ThemesController
             } catch (\Throwable) {
                 return new Response(404, '/* Theme not found */', ['Content-Type' => 'text/css; charset=UTF-8']);
             }
-        }, ['methods' => ['GET'], 'auth' => 'user', 'response' => 'raw', 'csp' => 'none']);
+        }, ['methods' => ['GET'], 'auth' => 'admin', 'response' => 'raw', 'csp' => 'none']);
 
         $router->add('theme-apply', static function (Request $req, ?array $user) use ($app): Response {
             $themeId = trim($req->inputString('theme_id'));

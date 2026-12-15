@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Builds the drop-in installer archive `dist/wysite.zip` and its manifest `dist/latest.json` from Git.
  *
  * The zip holds ONLY edit/ (without tests, runtime *.local.* files, active templates, node_modules and storage
- * other than config.php and .htaccess), plus edit/LICENSE and edit/src/release.json (SHA-256 of every shipped file).
+ * other than config.php, probe.json and .htaccess), plus edit/LICENSE and edit/src/release.json (SHA-256 of every shipped file).
  * It is built from a Git tree, never from the working directory, so stray or untracked files cannot leak into it
  * and every machine builds the same archive.
  *
@@ -33,14 +33,17 @@ const MANIFEST_PATH = 'dist/latest.json';
 /** Run a command (no shell) and return its stdout; throws on a non-zero exit. */
 function run(array $command, ?string $stdin = null): string
 {
-    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    // Batch input can exceed the pipe buffer while git is already waiting for us to read stdout.
+    $input = tmpfile();
+    if ($input === false || ($stdin !== null && fwrite($input, $stdin) !== strlen($stdin))) {
+        throw new RuntimeException('Cannot prepare git input.');
+    }
+    rewind($input);
+    $process = proc_open($command, [0 => $input, 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
     if (!is_resource($process)) {
         throw new RuntimeException('Could not run ' . $command[0] . '.');
     }
-    if ($stdin !== null) {
-        fwrite($pipes[0], $stdin);
-    }
-    fclose($pipes[0]);
+    fclose($input);
     $out = (string) stream_get_contents($pipes[1]);
     $err = (string) stream_get_contents($pipes[2]);
     fclose($pipes[1]);
@@ -63,10 +66,10 @@ function shipped_path(string $path): ?string
         return null;
     }
     $rel = substr($path, 5);
-    if (str_starts_with($rel, 'tests/') || str_starts_with($rel, 'templates/') || str_contains($rel, 'node_modules/')) {
+    if (str_starts_with($rel, 'tests/') || (str_starts_with($rel, 'templates/') && $rel !== 'templates/.htaccess') || str_contains($rel, 'node_modules/')) {
         return null;
     }
-    if (str_starts_with($rel, 'storage/') && $rel !== 'storage/config.php' && $rel !== 'storage/.htaccess') {
+    if (str_starts_with($rel, 'storage/') && !in_array($rel, ['storage/config.php', 'storage/.htaccess', 'storage/probe.json'], true)) {
         return null;
     }
     if ($rel === 'src/release.json' || str_contains($rel, '.local.') || str_ends_with($rel, '.lock')) {
@@ -100,7 +103,12 @@ function shipped_files(string $tree): array
         }
         $entries[$target] = [$m[3], $m[1] === '100755'];
     }
-    foreach (['edit/index.php', 'edit/bootstrap.php', 'edit/LICENSE'] as $required) {
+    foreach ([
+        'edit/index.php', 'edit/bootstrap.php', 'edit/LICENSE', 'edit/src/App.php',
+        'edit/.htaccess', 'edit/storage/.htaccess', 'edit/storage/config.php', 'edit/storage/probe.json',
+        'edit/templates/.htaccess', 'edit/plugins/.htaccess', 'edit/src/.htaccess', 'edit/views/.htaccess',
+        'edit/themes/editorial/page.html', 'edit/themes/editorial/site.css', 'edit/themes/editorial/theme.json',
+    ] as $required) {
         if (!isset($entries[$required])) {
             throw new RuntimeException('The tree has no ' . ($required === 'edit/LICENSE' ? 'LICENSE' : $required) . '.');
         }
@@ -184,10 +192,14 @@ function check_dist(string $repo, array $files, string $build): array
     if (!is_array($release) || ($release['build'] ?? '') !== $build || ($release['files'] ?? null) !== $sums) {
         $problems[] = 'edit/src/release.json in the zip does not describe build ' . $build . '.';
     }
+    if ($zip->numFiles !== count($files) + 1 || ($release['version'] ?? null) !== ($manifest['version'] ?? null)
+        || ($release['date'] ?? null) !== ($manifest['date'] ?? null)) {
+        $problems[] = 'Archive entry count, version or date differs from the manifest.';
+    }
     $seen = [];
     for ($i = 0; $i < $zip->numFiles; $i++) {
         $name = (string) $zip->getNameIndex($i);
-        if (str_ends_with($name, '/') || $name === 'edit/src/release.json') {
+        if ($name === 'edit/src/release.json') {
             continue;
         }
         $seen[$name] = true;
@@ -272,9 +284,6 @@ try {
             $add($name, $contents, $executable);
         }
         $add('edit/src/release.json', $releaseJson);
-        $zip->addEmptyDir('edit/templates');
-        $zip->setMtimeName('edit/templates/', $entryMtime);
-        $zip->setExternalAttributesName('edit/templates/', ZipArchive::OPSYS_UNIX, 040755 << 16);
         if (!$zip->close()) {
             throw new RuntimeException('Could not write ' . $tmp . '.');
         }

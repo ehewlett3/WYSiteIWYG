@@ -22,7 +22,7 @@ final class PagesController
             }
             // One-time upgrades (the footer becomes a shared block); a no-op once done.
             try {
-                $upgraded = $app->runUpgrades();
+                $upgraded = $user['is_admin'] ? $app->runUpgrades() : null;
                 if ($upgraded !== null && !$upgraded['already']) {
                     Flash::info('The footer is now a shared block: edit it on any page. Updated ' . $upgraded['templates'] . ' template(s) and ' . ($upgraded['pages'] + $upgraded['rerendered']) . ' page(s); backup ' . $upgraded['backup_id'] . '.');
                 }
@@ -30,7 +30,7 @@ final class PagesController
                 Flash::warning('The footer upgrade did not finish: ' . $e->getMessage());
             }
 
-            $all = $app->pageIndex()->all(false);
+            $all = $user['is_admin'] ? $app->pageIndex()->all(false) : array_values(array_filter($app->pageIndex()->adoptedPages(), $app->pages()->isEditorPage(...)));
             $counts = [
                 'all' => count($all),
                 'adopted' => 0,
@@ -86,7 +86,7 @@ final class PagesController
                     'visibility' => $req->inputString('visibility', ''),
                     'add_to_menu' => $req->inputBool('add_to_menu', false),
                     'body' => $req->inputString('body'),
-                ]);
+                ], (bool) $user['is_admin']);
                 $app->audit()->record($user['username'], 'create-page', $created['key'], ['kind' => $created['kind']], $req->clientIp());
                 Flash::success('Created "' . $created['title'] . '" at ' . $created['path'] . '.');
                 if ($req->inputBool('open_editor', false)) {
@@ -101,8 +101,8 @@ final class PagesController
         $router->add('page-details', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->queryString('path');
             try {
-                $page = $app->pages()->readPage($key);
-                $revisions = $app->revisions()->listFor($page['key']);
+                $page = $app->pages()->readForEditing($key, (bool) $user['is_admin']);
+                $revisions = $user['is_admin'] ? $app->revisions()->listFor($page['key']) : [];
                 $lock = $app->pageLocks()->ruleFor((string) $page['key']);
                 return Response::html($app->view()->render('pages/details', [
                     'page' => $page,
@@ -132,12 +132,14 @@ final class PagesController
                     'admin_blocks' => $req->inputString('admin_blocks'),
                 ], (bool) $user['is_admin']);
 
-                // Keep .htaccess unlisted X-Robots-Tag block synchronized
-                $unlistedUrls = array_values(array_map(
-                    static fn(array $p): string => (string) $p['url'],
-                    array_filter($app->pageIndex()->allPublicPages(false), static fn(array $p): bool => !empty($p['is_unlisted']))
-                ));
-                $app->rootHtaccess()->syncUnlistedHeaders($unlistedUrls);
+                if ($user['is_admin']) {
+                    // Keep .htaccess unlisted X-Robots-Tag block synchronized
+                    $unlistedUrls = array_values(array_map(
+                        static fn(array $p): string => (string) $p['url'],
+                        array_filter($app->pageIndex()->allPublicPages(false), static fn(array $p): bool => !empty($p['is_unlisted']))
+                    ));
+                    $app->rootHtaccess()->syncUnlistedHeaders($unlistedUrls);
+                }
 
                 $app->audit()->record($user['username'], 'save-metadata', $updated['key'], [], $req->clientIp());
                 Flash::success('Saved page details.');
@@ -150,7 +152,7 @@ final class PagesController
 
         $router->add('publish-draft', static function (Request $req, ?array $user) use ($app): Response {
             try {
-                $pub = $app->pages()->publishDraft($req->inputString('path'));
+                $pub = $app->pages()->publishDraft($req->inputString('path'), (bool) $user['is_admin']);
                 $app->audit()->record($user['username'], 'publish-draft', $pub['key'], [], $req->clientIp());
                 Flash::success('Published "' . $pub['title'] . '" live at /' . $pub['url']);
                 return Response::redirect($app->appUrl() . '/index.php?action=page-details&path=' . rawurlencode($pub['key']));
@@ -170,7 +172,7 @@ final class PagesController
                 Flash::error($e->getMessage());
                 return Response::redirect($app->appUrl() . '/index.php?action=pages');
             }
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('move-page', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->inputString('path');
@@ -183,7 +185,7 @@ final class PagesController
                 Flash::error($e->getMessage());
                 return Response::redirect($app->appUrl() . '/index.php?action=page-details&path=' . rawurlencode($key));
             }
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('duplicate-page', static function (Request $req, ?array $user) use ($app): Response {
             try {
@@ -194,7 +196,7 @@ final class PagesController
                 Flash::error($e->getMessage());
             }
             return Response::redirect($app->appUrl() . '/index.php?action=pages');
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('delete-page', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->inputString('path');
@@ -207,7 +209,7 @@ final class PagesController
                 Flash::error($e->getMessage());
             }
             return Response::redirect($app->appUrl() . '/index.php?action=pages');
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('adopt-page', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->inputString('path');
@@ -249,6 +251,10 @@ final class PagesController
                 return Response::redirect($app->appUrl() . '/index.php?action=pages');
             }
 
+            if ($op === 'adopt' && count($selected) > 1 && $app->importRetirement()->isRetired()) {
+                Flash::warning('Use Tools → Import → Adopt to confirm adopting multiple pages.');
+                return Response::redirect($app->appUrl() . '/index.php?action=import-adopt');
+            }
             $done = 0;
             $errors = 0;
             $locked = 0;
@@ -285,7 +291,7 @@ final class PagesController
             Flash::success("Bulk action ({$op}) completed on {$done} page(s)" . ($errors ? " ({$errors} skipped)" : '')
                 . ($locked ? " ({$locked} locked, left as they were)" : '') . '.');
             return Response::redirect($app->appUrl() . '/index.php?action=pages');
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('revision-diff', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->queryString('path');
@@ -303,7 +309,7 @@ final class PagesController
                 Flash::error($e->getMessage());
                 return Response::redirect($app->appUrl() . '/index.php?action=page-details&path=' . rawurlencode($key));
             }
-        }, ['methods' => ['GET'], 'auth' => 'user']);
+        }, ['methods' => ['GET'], 'auth' => 'admin']);
 
         $router->add('revision-restore', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->inputString('path');
@@ -318,6 +324,6 @@ final class PagesController
                 Flash::error($e->getMessage());
             }
             return Response::redirect($app->appUrl() . '/index.php?action=page-details&path=' . rawurlencode($key));
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
     }
 }

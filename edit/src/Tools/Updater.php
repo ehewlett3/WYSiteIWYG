@@ -113,6 +113,11 @@ final class Updater
             throw new RuntimeException('Invalid release manifest from update server.');
         }
         $installed = $this->installedInfo();
+        // A site may have been installed from a newer ZIP than the configured channel.
+        if (($installed['build'] ?? '') !== $latest['build'] && !empty($installed['date'])
+            && strtotime((string) ($latest['date'] ?? '')) < strtotime((string) $installed['date'])) {
+            throw new RuntimeException('The update channel is older than this installation. Keeping the installed build.');
+        }
         $latest['update_available'] = ($installed['build'] ?? '') !== $latest['build'];
         $latest['compatible'] = preg_match('/^\d+\./', (string) ($latest['version'] ?? '')) === 1
             && self::major((string) $latest['version']) === self::major((string) ($installed['version'] ?? '2.0.0'));
@@ -175,10 +180,10 @@ final class Updater
                 }
                 $rel = substr($name, 5);
                 // NEVER touch owner storage runtime files or active templates!
-                if (str_starts_with($rel, 'storage/') && $rel !== 'storage/config.php' && $rel !== 'storage/.htaccess') {
+                if (str_starts_with($rel, 'storage/') && !in_array($rel, ['storage/config.php', 'storage/.htaccess', 'storage/probe.json'], true)) {
                     continue;
                 }
-                if (str_starts_with($rel, 'templates/')) {
+                if (str_starts_with($rel, 'templates/') && ($rel !== 'templates/.htaccess' || is_file($editRoot . '/' . $rel))) {
                     continue;
                 }
                 $dest = $editRoot . '/' . $rel;
@@ -230,6 +235,32 @@ final class Updater
         }
         $manifest = json_decode((string) $zip->getFromName('edit/src/release.json'), true);
         $this->assertCompatibleVersion(is_array($manifest) ? (string) ($manifest['version'] ?? '') : '');
+        // Verify the entire inventory before writing anything, including for local CLI updates.
+        $remaining = $manifest['files'] ?? null;
+        if (!is_array($remaining) || !isset($remaining['edit/src/App.php'])) {
+            throw new RuntimeException('Missing release checksums.');
+        }
+        $seen = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = (string) $zip->getNameIndex($i);
+            if (!str_starts_with($name, 'edit/') || str_contains($name, '\\') || str_contains($name, '..')
+                || str_contains($name, '//') || str_contains($name, '/./') || isset($seen[$name])) {
+                throw new RuntimeException('Invalid or duplicate release entry.');
+            }
+            $seen[$name] = true;
+            // Earlier 2.x builds included an explicit empty directory.
+            if (in_array($name, ['edit/src/release.json', 'edit/LICENSE', 'edit/templates/'], true)) {
+                continue;
+            }
+            $contents = $zip->getFromIndex($i);
+            if (!is_string($contents) || ($remaining[$name] ?? null) !== hash('sha256', $contents)) {
+                throw new RuntimeException('Release checksum mismatch for ' . $name . '.');
+            }
+            unset($remaining[$name]);
+        }
+        if ($remaining !== []) {
+            throw new RuntimeException('Release is missing files listed in its manifest.');
+        }
     }
 
     /** Roll back the newest archive; returns files restored plus files removed. */

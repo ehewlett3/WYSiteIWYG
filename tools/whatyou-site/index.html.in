@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WYSite — Edit your static site in the browser</title>
+<meta name="description" content="Edit your existing HTML pages in place. Add a visual editor, shared themes and publishing tools to a PHP site with one download.">
+<meta name="theme-color" content="#0b0d0c">
+<link rel="canonical" href="https://whatyou.site/">
+<link rel="preload" href="fonts/chakra-petch-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+<script src="demo.js" defer></script>
+</head>
+<body>
+<a href="#main" class="skip">Skip to content</a>
+<header class="mast">
+  <div class="mast__inner wrap">
+    <a href="./" class="brand" aria-label="WYSite home">
+      <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 18 18"><rect x="2" y="2" width="14" height="3" rx="1"/><rect x="2" y="7.5" width="9" height="3" rx="1"/><rect x="2" y="13" width="12" height="3" rx="1"/></svg></span>
+      <span class="brand__text"><span class="brand__kicker">whatyou.site</span><span class="brand__title">WYSite</span></span>
+    </a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a><a href="#workflow">How it works</a><a href="#install">Install</a><a href="https://github.com/ehewlett3/WYSiteIWYG" class="nav__gh">GitHub ↗</a>
+      <a href="wysite.zip" class="nav__cta" download>Download</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+
+<section class="wrap hero">
+  <div class="hero__grid">
+    <div class="intro">
+      <p class="eyebrow">WYSite 2.0 · open source · static HTML</p>
+      <h1>Edit the page.<br><em>Keep the HTML.</em></h1>
+      <p class="lead">Give your team a visual editor for the site you already have. WYSite saves every change to the HTML files your visitors read. No database, no build pipeline, no lock-in.</p>
+      <div class="actions"><a class="btn btn--primary" href="wysite.zip" download>Download WYSite <span aria-hidden="true">↓</span></a><a class="btn btn--ghost" href="#install">Installation guide</a></div>
+      <p class="fine">wysite.zip · PHP 8.2+ · <a href="latest.json">SHA-256 &amp; build</a></p>
+    </div>
+
+    <div class="example" id="demo">
+      <div class="window">
+        <div class="frame"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><code>field-notes/index.html</code><span class="frame__live" aria-hidden="true">● live</span></div>
+        <div class="sample">
+          <div class="journal"><b>FIELD NOTES</b><span>Vol. 03 &nbsp;/&nbsp; Pacific Northwest</span></div>
+          <svg viewBox="0 0 600 205" aria-hidden="true">
+            <defs>
+              <pattern id="water" patternUnits="userSpaceOnUse" width="80" height="9"><path d="M0 0h57m7 5h28M0 5h27" stroke="#f9edd0" stroke-width="1.5"/></pattern>
+              <pattern id="grain" patternUnits="userSpaceOnUse" width="4" height="4"><circle cx="1" cy="1" r=".65" fill="#18241e" opacity=".22"/></pattern>
+              <path id="tree" d="M0 0l-10 27 5-2-11 22 8-4-14 24 19-6v14h6V61l19 6L8 43l8 4L5 25l5 2Z"/>
+            </defs>
+            <rect width="600" height="205" fill="#ffda92"/>
+            <circle cx="380" cy="93" r="65" fill="#f65632"/>
+            <path fill="#ea9762" d="M0 80 92 44l42 26 43-6 44 22 57-16 51 20 27 5 21 12 78-37 15 4 54-24 76-26v111H0Z"/>
+            <path fill="#57786c" d="M0 50 112 82 166 87 255 105 291 119 403 129 430 118 468 109 600 70V151H0Z"/>
+            <path fill="#1e524e" d="m0 77 78 15 56 15 52 4 110 29H0zm600 8-72 19-25 17-84 10-31 10h212Z"/>
+            <path fill="#80b6a2" d="M0 141h600v64H0z"/>
+            <path fill="url(#water)" d="M0 141h600v64H0z"/>
+            <path fill="#ffe5a7" d="M329 144h104l-68 5 38 3-40 3 54 3-46 2 24 3-38 3 34 2-18 5 38 3-54 3 39 4-43 3h64l-30 5 13 3h-50l12-4-22-5 29-4-39-3 36-4-24-8 25-5-30-4 29-6Z"/>
+            <g fill="#122f2c">
+              <path d="m0 113 70 10 76 25 38 4 68 17 49 8-95 6 85 22H0Zm600-3-62 26-15 15-37 9-27 10 87 3-38 12-62 10-28 10h182Z"/>
+              <use href="#tree" transform="translate(16 6) scale(1.85)"/><use href="#tree" transform="translate(53 43) scale(1.5)"/><use href="#tree" transform="translate(88 28) scale(1.84)"/><use href="#tree" transform="translate(120 86)"/><use href="#tree" transform="translate(155 76) scale(1.24)"/><use href="#tree" transform="translate(187 110) scale(.8)"/><use href="#tree" transform="translate(212 125) scale(.66)"/>
+              <use href="#tree" transform="translate(493 126) scale(.55)"/><use href="#tree" transform="translate(524 98) scale(.9)"/><use href="#tree" transform="translate(549 90)"/><use href="#tree" transform="translate(584 33) scale(1.8)"/>
+            </g>
+            <path d="M214 45q11-2 20 7 8-12 19-12m-5-14q7 0 14 6 7-8 15-7m-10 31q6-2 12 4 4-7 12-7" fill="none" stroke="#203832" stroke-width="2.7"/>
+            <rect width="600" height="205" fill="url(#grain)"/>
+          </svg>
+          <div class="snippet">
+            <p class="headline" id="headline">A morning on the inlet</p>
+            <p>We left the dock at first light. A pair of herons followed us along the shore.</p>
+          </div>
+          <div class="toolbar" hidden><span class="toolbar__tag" aria-hidden="true">WYSite</span><button id="edit-title" type="button">✎ &nbsp; Edit title</button><button id="reset-title" type="button" hidden>Reset</button><span role="status" id="state">Try it here</span></div>
+        </div>
+      </div>
+      <p class="caption">// live demo · double-click the title · stays in this tab</p>
+    </div>
+  </div>
+
+  <dl class="stats">
+    <div><dt>Databases required</dt><dd>0</dd></div>
+    <div><dt>ZIP to extract</dt><dd>1</dd></div>
+    <div><dt>Bundled themes</dt><dd>4</dd></div>
+    <div><dt>Real HTML on disk</dt><dd>100%</dd></div>
+  </dl>
+</section>
+
+<div class="marquee" aria-label="Highlights">
+  <ul class="marquee__track">
+    <li>Edit in place</li><li>Real HTML files</li><li>Source mode</li><li>Shared menus &amp; footers</li><li>Four themes</li><li>Area themes</li><li>Locks</li><li>Drafts &amp; scheduling</li><li>Tag archives</li><li>RSS &amp; sitemap</li><li>WordPress import</li><li>Gallery &amp; Calendar</li><li>No database</li>
+  </ul>
+  <ul class="marquee__track" aria-hidden="true">
+    <li>Edit in place</li><li>Real HTML files</li><li>Source mode</li><li>Shared menus &amp; footers</li><li>Four themes</li><li>Area themes</li><li>Locks</li><li>Drafts &amp; scheduling</li><li>Tag archives</li><li>RSS &amp; sitemap</li><li>WordPress import</li><li>Gallery &amp; Calendar</li><li>No database</li>
+  </ul>
+</div>
+
+<section class="wrap section" id="features">
+  <p class="label">01 / Working with WYSite</p>
+  <h2>One page at a time, <em>or a whole site.</em></h2>
+  <p class="sub">The editor works on the files you already publish. There is no second copy of your site in a database to keep in sync.</p>
+  <div class="cards">
+    <article class="card" id="editing"><span class="card__icon" aria-hidden="true">¶</span><h3>Fix a line of text</h3><p>Open a page, double-click a content block and save. Use the rich-text toolbar for images and links, or switch to HTML source. Administrators can also pick a section of existing, unmarked HTML.</p><span class="card__tag">block editing · rich text · source mode</span></article>
+    <article class="card"><span class="card__icon" aria-hidden="true">▤</span><h3>Real files, real URLs</h3><p>Saves write the published HTML. Existing <code>.html</code> pages stay where they are; new pages get clean folder URLs. Moved pages leave redirects behind.</p><span class="card__tag">direct writes · folder URLs · 301s</span></article>
+    <article class="card" id="themes"><span class="card__icon" aria-hidden="true">◩</span><h3>Share a design</h3><p>Preview four bundled themes against your own pages. Adopt just the pages that belong together, give a folder its own look, and leave the archive untouched.</p><span class="card__tag">4-up preview · area themes · optional</span></article>
+    <article class="card"><span class="card__icon" aria-hidden="true">☰</span><h3>Menus &amp; footers, once</h3><p>An administrator edits the menu or footer on any adopted page and it updates every page in that theme, with the current page marked for screen readers.</p><span class="card__tag">shared blocks · one edit · aria-current</span></article>
+    <article class="card" id="publishing"><span class="card__icon" aria-hidden="true">↗</span><h3>Publish with a team</h3><p>Editors create pages and posts, upload images and publish drafts. Administrators control layout, locks and accounts. Schedule a draft and it goes live on time.</p><span class="card__tag">roles · drafts · scheduling</span></article>
+    <article class="card"><span class="card__icon" aria-hidden="true">#</span><h3>Tags, feeds &amp; sitemap</h3><p>Tag your posts and WYSite generates static tag archives, RSS feeds and a sitemap. Unlisted pages stay out of every index.</p><span class="card__tag">static archives · rss · sitemap</span></article>
+    <article class="card"><span class="card__icon" aria-hidden="true">⇩</span><h3>Bring a site with you</h3><p>Mirror an HTML site, rebuild a WordPress site from its REST API, or load a WXR export. Imports resume where they stopped, and Import retires after first use.</p><span class="card__tag">html mirror · wordpress · wxr</span></article>
+    <article class="card"><span class="card__icon" aria-hidden="true">⛨</span><h3>Guard what matters</h3><p>Lock a page, a folder or the whole site against accidental re-theming or any change. Bulk tools skip locked pages and tell you which ones.</p><span class="card__tag">layout locks · full locks · audit log</span></article>
+    <article class="card"><span class="card__icon" aria-hidden="true">⚙</span><h3>Maintain it calmly</h3><p>Site health finds broken links and forms a static site can’t serve. Backups, search and replace, static export, and one-click updates with rollback.</p><span class="card__tag">site health · backups · updates</span></article>
+  </div>
+</section>
+
+<section class="wrap section deploy">
+  <div class="deploy__prose">
+    <p class="label">02 / Deployment model</p>
+    <h2>One folder. <em>Your whole editor.</em></h2>
+    <p>Your pages stay where they are. The editor lives beside them in <code>edit/</code>, with its private files protected by the rules that come in the ZIP.</p>
+    <p>Visitors read plain HTML: no PHP renderer, no session cookie, nothing to slow the page down. Signed-in editors work on those same files.</p>
+    <a class="btn btn--ghost" href="#install">Read the checklist →</a>
+  </div>
+  <div class="term" role="img" aria-label="A web root with your existing pages and the edit folder beside them">
+    <div class="frame"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><code>your-host / public_html</code><span></span></div>
+<pre aria-hidden="true"><span class="c-dim"># your existing site</span>
+<span class="c-dir">public_html/</span>
+  index.html
+  about.html
+  blog/first-post/index.html
+  assets/site.css
+
+<span class="c-dim"># extract wysite.zip here</span>
+<span class="c-hi">edit/</span>              <span class="c-dim">← the editor</span>
+  <span class="c-hi">index.php</span>        <span class="c-dim">← setup &amp; sign-in</span>
+  storage/         <span class="c-dim">← private: accounts, drafts</span>
+  themes/          <span class="c-dim">← four bundled themes</span>
+  plugins/         <span class="c-dim">← gallery, calendar</span>
+
+<span class="c-dim"># then open</span>
+<span class="c-url">https://yoursite.com/edit/</span><span class="cursor"></span></pre>
+  </div>
+</section>
+
+<section class="wrap section" id="workflow">
+  <p class="label">03 / Editorial workflow</p>
+  <h2>How an edit <em>works.</em></h2>
+  <p class="sub">From opening a page to publishing a change takes seconds, because nothing sits between you and the file.</p>
+  <ol class="steps">
+    <li><span class="steps__num">01 — Open</span><h3>Open a page</h3><p>Pick a page in the dashboard, or follow the signed-in link on your live site. The editing bar docks at the bottom, clear of your navigation.</p></li>
+    <li><span class="steps__num">02 — Select</span><h3>Choose a block</h3><p>Double-click a content block to edit it in place. Administrators can select any section of the page, even HTML with no markers.</p></li>
+    <li><span class="steps__num">03 — Edit</span><h3>Make the change</h3><p>Use the rich-text toolbar, or flip to source for raw HTML. Change text, links, images or structure.</p></li>
+    <li><span class="steps__num">04 — Save</span><h3>Write to disk</h3><p>Save writes the page file and keeps a revision. A draft stays private until you publish it; an edit to a live page is live at once.</p></li>
+  </ol>
+</section>
+
+<section class="wrap section guide" id="install">
+  <div>
+    <p class="label">04 / Installation</p>
+    <h2>Drop in <em>one folder.</em></h2>
+    <p class="sub">Extract one ZIP in your web root, open <code>/edit/</code>, and create your administrator account.</p>
+    <a href="wysite.zip" class="btn btn--primary" download>Get wysite.zip <span aria-hidden="true">↓</span></a>
+    <p class="fine"><a href="latest.json">Check the SHA-256 and build</a> · <a href="https://github.com/ehewlett3/WYSiteIWYG/blob/main/DEPLOYMENT.md">Server guide ↗</a></p>
+  </div>
+  <ol class="checklist">
+    <li><h3>Prepare your host</h3><p>Back up your site. Use PHP 8.2 or newer with DOM, JSON and mbstring. Give the site’s PHP account write access. Restrict first setup to yourself or configure <code>WYSITE_INSTALL_TOKEN</code> before upload.</p></li>
+    <li><h3>Extract the ZIP in the web root</h3><p>Look for <code>edit/index.php</code> next to your public files. Include hidden files. Apache needs the supplied <code>.htaccess</code> rules enabled. On Nginx or Caddy, configure private folders using the server guide.</p></li>
+    <li><h3>Check protection and sign in</h3><p>Confirm that <code>/edit/storage/probe.json</code> exists on disk and returns 403 or 404 in a browser. Open <code>/edit/</code>, review the checks and create the first administrator. After 30 minutes, setup needs a token from the server.</p></li>
+    <li><h3>Make your first edit</h3><p>Choose <strong>Pages → New page</strong>. Save a draft, then publish from Details. For an existing live page, saving an edit changes what visitors see immediately.</p></li>
+  </ol>
+</section>
+
+<section class="wrap section questions" id="guide">
+  <p class="label">05 / Before you move</p>
+  <h2>Questions, <em>answered.</em></h2>
+  <details id="imports"><summary>Can I bring over a WordPress site?</summary><p>Use Import &amp; Adopt for a mirror, a REST rebuild or a WXR export. Start on a copy. Imports write files to public paths, and WordPress mirrors keep theme scripts. Review forms, links and listings before launch. After the first import, find it under Tools.</p></details>
+  <details><summary>Can I upgrade from WYSite 1.x?</summary><p>Install 2.x separately. Back up everything first, including custom themes, member data and server rules. Recreate accounts and check the copied site before switching traffic. The 2.x updater handles 2.x releases only.</p></details>
+  <details><summary>Can I keep some pages private?</summary><p>A draft stays out of the public folder. An unlisted page is visible to anyone with the link. For restricted pages, WYSite works with a separate membership application that serves the files and checks permissions.</p></details>
+  <details><summary>What happens if I remove WYSite?</summary><p>Published HTML and public assets remain on disk. Keep both. Editing, scheduled work and plugin services need the application. Back up the editor folder privately to retain drafts, revisions and settings.</p></details>
+</section>
+
+<section class="wrap quote">
+  <blockquote>The best editor is the one that <em>disappears</em>, leaving you with your pages and a save button.</blockquote>
+  <p class="quote__cite">WYSite design philosophy · whatyou.site</p>
+</section>
+
+<section class="wrap cta">
+  <div><h2>Ready to edit in place?</h2><p>Drop the editor into <code>/edit/</code> and start publishing in minutes.</p></div>
+  <div class="cta__actions"><a class="btn btn--dark" href="wysite.zip" download>Download wysite.zip <span aria-hidden="true">↓</span></a><a class="btn btn--outline" href="https://github.com/ehewlett3/WYSiteIWYG">Source on GitHub ↗</a></div>
+</section>
+
+</main>
+<footer class="foot">
+  <div class="wrap foot__inner"><p><strong>WYSite</strong> · what you see is your site</p><p><a href="https://github.com/ehewlett3/WYSiteIWYG">GitHub ↗</a> · <a href="latest.json">build</a> · <a href="#main">top ↑</a></p></div>
+</footer>
+</body>
+</html>

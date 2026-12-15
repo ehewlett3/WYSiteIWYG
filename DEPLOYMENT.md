@@ -1,5 +1,16 @@
 # Deploying WYSite 2.0
 
+**[Download wysite.zip](dist/wysite.zip)** · [Release manifest](dist/latest.json) · [Direct download from GitHub main](https://github.com/ehewlett3/WYSiteIWYG/raw/main/dist/wysite.zip)
+
+## Install from the ZIP
+
+1. Back up the web root and private site data. For a 1.x site, use a separate copy and plan the [migration](REVIEW-2026-12-15.md#moving-from-1x) before switching traffic.
+2. Check PHP and configure directory protection below. Restrict setup to the owner or set a private `WYSITE_INSTALL_TOKEN` in PHP’s environment **before** putting the files on a public host.
+3. Compare `sha256sum wysite.zip` with `sha256` in the same build’s manifest. Extract in the directory containing the site’s `index.html`. The result should include `edit/index.php`, `edit/storage/.htaccess` and `edit/templates/.htaccess`. Preserve dotfiles on SFTP. Remove any uploaded ZIP from the document root.
+4. Give the site’s PHP account write access to the site root, `edit/storage/`, `edit/templates/`, `edit/themes/` and the public content it manages. On Virtualmin use the domain account. For the built-in updater PHP also needs write access to program directories.
+5. Check that `/edit/storage/probe.json` returns **403 or 404** while the file exists on disk. Open `/edit/`, review warnings and create the first administrator. Optional starter pages are preselected on an empty site. Verify a signed-out visit to a published page and check that `/edit/templates/page.html` is blocked.
+6. On a subdirectory install, prefix every URL and protection rule with that path. For example, `/club/edit/` uses `/club/edit/storage/probe.json`.
+
 ## Server Requirements
 
 - **PHP 8.2+** (tested on PHP 8.2 and 8.3)
@@ -11,7 +22,7 @@
 
 WYSite ships `.htaccess` rules for **Apache 2.4** (`AllowOverride All`) that block HTTP access to:
 - `edit/storage/` (users, sessions, secrets, drafts, backups, revisions, jobs)
-- `edit/src/` and `edit/views/` and `edit/tests/`
+- `edit/src/`, `edit/views/`, `edit/templates/` and, in a checkout, `edit/tests/`
 - `edit/plugins/` (source PHP — published assets are served from `/assets/plugins/<id>/`)
 - PHP execution inside `/assets/`
 
@@ -45,7 +56,7 @@ respond @wysite_private 403
 respond @assets_php 403
 ```
 
-You can verify protection anytime in **Settings → System** — WYSite probes `edit/storage/.htaccess` over HTTP and warns immediately if it is reachable.
+You can verify protection anytime in **Settings → System** — WYSite checks a harmless `edit/storage/probe.json` file. Successful HTTP responses block setup. Unreachable or inconclusive probes need a manual check. The PHP development server ignores Apache rules and is unsuitable for public hosting.
 
 ## Moved-Page Redirects (301s)
 
@@ -136,7 +147,8 @@ When no users exist, `/edit/` opens the initial installer for **30 minutes** aft
 If that window has closed, unlock installation safely using either:
 - Environment variable: `WYSITE_INSTALL_TOKEN=your-random-secret` (when set, it is always required, even inside the window)
 - Or the generated one-time token: once the window has closed, opening `/edit/` creates `edit/storage/install-token.local.json` (mode 0600). Read its `"token"` value over SSH/SFTP and paste it into the installer form. The file is deleted once setup completes.
-- Or re-upload/touch `edit/index.php` to reopen the 30-minute window.
+
+If `edit/storage/users.local.json` is ever damaged or unreadable, WYSite shows a "needs attention" page and lets nobody sign in. It never treats a damaged file as an empty one, so setup cannot reopen by accident. Restore the file from a backup or fix its permissions. To start accounts over, delete it and run setup again with the install token.
 
 ## Optional Cron Job (Scheduled Publishing & Plugin Schedules)
 
@@ -153,12 +165,14 @@ For exact timing on a quiet site, run it every 5 minutes via cron as well:
 
 ## Updating an Existing Install
 
-Use **Settings → System → Updates** (or `php edit/cli.php update apply`). The updater downloads `dist/wysite.zip` from the configured repository/branch (`update_repository` / `update_branch` in `edit/storage/config.local.php`; the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables override them), verifies the SHA-256 from `dist/latest.json`, and refuses a different major version, a zip without `edit/src/App.php`, and any site root that is a Git checkout. Before overwriting, the old contents go into `edit/storage/updates/backups/<id>.zip` together with a list of files the update adds; **Roll back last update** (or `update rollback`) restores them and deletes the added files. The last three archives are kept. Downloads need outbound HTTPS to `raw.githubusercontent.com` and the PHP `zip` extension. To update by hand, unzip a release over `/edit/`; storage, templates and your content are not in the zip.
+Use **Settings → System → Updates** (or `php edit/cli.php update apply`). The updater downloads `dist/wysite.zip` from the configured repository/branch (`update_repository` / `update_branch` in `edit/storage/config.local.php`; the `WYSITE_UPDATE_REPOSITORY` / `WYSITE_UPDATE_BRANCH` environment variables override them), verifies the SHA-256 from `dist/latest.json`, and refuses a different major version, a zip without `edit/src/App.php`, and any site root that is a Git checkout. Before overwriting, the old contents go into `edit/storage/updates/backups/<id>.zip` together with a list of files the update adds; **Roll back last update** (or `update rollback`) restores them and deletes the added files. The last three archives are kept. Downloads need outbound HTTPS to `raw.githubusercontent.com` and the PHP `zip` extension. For an offline 2.x update, verify the ZIP and run `php edit/cli.php update apply --file=/private/path/wysite.zip`. WYSite checks the release inventory before changing files. Back up modified bundled files first. The ZIP includes defaults and protection files, and excludes user data and active HTML templates. Older updaters may skip the new protection files. Confirm that `edit/templates/.htaccess` and `edit/storage/probe.json` are present after an upgrade.
 
 ## Building a Release Archive
 
-To package a clean drop-in `dist/wysite.zip` and `dist/latest.json`:
+Stage all intended program changes first. The builder reads the Git index. Run these commands from the repository root and include both files under `dist/` in the same commit as the source.
 
 ```bash
 php tools/build-release.php
+php tools/build-release.php --check
+node edit/tests/browser/run.mjs release
 ```

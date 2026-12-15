@@ -91,9 +91,10 @@ final class SystemCheck
 
         // 6. Optional HTTP check: verify edit/storage/ is NOT publicly readable!
         if ($appBaseAbsoluteUrl !== null && $appBaseAbsoluteUrl !== '') {
-            $probeUrl = rtrim($appBaseAbsoluteUrl, '/') . '/storage/.htaccess';
-            $status = self::probeHttpStatus($probeUrl);
-            if ($status === 200) {
+            // A server may deny dotfiles everywhere while still serving private JSON.
+            $probeUrl = rtrim($appBaseAbsoluteUrl, '/') . '/storage/probe.json';
+            $status = is_file($edit . '/storage/probe.json') ? self::probeHttpStatus($probeUrl) : 0;
+            if ($status >= 200 && $status < 300) {
                 $checks[] = [
                     'id' => 'storage_exposure',
                     'label' => 'Storage directory protection',
@@ -106,6 +107,13 @@ final class SystemCheck
                     'label' => 'Storage directory protection',
                     'status' => 'pass',
                     'detail' => 'Blocked over HTTP (HTTP ' . $status . ')',
+                ];
+            } else {
+                $checks[] = [
+                    'id' => 'storage_exposure',
+                    'label' => 'Storage directory protection',
+                    'status' => 'warn',
+                    'detail' => 'Could not confirm protection. Check that edit/storage/probe.json returns 403 or 404.',
                 ];
             }
         }
@@ -130,14 +138,14 @@ final class SystemCheck
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_TIMEOUT => 3,
                 CURLOPT_CONNECTTIMEOUT => 2,
-                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_SSL_VERIFYPEER => true,
             ]);
             curl_exec($ch);
             $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             curl_close($ch);
             return $code;
         }
-        $ctx = stream_context_create(['http' => ['method' => 'HEAD', 'timeout' => 3, 'ignore_errors' => true]]);
+        $ctx = stream_context_create(['http' => ['method' => 'HEAD', 'timeout' => 3, 'follow_location' => 0, 'ignore_errors' => true]]);
         @file_get_contents($url, false, $ctx);
         $headers = $http_response_header ?? [];
         foreach ($headers as $line) {

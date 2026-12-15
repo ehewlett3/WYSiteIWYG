@@ -14,17 +14,27 @@ final class JsonStore
         private readonly Filesystem $fs,
     ) {}
 
-    /** @return array<string, mixed> */
-    public function read(string $absPath, array $default = []): array
+    /**
+     * @param bool $strict for state that must never silently reset (accounts): an existing file that is
+     *                     unreadable, empty or not a JSON object throws instead of returning the default.
+     * @return array<string, mixed>
+     */
+    public function read(string $absPath, array $default = [], bool $strict = false): array
     {
-        if (!is_file($absPath)) {
+        if (!file_exists($absPath)) {
             return $default;
         }
-        $raw = @file_get_contents($absPath);
+        $raw = is_file($absPath) ? @file_get_contents($absPath) : false;
         if (!is_string($raw) || trim($raw) === '') {
+            if ($strict) {
+                throw new StateUnreadableException('Cannot read ' . basename($absPath) . '.');
+            }
             return $default;
         }
         $decoded = json_decode($raw, true);
+        if (!is_array($decoded) && $strict) {
+            throw new StateUnreadableException(basename($absPath) . ' is not valid JSON.');
+        }
         return is_array($decoded) ? $decoded : $default;
     }
 
@@ -44,10 +54,10 @@ final class JsonStore
      * @param callable(array<string, mixed>): array<string, mixed> $mutator
      * @return array<string, mixed>
      */
-    public function update(string $absPath, callable $mutator, array $default = []): array
+    public function update(string $absPath, callable $mutator, array $default = [], bool $strict = false): array
     {
-        return $this->fs->withLock($absPath, function () use ($absPath, $mutator, $default): array {
-            $current = $this->read($absPath, $default);
+        return $this->fs->withLock($absPath, function () use ($absPath, $mutator, $default, $strict): array {
+            $current = $this->read($absPath, $default, $strict);
             $next = $mutator($current);
             $this->write($absPath, $next);
             return $next;

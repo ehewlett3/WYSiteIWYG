@@ -1,13 +1,30 @@
-// studio.js — WYSite 2.0 Studio Dashboard Controller (100% CSP-compliant, zero inline <script>!)
+// studio.js — WYSite 2.0 Dashboard (100% CSP-compliant, zero inline <script>!)
 (function () {
   const appUrl = document.body.dataset.appUrl || "/edit";
   const csrfToken = document.body.dataset.csrfToken || "";
 
   // ---------- Mobile Sidebar Toggle ----------
   const sidebar = document.getElementById("ws-sidebar");
-  document.getElementById("ws-mobile-menu")?.addEventListener("click", () => {
-    sidebar?.classList.toggle("is-open");
+  const menuButton = document.getElementById("ws-mobile-menu");
+  const closeMenu = document.getElementById("ws-mobile-close");
+  const mobile = window.matchMedia("(max-width: 900px)");
+  function setMenu(open) {
+    sidebar?.classList.toggle("is-open", open);
+    menuButton?.setAttribute("aria-expanded", String(open));
+    if (sidebar) sidebar.inert = mobile.matches && !open;
+    if (open) closeMenu?.focus();
+  }
+  setMenu(false);
+  mobile.addEventListener("change", () => setMenu(false));
+  menuButton?.addEventListener("click", () => setMenu(!sidebar?.classList.contains("is-open")));
+  closeMenu?.addEventListener("click", () => { setMenu(false); menuButton?.focus(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && sidebar?.classList.contains("is-open")) closeMenu?.click();
   });
+  document.addEventListener("click", (e) => {
+    if (!sidebar?.contains(e.target) && !menuButton?.contains(e.target)) setMenu(false);
+  });
+  document.querySelector(".ws-nav__link.is-active")?.setAttribute("aria-current", "page");
 
   // ---------- Native <dialog> Modals ([data-ws-open-dialog] & [data-ws-close-dialog]) ----------
   document.querySelectorAll("[data-ws-open-dialog]").forEach((btn) => {
@@ -57,11 +74,11 @@
   document.addEventListener("submit", (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
-    const msg = form.dataset.wsConfirm;
+    const msg = e.submitter?.dataset.wsConfirm || form.dataset.wsConfirm;
     if (!msg || form.dataset.wsConfirmed === "1") return;
     e.preventDefault();
     if (confirmDlg && confirmMsg && confirmOk) {
-      pendingForm = form;
+      pendingForm = { form, submitter: e.submitter };
       confirmMsg.textContent = msg;
       confirmDlg.showModal();
     }
@@ -69,11 +86,12 @@
 
   confirmOk?.addEventListener("click", () => {
     if (pendingForm) {
-      const f = pendingForm;
+      const { form, submitter } = pendingForm;
       pendingForm = null;
       confirmDlg.close();
-      f.dataset.wsConfirmed = "1";
-      f.submit();
+      form.dataset.wsConfirmed = "1";
+      form.requestSubmit(submitter || undefined);
+      delete form.dataset.wsConfirmed;
     }
   });
 
@@ -107,13 +125,21 @@
 
         const matchSearch = !q || hay.includes(q);
         tr.hidden = !(matchFilter && matchSearch);
+        const choice = tr.querySelector('input[name="paths[]"]');
+        if (tr.hidden && choice) choice.checked = false;
       });
+      document.getElementById("ws-no-matches").hidden = !!pagesTable.querySelector("tbody tr:not([hidden])");
+      syncBulkBar();
     }
 
     document.querySelectorAll("[data-ws-page-filter]").forEach((pill) => {
+      pill.setAttribute("aria-pressed", String(pill.classList.contains("is-active")));
       pill.addEventListener("click", () => {
         activeFilter = pill.dataset.wsPageFilter;
-        document.querySelectorAll("[data-ws-page-filter]").forEach((p) => p.classList.toggle("is-active", p === pill));
+        document.querySelectorAll("[data-ws-page-filter]").forEach((p) => {
+          p.classList.toggle("is-active", p === pill);
+          p.setAttribute("aria-pressed", String(p === pill));
+        });
         filterRows();
       });
     });
@@ -123,6 +149,9 @@
     function syncBulkBar() {
       const checked = pagesTable.querySelectorAll('tbody input[name="paths[]"]:checked');
       if (bulkBar && bulkCount) {
+        const visible = pagesTable.querySelectorAll("tbody tr:not([hidden])").length;
+        selectAll.checked = visible > 0 && visible === checked.length;
+        selectAll.indeterminate = checked.length > 0 && checked.length < visible;
         bulkBar.hidden = checked.length === 0;
         bulkCount.textContent = `${checked.length} selected`;
       }
@@ -154,17 +183,35 @@
   function updateUrlPreview() {
     if (!urlPreview) return;
     const kind = newKind?.value || "page";
-    if (postFields) postFields.hidden = kind !== "blog-post";
+    const form = newKind.form;
+    const draft = form.elements.is_draft.checked;
+    const title = form.querySelector("[data-ws-dialog-title]");
+    title.textContent = kind === "home" ? "Create homepage" : kind === "blog-post" ? "New post" : "New page";
+    postFields.hidden = kind !== "blog-post";
+    postFields.querySelectorAll("input,textarea").forEach((el) => el.disabled = postFields.hidden);
+    newSlug.closest("label").hidden = kind === "home";
+    form.elements.publish_at.disabled = !draft;
+    if (form.elements.add_to_menu) form.elements.add_to_menu.disabled = draft || form.elements.visibility.value === "unlisted";
+    form.querySelector('[type="submit"]').textContent = draft ? "Create draft" : "Publish now";
     if (kind === "home") {
       urlPreview.textContent = "index.html (Homepage /)";
       return;
     }
-    const raw = (newSlug?.value || "").trim() || slugify(newTitle?.value || "new-page") || "new-page";
-    urlPreview.textContent = `${raw}/index.html  →  /${raw}/`;
+    const custom = newSlug.value.trim().replace(/^\/+|\/+$/g, "");
+    let path = custom || slugify(newTitle.value.replaceAll("/", "-")) || "new-page";
+    if (!custom && kind === "blog-post") {
+      const [year, month, day] = (form.elements.date.value || new Date().toISOString().slice(0, 10)).split("-");
+      path = urlPreview.dataset.pattern.replace("{slug}", path).replace("{yyyy}", year).replace("{mm}", month).replace("{dd}", day);
+    }
+    if (path === "index") path = "index.html";
+    if (!/\.html?$/i.test(path)) {
+      path = path.split("/").map(slugify).filter(Boolean).join("/") + (urlPreview.dataset.style === "flat" ? ".html" : "/index.html");
+    }
+    urlPreview.textContent = path;
   }
   newTitle?.addEventListener("input", updateUrlPreview);
   newSlug?.addEventListener("input", updateUrlPreview);
-  newKind?.addEventListener("change", updateUrlPreview);
+  newKind?.form.addEventListener("change", updateUrlPreview);
   updateUrlPreview();
 
   // ---------- Unified Live Auto-Continuing Job Runner (NO batch limits!) ----------

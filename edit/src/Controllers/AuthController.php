@@ -32,7 +32,7 @@ final class AuthController
             if ($app->auth()->hasUsers()) {
                 return Response::redirect($app->appUrl() . '/index.php?action=login');
             }
-            $checks = $app->systemCheck()->run();
+            $checks = $app->systemCheck()->run($app->absoluteAppUrl());
             if (!$checks['ok']) {
                 Flash::error('Resolve failing server checks before installing.');
                 return Response::redirect($app->appUrl() . '/index.php?action=install');
@@ -56,7 +56,7 @@ final class AuthController
             }
 
             try {
-                $app->auth()->createUser($username, $password, true);
+                $app->auth()->createUser($username, $password, true, firstOnly: true);
                 $app->installGate()->consume();
 
                 $siteType = $app->pageIndex()->detectSiteType();
@@ -119,6 +119,9 @@ final class AuthController
                 return Response::json(['loggedIn' => false]);
             }
             $rel = $app->paths()->relativeFromRequestPath($req->queryString('path'), $app->siteUrl());
+            if ($rel !== null && !$user['is_admin'] && !$app->pages()->isEditorPage($app->pageIndex()->inspectKey($rel) ?? [])) {
+                $rel = null;
+            }
             return Response::json([
                 'loggedIn' => true,
                 'username' => $user['username'],
@@ -129,9 +132,9 @@ final class AuthController
         }, ['methods' => ['GET'], 'auth' => 'none', 'response' => 'json', 'session' => 'lazy', 'csp' => 'none']);
 
         $router->add('toggle-studio-theme', static function (Request $req, ?array $user) use ($app): Response {
-            $cur = (string) $app->settings()->stateGet('studio_theme', 'light');
+            $cur = (string) $app->settings()->workspaceTheme();
             $next = $cur === 'dark' ? 'light' : 'dark';
-            $app->settings()->stateSave(['studio_theme' => $next]);
+            $_SESSION['wysite_theme'] = $next;
             if ($req->expectsJson()) {
                 return Response::json(['ok' => true, 'studio_theme' => $next]);
             }

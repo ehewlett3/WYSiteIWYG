@@ -421,6 +421,11 @@ final class PageIndex
         return $results;
     }
 
+    public function isExcludedPage(string $path): bool
+    {
+        return $this->isExcludedDir(dirname($path), $this->excludedTopDirs());
+    }
+
     /** @param list<string> $excludedDirs */
     private function isExcludedDir(string $relPath, array $excludedDirs): bool
     {

@@ -272,6 +272,24 @@ final class MemberAreas
         return null;
     }
 
+    /**
+     * The area an absolute path lies in (pages, the template, media), or null.
+     *
+     * @return array{id: string, label: string, dir: string, url_prefix: string, edit_permission: string, default_lock: string}|null
+     */
+    public function areaForAbs(string $absPath): ?array
+    {
+        $norm = str_replace('\\', '/', $absPath);
+        $dirReal = self::real(dirname($norm));
+        $full = ($dirReal !== '' ? $dirReal : dirname($norm)) . '/' . basename($norm);
+        foreach ($this->areas() as $area) {
+            if (str_starts_with($full, $area['dir'] . '/')) {
+                return $area;
+            }
+        }
+        return null;
+    }
+
     /** The URL a page is served at by the membership app: url_prefix + relative path (index.html as its folder). */
     public function urlFor(string $key): string
     {
@@ -315,6 +333,36 @@ final class MemberAreas
         };
         $walk($area['dir'], '');
         sort($out);
+        return $out;
+    }
+
+    /**
+     * An area's pages for the editor's link picker: title, served URL and kind "area". $allowed is asked once per
+     * folder (the edit permission and the folder's URL); pages in folders it refuses are left out.
+     *
+     * @param callable(string, string): bool $allowed
+     * @return list<array{title: string, url: string, kind: string}>
+     */
+    public function linkablePages(string $id, callable $allowed): array
+    {
+        $area = $this->get($id);
+        if ($area === null) {
+            return [];
+        }
+        $folders = [];
+        $out = [];
+        foreach ($this->pages($id) as $rel) {
+            $folder = str_contains($rel, '/') ? substr($rel, 0, (int) strrpos($rel, '/') + 1) : '';
+            $folders[$folder] ??= $allowed($area['edit_permission'], $area['url_prefix'] . $folder);
+            if (!$folders[$folder]) {
+                continue;
+            }
+            $head = (string) @file_get_contents($area['dir'] . '/' . $rel, false, null, 0, 16384);
+            $title = preg_match('/<title[^>]*>(.*?)<\/title>/is', $head, $m)
+                ? trim(html_entity_decode(strip_tags($m[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8'))
+                : '';
+            $out[] = ['title' => $title !== '' ? $title : $rel, 'url' => $this->urlFor(self::KEY_PREFIX . $id . '/' . $rel), 'kind' => 'area'];
+        }
         return $out;
     }
 

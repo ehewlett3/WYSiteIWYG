@@ -96,7 +96,8 @@ final class MarkerCodec
      *   content_start: int,
      *   content_end: int,
      *   start_marker: string,
-     *   end_marker: string
+     *   end_marker: string,
+     *   attrs: array<string, string>
      * }>
      */
     public static function parseBlocks(string $html): array
@@ -135,6 +136,7 @@ final class MarkerCodec
                 'content_end' => $contentEnd,
                 'start_marker' => $m['start'][0],
                 'end_marker' => $m['end'][0],
+                'attrs' => $attrs,
             ];
         }
 
@@ -161,6 +163,41 @@ final class MarkerCodec
                     $b['content_end'] - $b['content_start']
                 );
             }
+        }
+        return null;
+    }
+
+    /**
+     * Set attributes on a named block's BEGIN marker (e.g. edited-by), keeping its other attributes and its content.
+     * name, type and label come first; a null value removes an attribute. Null when the block isn't there.
+     *
+     * @param array<string, string|null> $set
+     */
+    public static function withBlockAttributes(string $html, string $blockName, array $set): ?string
+    {
+        foreach (self::parseBlocks($html) as $b) {
+            if ($b['name'] !== $blockName) {
+                continue;
+            }
+            $attrs = $b['attrs'];
+            foreach ($set as $k => $v) {
+                $k = strtolower((string) $k);
+                if (!preg_match('/^[a-z0-9_-]+$/', $k) || $k === 'name') {
+                    continue;
+                }
+                if ($v === null) {
+                    unset($attrs[$k]);
+                } else {
+                    $attrs[$k] = $v;
+                }
+            }
+            $ordered = ['name' => $b['name']] + array_intersect_key($attrs, ['type' => 1, 'label' => 1]) + $attrs;
+            $parts = [];
+            foreach ($ordered as $k => $v) {
+                $parts[] = $k . '="' . self::encodeAttrValue((string) $v) . '"';
+            }
+            $marker = '<!-- WYSITE:BEGIN ' . implode(' ', $parts) . ' -->';
+            return substr_replace($html, $marker, $b['start_offset'], strlen($b['start_marker']));
         }
         return null;
     }

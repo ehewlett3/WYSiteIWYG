@@ -81,6 +81,28 @@ A save goes through only if all of these are true:
 - **Kept private:** member pages stay out of the sitemap, feeds, menus, static export, Site Health
   report, and AI features.
 - **Backups and history:** backups and page revisions include member pages.
+- **Shared blocks:** a block marked `type="shared"` (a header or footer) can be changed only by an
+  administrator. Saving it on one page writes it to every other page in the area that carries the block,
+  and to `_template.html`. Each page is checked like any other save and keeps a revision; a page that is
+  fully locked, or that the provider won't let you edit, is left as it was and counted in the message.
+- **Links:** the link picker lists the area's pages first (title and URL), in the folders the provider
+  lets you edit (it asks once per folder, with the folder's URL), then the site's public pages.
+
+### Who edited what
+
+Each save records, on the marker of every block it changed, who made the change and when (UTC):
+
+```html
+<!-- WYSITE:BEGIN name="notes" type="page" label="Notes" edited-by="Ada Lovelace" edited-at="2026-12-20T15:04Z" -->
+```
+
+- On member pages the name is the provider's (given and family name); elsewhere it is the WYSite username.
+- Unchanged blocks keep their markers as they were; other attributes on a marker are kept.
+- Tools that write pages themselves can mark their own blocks, for example `edited-by="ai:wiki-build"`, and
+  later update only the blocks still marked as theirs. WYSite never records a person under a name that
+  starts with `ai:`.
+- **Settings → Member areas → Record who edited each block:** on member-area pages (the default), on
+  every page, or off. Page creation, revision restores and shared-block saves are recorded too.
 
 ## Provider contract
 

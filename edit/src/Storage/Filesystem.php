@@ -28,6 +28,9 @@ final class Filesystem
     /** @var list<callable(string): void> guards that throw to refuse a page write or delete */
     private array $pageWriteGuards = [];
 
+    /** @var (callable(string): ?string)|null who is writing a page, for edit attribution (null: don't record) */
+    private $attribution = null;
+
     public function __construct(
         private readonly string $rootPath,
         private readonly string $editPath,
@@ -121,6 +124,17 @@ final class Filesystem
     public function addPageWriteGuard(callable $guard): void
     {
         $this->pageWriteGuards[] = $guard;
+    }
+
+    /**
+     * Edit attribution: $who returns the name to record for a write to this page (null records nothing). Every
+     * page write, filtered or not (shared-block syncs, new pages), stamps the blocks it changes.
+     *
+     * @param callable(string): ?string $who
+     */
+    public function setAttribution(callable $who): void
+    {
+        $this->attribution = $who;
     }
 
     private function guardPage(string $absPath): void
@@ -262,6 +276,10 @@ final class Filesystem
             foreach ($this->pageWriteFilters as $filter) {
                 $filtered = $filter($absPath, $filtered);
             }
+        }
+        if ($this->attribution !== null && ($who = ($this->attribution)($absPath)) !== null && $who !== '') {
+            $before = is_file($absPath) ? @file_get_contents($absPath) : '';
+            $filtered = \WYSite\Html\EditAttribution::stamp(is_string($before) ? $before : '', $filtered, $who);
         }
 
         if (!$this->revisionsPaused() && is_file($absPath)) {

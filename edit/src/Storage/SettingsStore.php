@@ -57,6 +57,8 @@ final class SettingsStore
             'live_banner' => true,
             'page_view_ticks' => true,
             'public_csp' => true,
+            // Record who last edited each block in the page itself: 'member-areas', 'all' (public pages too) or 'off'.
+            'edit_attribution' => 'member-areas',
             'import_image_variants' => 'largest',
             'import_byte_budget_mb' => (int) ($this->config['default_import_budget_mb'] ?? 2048),
             'keep_imported_scripts' => false,

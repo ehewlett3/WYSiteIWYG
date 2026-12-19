@@ -152,7 +152,7 @@ function initEditorShell(context) {
   }
 
   const linkSuggestions = () => {
-    pagesCache ??= apiGet("pages-index").then((d) => d?.pages || []);
+    pagesCache ??= apiGet("pages-index", context.area ? { path: context.pageKey } : {}).then((d) => d?.pages || []);
     return pagesCache;
   };
   const embedsList = () => {
@@ -376,7 +376,7 @@ function initEditorShell(context) {
     const statusText = isNav
       ? "Shared Navigation — saving propagates to all theme-adopted pages"
       : isSharedSync
-        ? `Shared ${region?.dataset.wsLabel || blockName} — saving updates every page in the theme`
+        ? `Shared ${region?.dataset.wsLabel || blockName} — saving updates every page in the ${region?.dataset.wsSharedScope === "area" ? "area" : "theme"}`
         : `${region?.dataset.wsLabel || blockName} — Ctrl/Cmd+S to save`;
 
     document.body.classList.add("ws-editing-active");
@@ -403,7 +403,7 @@ function initEditorShell(context) {
           if (data.menu_propagated > 0) {
             toast(`Saved navigation and propagated to ${data.menu_propagated} adopted page(s).`);
           } else if (typeof data.shared_propagated === "number") {
-            const locked = data.locked_pages > 0 ? ` ${data.locked_pages} locked page(s) left as they were.` : "";
+            const locked = data.locked_pages > 0 ? ` ${data.locked_pages} page(s) left as they were (locked, or not yours to edit).` : "";
             toast(`Saved. Updated ${data.shared_propagated} page(s) and ${data.shared_templates} template(s).${locked}`);
           } else {
             toast("Saved changes.");

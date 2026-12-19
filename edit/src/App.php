@@ -174,6 +174,16 @@ final class App
                     }
                 }
             });
+            // Edit attribution: who changed each block, recorded in the page (setting edit_attribution).
+            $fs->setAttribution(function (string $absPath): ?string {
+                $mode = (string) $this->settings()->get('edit_attribution', 'member-areas');
+                $user = $this->actingUser();
+                if ($mode === 'off' || $user === null) {
+                    return null;
+                }
+                $inArea = !empty($this->settings()->get('member_areas', [])) && $this->memberAreas()->areaForAbs($absPath) !== null;
+                return $inArea || $mode === 'all' ? $this->attributionName($user, $inArea) : null;
+            });
             // A page written over (or deleted from) a moved address must drop that address's 301 rule.
             $fs->addAfterPageChangeHook(function (string $absPath): void {
                 if (!MemberAreas::isAreaKey((string) $this->pageKeyForAbs($absPath))) {
@@ -233,6 +243,27 @@ final class App
     public function actingUser(): ?array
     {
         return $this->actingUser ?? $this->auth()->currentUser();
+    }
+
+    /**
+     * The name recorded for a user's edits: in member areas, the name the membership provider knows them by (who is
+     * signed in there now, else their linked account); elsewhere their WYSite username.
+     *
+     * @param array<string, mixed> $user
+     */
+    public function attributionName(array $user, bool $inArea): string
+    {
+        if ($inArea) {
+            $me = $this->areaAccess()->me();
+            $name = $me['signed_in'] ? (string) ($me['user']['name'] ?? '') : '';
+            if ($name === '') {
+                $name = (string) ($this->auth()->providerLink((string) ($user['username'] ?? ''))['name'] ?? '');
+            }
+            if (trim($name) !== '') {
+                return $name;
+            }
+        }
+        return (string) ($user['username'] ?? '');
     }
 
     public function settings(): SettingsStore

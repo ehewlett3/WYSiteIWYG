@@ -709,6 +709,14 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <label class="ws-field"><span>Timeout (seconds)</span><input type="number" name="timeout_s" min="1" max="10" value="<?= (int) ($prov['timeout_s'] ?? 3) ?>"></label>
       </div>
       <p class="ws-small ws-muted" style="margin:0;">WYSite forwards only that cookie from the editor's own request, to these two addresses only, and never stores it.</p>
+      <label class="ws-field"><span>Record who edited each block</span>
+        <select name="edit_attribution">
+          <?php foreach (['member-areas' => 'On member-area pages (their portal name)', 'all' => 'On every page (portal name in areas, WYSite username elsewhere)', 'off' => 'Off'] as $av => $albl): ?>
+            <option value="<?= h($av) ?>" <?= ($data['edit_attribution'] ?? 'member-areas') === $av ? 'selected' : '' ?>><?= h($albl) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </label>
+      <p class="ws-small ws-muted" style="margin:0;">Stored in the page as <code>edited-by</code> and <code>edited-at</code> on each changed block's marker, so the page itself says who last changed what.</p>
       <h3 style="margin:0;">Areas</h3>
       <?php foreach ($areaRows as $i => $a): ?>
         <fieldset class="ws-card ws-stack" style="padding:12px;">

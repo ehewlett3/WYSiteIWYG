@@ -134,8 +134,17 @@ final class EditorController
             }
         }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'response' => 'json']);
 
-        $router->add('pages-index', static function (Request $req) use ($app): Response {
+        $router->add('pages-index', static function (Request $req, ?array $user = null) use ($app): Response {
             $pages = [];
+            // A member-area page links to its own area's pages first (those in folders the editor's portal account
+            // may edit: one question per folder), then to the public site.
+            $pagePath = $req->queryString('path');
+            if (MemberAreas::isAreaKey($pagePath) && $app->areaAccess()->editCheck($user, $pagePath)['ok']) {
+                $pages = $app->memberAreas()->linkablePages(
+                    (string) $app->memberAreas()->parseKey($pagePath)[0]['id'],
+                    static fn(string $permission, string $folderUrl): bool => $app->areaAccess()->can($permission, $folderUrl) === true,
+                );
+            }
             foreach ($app->pageIndex()->allPublicPages(false) as $p) {
                 $pages[] = [
                     'title' => (string) $p['title'],

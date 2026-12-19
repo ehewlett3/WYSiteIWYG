@@ -339,9 +339,12 @@ final class PageService
             : Sanitizer::html($cleanHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
 
         $menuPropagated = 0;
+        $areaShared = false;
 
-        // Shared blocks (FTR-1): admins only; on an adopted page the edit goes to every page in the theme.
+        // Shared blocks (FTR-1): admins only; on an adopted page the edit goes to every page in the theme, on a
+        // member-area page to every page in the area (after this page is saved and so checked like any edit).
         if (SharedBlocks::isShared($targetBlock)) {
+            $areaShared = !empty($page['area']) && $this->areas !== null && $this->shared !== null;
             if (!$isAdmin) {
                 throw new RuntimeException('Only administrators may edit the shared "' . $targetBlock['label'] . '" block: it appears on every page.');
             }
@@ -395,6 +398,31 @@ final class PageService
         }
 
         $written = $this->fs->writeSitePage((string) $page['abs_path'], $updated);
+
+        if ($areaShared) {
+            $areaId = (string) $page['area'];
+            $self = (string) $page['abs_path'];
+            $files = [];
+            foreach ($this->areas->pages($areaId) as $rel) {
+                $abs = $this->areas->resolve('@' . $areaId . '/' . $rel);
+                if ($abs !== $self) {
+                    $files[] = $abs;
+                }
+            }
+            $template = $this->areas->templatePath($areaId);
+            if ($template !== null) {
+                $files[] = $template;
+            }
+            $sync = $this->shared->syncFiles($blockName, $cleanHtml, $files);
+            return [
+                'ok' => true,
+                'hash' => sha1($written),
+                'menu_propagated' => 0,
+                'shared_propagated' => $sync['updated_pages'] + 1,
+                'shared_templates' => $sync['updated_templates'],
+                'locked_pages' => $sync['locked_pages'],
+            ];
+        }
 
         // Refresh blog/RSS excerpts if a published post body changed
         if (empty($page['area']) && !$page['is_draft'] && ($page['kind'] === 'blog-post' || ($page['tags'] ?? []) !== [])) {

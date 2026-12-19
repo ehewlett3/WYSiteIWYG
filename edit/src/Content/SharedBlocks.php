@@ -207,6 +207,48 @@ final class SharedBlocks
         ];
     }
 
+    /**
+     * A shared block saved on a member-area page (area pages keep their own look, so a "theme" is the area): the
+     * same content goes to every other page in the area that carries the block, and to the area's template for
+     * new pages. Each page is written on its own, with a revision, and is checked like any other edit: a locked page
+     * or one the editor's portal account can't edit is left as it was and counted. Never touches site pages.
+     *
+     * @param list<string> $files absolute paths: the area's other pages and its _template.html
+     * @return array{updated_pages: int, updated_templates: int, locked_pages: int}
+     */
+    public function syncFiles(string $name, string $html, array $files): array
+    {
+        $updatedPages = 0;
+        $updatedTemplates = 0;
+        $skipped = 0;
+        foreach ($files as $abs) {
+            $raw = @file_get_contents($abs);
+            if (!is_string($raw) || $this->blockIn($raw, $name) === null) {
+                continue;
+            }
+            $updated = MarkerCodec::replaceBlock($raw, $name, $html);
+            if ($updated === null || $updated === $raw) {
+                continue;
+            }
+            if (!$this->fs->permitsPage($abs, 'shared-sync')) {
+                $skipped++;
+                continue;
+            }
+            try {
+                $this->fs->writeSitePage($abs, $updated, false);
+            } catch (\RuntimeException) {
+                $skipped++; // refused by its lock or by the membership provider
+                continue;
+            }
+            if (str_starts_with(basename($abs), '_')) {
+                $updatedTemplates++;
+            } else {
+                $updatedPages++;
+            }
+        }
+        return ['updated_pages' => $updatedPages, 'updated_templates' => $updatedTemplates, 'locked_pages' => $skipped];
+    }
+
     public function footerMigrated(): bool
     {
         return (string) $this->settings->stateGet('footer_migrated_at', '') !== '';

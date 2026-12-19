@@ -121,7 +121,7 @@ final class PreviewRenderer
         // Wrap WYSITE:BEGIN/END editable blocks in edit regions (skipping inside <head>)
         $blocksMeta = [];
         $adminBlocks = MarkerCodec::parseAdminBlocks($page['meta']);
-        $html = $this->wrapEditableBlocks($html, $blocksMeta, $adminBlocks, $user['is_admin'], $isAdopted, $readOnly);
+        $html = $this->wrapEditableBlocks($html, $blocksMeta, $adminBlocks, $user['is_admin'], $isAdopted, $readOnly, $isArea);
 
         // Compute base href pointing at the site root so all base-relative assets resolve cleanly
         $siteBaseHref = rtrim($this->siteBaseUrl, '/') . '/';
@@ -343,7 +343,8 @@ final class PreviewRenderer
         array $adminBlocks,
         bool $isAdmin,
         bool $isAdopted,
-        bool $readOnly = false
+        bool $readOnly = false,
+        bool $isArea = false
     ): string {
         $blocks = MarkerCodec::parseBlocks($html);
         if ($blocks === []) {
@@ -354,6 +355,7 @@ final class PreviewRenderer
         foreach ($blocks as $b) {
             $isRaw = in_array($b['name'], $adminBlocks, true);
             $isShared = $b['type'] === 'shared';
+            $sharedSync = $isShared && ($isAdopted || $isArea); // the theme's pages, or the area's
             // Shared blocks (the footer…) appear on every page: admins only (FTR-1).
             $isNav = $b['type'] === 'menu' || $b['name'] === 'main-menu';
             $canEdit = !$readOnly && ($isAdmin || (!$isRaw && !$isShared && !$isNav));
@@ -366,15 +368,16 @@ final class PreviewRenderer
                 'isNav' => $isNav,
                 'propagates' => $isNav && $isAdopted,
                 'shared' => $isShared,
-                'sharedPropagates' => $isShared && $isAdopted,
+                'sharedPropagates' => $sharedSync,
+                'sharedScope' => $sharedSync ? ($isArea ? 'area' : 'theme') : '',
                 'rawAdmin' => $isRaw,
                 'canEdit' => $canEdit,
             ];
 
-            $tagHint = ($isNav && $isAdopted) ? ' · Syncs all adopted pages' : ($isShared && $isAdopted ? ' · Shared: updates every page in the theme' : ($isRaw ? ' · Raw HTML (Admin)' : ''));
+            $tagHint = ($isNav && $isAdopted) ? ' · Syncs all adopted pages' : ($sharedSync ? ' · Shared: updates every page in the ' . ($isArea ? 'area' : 'theme') : ($isRaw ? ' · Raw HTML (Admin)' : ''));
             $wrapped = '<div class="ws-block-region" data-ws-block="' . h($b['name']) . '" data-ws-type="' . h($b['type']) . '" data-ws-label="' . h($b['label']) . '"'
                 . ($isNav && $isAdopted ? ' data-ws-propagates="1"' : '')
-                . ($isShared ? ' data-ws-shared="1"' . ($isAdopted ? ' data-ws-shared-propagates="1"' : '') : '')
+                . ($isShared ? ' data-ws-shared="1"' . ($sharedSync ? ' data-ws-shared-propagates="1" data-ws-shared-scope="' . ($isArea ? 'area' : 'theme') . '"' : '') : '')
                 . ($canEdit ? '' : ' data-ws-readonly="1" data-ws-readonly-reason="' . h($readonlyReason) . '"')
                 . '>'
                 . '<div class="ws-block-slot" data-ws-slot="' . h($b['name']) . '">' . $b['content'] . '</div>'

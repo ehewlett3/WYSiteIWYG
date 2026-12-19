@@ -103,7 +103,12 @@ final class AreasController
                 Flash::error('Not saved. ' . implode(' ', $errors));
                 return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=areas');
             }
-            $app->settings()->save(['member_areas' => $areas, 'membership_provider' => $provider], true);
+            $attribution = $req->inputString('edit_attribution');
+            $app->settings()->save([
+                'member_areas' => $areas,
+                'membership_provider' => $provider,
+                'edit_attribution' => in_array($attribution, ['member-areas', 'all', 'off'], true) ? $attribution : 'member-areas',
+            ], true);
             $app->audit()->record((string) $user['username'], 'settings-save-areas', 'member areas', ['areas' => array_column($areas, 'id')], $req->clientIp());
             Flash::success('Saved ' . count($areas) . ' member area(s).');
             return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=areas');
@@ -123,6 +128,7 @@ final class AreasController
             'areas_raw' => $tab === 'areas' && is_array($raw) ? $raw : [],
             'areas_errors' => $tab === 'areas' && is_array($raw) ? MemberAreas::validate($raw, $app->rootPath(), $app->editPath())['errors'] : [],
             'provider_raw' => $tab === 'areas' ? (array) $app->settings()->get('membership_provider', []) : [],
+            'edit_attribution' => (string) $app->settings()->get('edit_attribution', 'member-areas'),
             'provider_configured' => $app->areaAccess()->configured(),
             'provider_link' => $user !== null ? $app->auth()->providerLink((string) $user['username']) : null,
         ];

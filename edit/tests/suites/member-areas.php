@@ -32,7 +32,8 @@ $u = $state["users"][$cookie] ?? null;
 if ($path === "/me-redirect") { header("Location: /me", true, 302); exit; }
 if ($path === "/me") { echo json_encode($u === null ? ["signed_in" => false] : ["signed_in" => true, "user" => $u["user"]]); exit; }
 if ($path === "/can") {
-    $ok = $u !== null && in_array($_GET["permission"] ?? "", $u["perms"], true) && str_starts_with($_GET["resource"] ?? "", "/members/library/");
+    $ok = $u !== null && in_array($_GET["permission"] ?? "", $u["perms"], true) && str_starts_with($_GET["resource"] ?? "", "/members/library/")
+        && !str_contains($_GET["resource"] ?? "", "/private/");
     echo json_encode(["permission" => $_GET["permission"] ?? "", "allowed" => $ok]); exit;
 }
 http_response_code(404);
@@ -436,6 +437,103 @@ $t->test('Areas: the Member areas screen, the settings tab (with validation), th
         $post(['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit', 'default_lock' => 'full']], 'me_url' => 'http://127.0.0.1:' . $provider['port'] . '/me', 'can_url' => 'http://127.0.0.1:' . $provider['port'] . '/can', 'cookie_name' => 'portal_sid']);
         TestRunner::assertSame('full', ($box['fresh'])()->settings()->get('member_areas')[0]['default_lock'] ?? null);
         TestRunner::assertSame('full', ($box['fresh'])()->pageLocks()->levelFor('@library/index.html'));
+        TestRunner::assertSame('member-areas', ($box['fresh'])()->settings()->get('edit_attribution'), 'attribution defaults to member areas');
+        TestRunner::assertContains('name="edit_attribution"', $get('settings', ['tab' => 'areas'], $boss));
+        $post(['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit']], 'me_url' => 'http://127.0.0.1:' . $provider['port'] . '/me', 'can_url' => 'http://127.0.0.1:' . $provider['port'] . '/can', 'cookie_name' => 'portal_sid', 'edit_attribution' => 'bogus']);
+        TestRunner::assertSame('member-areas', ($box['fresh'])()->settings()->get('edit_attribution'), 'unknown values fall back');
+        $post(['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit']], 'me_url' => 'http://127.0.0.1:' . $provider['port'] . '/me', 'can_url' => 'http://127.0.0.1:' . $provider['port'] . '/can', 'cookie_name' => 'portal_sid', 'edit_attribution' => 'off']);
+        TestRunner::assertSame('off', ($box['fresh'])()->settings()->get('edit_attribution'));
+    } finally {
+        unset($_SERVER['HTTP_COOKIE']);
+        SsrfGuard::allowTestLoopbackPorts([]);
+    }
+});
+
+$t->test('Areas: edits record who made them (edited-by, edited-at) on the blocks that changed; a shared block saved on an area page goes to the whole area and its template; the link picker lists the area pages the editor may edit', static function () use ($areaBox, $provider, $users, $ed, $boss): void {
+    SsrfGuard::allowTestLoopbackPorts([$provider['port']]);
+    $box = $areaBox();
+    $dir = $box['dir'];
+    $users['alice-token']['perms'][] = 'library.edit';
+    ($provider['set'])($users);
+    $box['app']->auth()->setProviderLink('ed', ['link_id' => 'L-alice', 'name' => 'Alice Ames', 'email' => 'alice@example.test']);
+    $box['app']->auth()->setProviderLink('boss', ['link_id' => 'L-alice', 'name' => 'Alice Ames', 'email' => 'alice@example.test']);
+    $page = static fn(string $title, string $body, string $footer = '<p>Old footer</p>'): string => "<!doctype html><html><head><meta charset=\"utf-8\"><title>{$title}</title></head><body>"
+        . "<main><!-- WYSITE:BEGIN name=\"intro\" type=\"page\" label=\"Intro\" edited-by=\"ai:build\" edited-at=\"2026-12-01\" ai-hash=\"abc\" -->\n<p>{$body}</p>\n<!-- WYSITE:END name=\"intro\" -->"
+        . "<!-- WYSITE:BEGIN name=\"notes\" type=\"page\" label=\"Notes\" edited-by=\"ai:build\" -->\n<p>Notes.</p>\n<!-- WYSITE:END name=\"notes\" --></main>"
+        . "<!-- WYSITE:BEGIN name=\"area-footer\" type=\"shared\" label=\"Footer\" edited-by=\"ai:build\" -->\n{$footer}\n<!-- WYSITE:END name=\"area-footer\" -->"
+        . "</body></html>";
+    @mkdir($dir . '/private', 0775, true);
+    file_put_contents($dir . '/index.html', $page('Library', 'Welcome.'));
+    file_put_contents($dir . '/history/founding.html', $page('Founding', 'The first meeting.'));
+    file_put_contents($dir . '/history/frozen.html', $page('Frozen', 'Locked away.'));
+    file_put_contents($dir . '/private/minutes.html', $page('Minutes', 'Board only.'));
+    file_put_contents($dir . '/plain.html', '<!doctype html><html><head><title>Plain &amp; simple</title></head><body><p>No blocks.</p></body></html>');
+    file_put_contents($dir . '/_template.html', $page('{{TITLE}}', 'Write here.'));
+    $_SERVER['HTTP_COOKIE'] = 'portal_sid=alice-token';
+    try {
+        // Attribution: only the changed block is stamped, with the portal name; its other attributes stay.
+        $app = ($box['fresh'])();
+        $app->actAs($ed);
+        $key = '@library/history/founding.html';
+        $app->pages()->saveBlock($key, 'intro', '<p>The first meeting, in 1972.</p>', $app->pages()->readPage($key)['hash'], false);
+        $html = (string) file_get_contents($dir . '/history/founding.html');
+        TestRunner::assertTrue((bool) preg_match('/BEGIN name="intro" type="page" label="Intro" edited-by="Alice Ames" edited-at="\d{4}-\d\d-\d\dT\d\d:\d\dZ" ai-hash="abc" -->/', $html), 'stamped: ' . $html);
+        TestRunner::assertContains('BEGIN name="notes" type="page" label="Notes" edited-by="ai:build" -->', $html, 'an unchanged block keeps its marker');
+        TestRunner::assertSame('Ada', \WYSite\Html\EditAttribution::cleanName("ai: ai:Ada\n"), 'nobody is recorded as a tool');
+
+        // Off, and site pages: nothing is recorded unless asked for ("all").
+        $box['app']->settings()->save(['edit_attribution' => 'off'], true);
+        $app = ($box['fresh'])();
+        $app->actAs($ed);
+        $app->pages()->saveBlock($key, 'notes', '<p>More notes.</p>', $app->pages()->readPage($key)['hash'], false);
+        TestRunner::assertContains('BEGIN name="notes" type="page" label="Notes" edited-by="ai:build" -->', (string) file_get_contents($dir . '/history/founding.html'));
+        file_put_contents($box['root'] . '/site.html', '<!doctype html><html><head><title>Site</title></head><body><!-- WYSITE:BEGIN name="body" type="page" label="Body" -->' . "\n<p>Hi</p>\n" . '<!-- WYSITE:END name="body" --></body></html>');
+        foreach (['member-areas' => false, 'all' => true] as $mode => $stamped) {
+            $box['app']->settings()->save(['edit_attribution' => $mode], true);
+            $app = ($box['fresh'])();
+            $app->actAs($boss);
+            $app->pages()->saveBlock('site.html', 'body', '<p>Hi, ' . $mode . '</p>', $app->pages()->readPage('site.html')['hash'], true);
+            TestRunner::assertSame($stamped, str_contains((string) file_get_contents($box['root'] . '/site.html'), 'edited-by="boss"'), 'site page, ' . $mode);
+        }
+        $box['app']->settings()->save(['edit_attribution' => 'member-areas'], true);
+
+        // Shared blocks: editors can't; an admin's save reaches every page in the area that the lock and the portal
+        // allow, and the template, each stamped; site pages are untouched.
+        $app = ($box['fresh'])();
+        $app->actAs($ed);
+        TestRunner::assertThrows(static fn() => $app->pages()->saveBlock('@library/index.html', 'area-footer', '<p>New</p>', null, false), 'editors cannot change a shared block');
+        $app->pageLocks()->set('@library/history/frozen.html', 'full', '', 'boss');
+        $app = ($box['fresh'])();
+        $app->actAs($boss);
+        $res = $app->pages()->saveBlock('@library/index.html', 'area-footer', '<p>New footer</p>', $app->pages()->readPage('@library/index.html')['hash'], true);
+        TestRunner::assertSame(2, $res['shared_propagated'], 'this page and founding');
+        TestRunner::assertSame(1, $res['shared_templates']);
+        TestRunner::assertSame(2, $res['locked_pages'], 'the locked page and the one the portal refuses');
+        foreach (['index.html', 'history/founding.html', '_template.html'] as $f) {
+            $html = (string) file_get_contents($dir . '/' . $f);
+            TestRunner::assertContains("<p>New footer</p>", $html, $f);
+            TestRunner::assertContains('BEGIN name="area-footer" type="shared" label="Footer" edited-by="Alice Ames"', $html, $f);
+        }
+        foreach (['history/frozen.html', 'private/minutes.html'] as $f) {
+            TestRunner::assertContains('<p>Old footer</p>', (string) file_get_contents($dir . '/' . $f), $f . ' left as it was');
+        }
+        TestRunner::assertTrue($app->revisions()->listFor('@library/history/founding.html') !== [], 'each page keeps a revision');
+        $html = ($box['fresh'])()->preview()->renderLiveEditor('@library/index.html', $boss)['html'];
+        TestRunner::assertContains('data-ws-shared-propagates="1" data-ws-shared-scope="area"', $html);
+        TestRunner::assertContains('Shared: updates every page in the area', $html);
+
+        // Link picker: the area's pages (folders the portal allows), with titles and served URLs, then site pages.
+        $index = static function (string $path, array $user) use ($box): array {
+            $router = new \WYSite\Http\Router(); // a new App for each request, as on a server
+            \WYSite\Controllers\EditorController::register($router, ($box['fresh'])());
+            return json_decode($router->routes()['pages-index']['handler'](new \WYSite\Http\Request('GET', ['action' => 'pages-index', 'path' => $path], [], []), $user)->body, true)['pages'];
+        };
+        $area = array_values(array_filter($index('@library/index.html', $ed), static fn(array $p): bool => $p['kind'] === 'area'));
+        TestRunner::assertSame(['/members/library/history/founding.html', '/members/library/history/frozen.html', '/members/library/', '/members/library/plain.html'], array_column($area, 'url'));
+        TestRunner::assertSame('Plain & simple', $area[3]['title']);
+        TestRunner::assertContains('site.html', implode(' ', array_column($index('@library/index.html', $ed), 'url')), 'site pages follow');
+        $_SERVER['HTTP_COOKIE'] = 'portal_sid=bob-token';
+        TestRunner::assertSame([], array_values(array_filter($index('@library/index.html', $ed), static fn(array $p): bool => $p['kind'] === 'area')), 'not for someone who may not edit the area');
     } finally {
         unset($_SERVER['HTTP_COOKIE']);
         SsrfGuard::allowTestLoopbackPorts([]);

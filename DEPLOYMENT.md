@@ -141,6 +141,10 @@ A folder with its own theme (Themes → Area themes) gets its active templates i
 stylesheet in `/assets/site-<theme>.css`, beside the site's `edit/templates/*.html` and `/assets/site.css`. Both
 are created and removed by WYSite and are included in backups; nothing needs configuring.
 
+A member area with a theme (Themes → Member-area themes) gets its template in `edit/templates/@<area>/` and its
+stylesheet and assets in the area's own `theme/` folder, written like its pages (same user, group and umask), so
+the membership app must serve that folder to the area's readers.
+
 ## First-Run Setup Gate
 
 When no users exist, `/edit/` opens the initial installer for **30 minutes** after `edit/index.php` was uploaded/unpacked (its file change time).

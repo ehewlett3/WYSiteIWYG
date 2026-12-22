@@ -59,6 +59,9 @@ final class TemplateRenderer
         $tagline = (string) $this->settings->get('tagline', '');
         $siteLang = (string) $this->settings->get('language', 'en');
         $urlStyle = (string) $this->settings->get('url_style', 'folder');
+        // A member area's themed page (PA-1): served by the membership app under its own strict CSP, so no inline
+        // loader, no public CSP, no site <base> or canonical links; its theme's files are in the area (theme/).
+        $memberArea = is_array($ctx['member_area'] ?? null) ? $ctx['member_area'] : null;
         $themeCssHref = (string) ($ctx['theme_css_href'] ?? '/assets/site.css');
         $themeAssetBase = (string) ($ctx['theme_asset_base'] ?? ('/assets/theme/' . $this->settings->activeTheme() . '/'));
 
@@ -93,7 +96,7 @@ final class TemplateRenderer
         $tagLinksHtml = $this->renderTagLinks($tags);
         $siteLogoHtml = $this->renderSiteLogo($siteName);
         $footerHtml = $this->renderFooter($siteName);
-        $headMetaHtml = $this->renderHeadMeta([
+        $headMetaHtml = $memberArea !== null ? $this->renderMemberHeadMeta($excerpt) : $this->renderHeadMeta([
             'title' => $title,
             'site_name' => $siteName,
             'excerpt' => $excerpt !== '' ? $excerpt : ContentCleaner::excerptFromHtml($blogPostContent ?: (string) ($contentBlocks[0]['content'] ?? '')),
@@ -104,7 +107,7 @@ final class TemplateRenderer
             'relative_path' => $relPath,
             'url_style' => $urlStyle,
         ]);
-        $publicBridgeHtml = $this->renderPublicBridge();
+        $publicBridgeHtml = $memberArea !== null ? '' : $this->renderPublicBridge();
 
         $dateHuman = $this->formatHumanDate($date);
         $bodyClass = 'wysite-kind-' . preg_replace('/[^a-z0-9-]+/', '-', strtolower($kind));
@@ -247,31 +250,24 @@ final class TemplateRenderer
         // Toggle optional empty blocks
         $rendered = HtmlSplicer::applyOptionalSlots($rendered);
 
-        // Link content-compat.css if present on disk and not yet referenced
-        if (is_file($this->paths->rootPath() . '/assets/wysite-content.css')
-            && !str_contains($rendered, 'wysite-content.css')
-            && stripos($rendered, '</head>') !== false
-        ) {
-            $rendered = preg_replace(
-                '/<\/head>/i',
-                "  <link rel=\"stylesheet\" href=\"/assets/wysite-content.css\">\n</head>",
-                $rendered,
-                1
-            ) ?? $rendered;
+        // Link content-compat.css (and wysite-components.css when section styles are used) if present on disk and
+        // not yet referenced: the site's copies, or for a member area the copies published with its theme.
+        $cssDir = $memberArea !== null ? (string) $memberArea['dir'] : $this->paths->rootPath() . '/assets';
+        $cssHref = $memberArea !== null ? (string) $memberArea['href'] : '/assets/';
+        foreach (['wysite-content.css' => true, 'wysite-components.css' => str_contains($rendered, 'wy-c-')] as $file => $wanted) {
+            if ($wanted && is_file($cssDir . '/' . $file) && !str_contains($rendered, $file) && stripos($rendered, '</head>') !== false) {
+                $rendered = preg_replace(
+                    '/<\/head>/i',
+                    "  <link rel=\"stylesheet\" href=\"" . h($cssHref . $file) . "\">\n</head>",
+                    $rendered,
+                    1
+                ) ?? $rendered;
+            }
         }
 
-        // Link wysite-components.css if referenced classes exist
-        if (str_contains($rendered, 'wy-c-')
-            && !str_contains($rendered, 'wysite-components.css')
-            && is_file($this->paths->rootPath() . '/assets/wysite-components.css')
-            && stripos($rendered, '</head>') !== false
-        ) {
-            $rendered = preg_replace(
-                '/<\/head>/i',
-                "  <link rel=\"stylesheet\" href=\"/assets/wysite-components.css\">\n</head>",
-                $rendered,
-                1
-            ) ?? $rendered;
+        if ($memberArea !== null) {
+            // The membership app serves the page at its own address: links stay as written, under its CSP.
+            return $rendered;
         }
 
         // Localize URLs (<base href> + base-relative links)
@@ -349,6 +345,20 @@ final class TemplateRenderer
             return $custom;
         }
         return '<p>&copy; ' . gmdate('Y') . ' ' . h($siteName) . '</p>';
+    }
+
+    /** A member area's page: a description and the site's icon, nothing for search engines or feeds. */
+    private function renderMemberHeadMeta(string $excerpt): string
+    {
+        $lines = [];
+        if ($excerpt !== '') {
+            $lines[] = '<meta name="description" content="' . h($excerpt) . '">';
+        }
+        $favicon = trim((string) $this->settings->get('favicon', ''));
+        if ($favicon !== '') {
+            $lines[] = '<link rel="icon" href="' . h(str_starts_with($favicon, '/') || str_starts_with($favicon, 'http') ? $favicon : '/' . ltrim($favicon, '/')) . '">';
+        }
+        return implode("\n  ", $lines);
     }
 
     /** @param array<string, string> $meta */

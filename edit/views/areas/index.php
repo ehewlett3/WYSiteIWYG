@@ -15,8 +15,9 @@ $me = is_array($data['provider_me'] ?? null) ? $data['provider_me'] : null;
 <section class="ws-card ws-stack" style="margin-bottom:16px;">
   <h2>Member areas</h2>
   <p class="ws-small ws-muted" style="margin:0;">
-    Members-only pages, served by the membership app at their own addresses. They keep their own look; WYSite edits
-    them in place. Whether you may edit is decided by your account there, not by your WYSite role.
+    Members-only pages, served by the membership app at their own addresses. They keep their own look unless an
+    administrator gives the area a theme (Themes → Member-area themes); WYSite edits them in place. Whether you may
+    edit is decided by your account there, not by your WYSite role.
   </p>
   <?php if (empty($data['provider_configured'])): ?>
     <p class="ws-small" style="margin:0;"><strong>No membership provider is set up</strong>, so these pages are read-only. An administrator can set it up under Settings → Member areas.</p>
@@ -42,7 +43,7 @@ $me = is_array($data['provider_me'] ?? null) ? $data['provider_me'] : null;
     <div class="ws-row ws-row--between">
       <div>
         <h2 style="margin:0;"><?= h((string) $area['label']) ?></h2>
-        <div class="ws-small ws-faint"><code><?= h((string) $area['url_prefix']) ?></code> · <?= count($area['pages']) ?> page(s)</div>
+        <div class="ws-small ws-faint"><code><?= h((string) $area['url_prefix']) ?></code> · <?= count($area['pages']) ?> page(s) · <?= $area['theme'] !== null ? 'Theme: ' . h((string) $area['theme_name']) : 'Its own look' ?></div>
       </div>
     </div>
     <?php if (!$area['writable']): ?>
@@ -52,11 +53,22 @@ $me = is_array($data['provider_me'] ?? null) ? $data['provider_me'] : null;
       <ul class="ws-list">
         <?php foreach ($area['pages'] as $p): ?>
           <li class="ws-list__row">
+            <?php $inTheme = ($p['mode'] ?? '') === 'adopted'; ?>
             <div>
               <strong><?= h((string) $p['title']) ?></strong>
-              <div class="ws-small ws-faint"><code><?= h((string) $p['url']) ?></code></div>
+              <div class="ws-small ws-faint"><code><?= h((string) $p['url']) ?></code><?= $area['theme'] !== null ? ' · ' . ($inTheme ? 'Area theme' : 'Own look') : '' ?></div>
             </div>
-            <a class="ws-btn ws-btn--sm ws-btn--primary" href="<?= h($appUrl . '/index.php?action=preview&path=' . rawurlencode((string) $p['key'])) ?>">Open</a>
+            <div class="ws-row">
+              <?php if (!empty($data['is_admin']) && $area['theme'] !== null && ($inTheme || ($p['mode'] ?? '') === 'standalone_marked')): ?>
+                <form method="post" action="<?= h($appUrl . '/index.php?action=area-page-theme') ?>"<?= $inTheme ? '' : ' data-ws-confirm="' . h('Use the area theme for this page? Its content blocks are kept; everything else is replaced by the theme’s layout. A revision of the page is kept.') . '"' ?>>
+                  <?= $csrfField ?>
+                  <input type="hidden" name="path" value="<?= h((string) $p['key']) ?>">
+                  <input type="hidden" name="op" value="<?= $inTheme ? 'detach' : 'adopt' ?>">
+                  <button type="submit" class="ws-btn ws-btn--sm"><?= $inTheme ? 'Keep its own look' : 'Use the area theme' ?></button>
+                </form>
+              <?php endif; ?>
+              <a class="ws-btn ws-btn--sm ws-btn--primary" href="<?= h($appUrl . '/index.php?action=preview&path=' . rawurlencode((string) $p['key'])) ?>">Open</a>
+            </div>
           </li>
         <?php endforeach; ?>
       </ul>
@@ -76,7 +88,7 @@ $me = is_array($data['provider_me'] ?? null) ? $data['provider_me'] : null;
         <button type="submit" class="ws-btn">New page</button>
       </form>
     <?php else: ?>
-      <p class="ws-small ws-muted" style="margin:0;">New pages are copied from <code><?= h((string) $area['dir']) ?>/_template.html</code>, which doesn't exist yet.</p>
+      <p class="ws-small ws-muted" style="margin:0;">New pages are copied from <code><?= h((string) $area['dir']) ?>/_template.html</code>, which doesn't exist yet (or come from the area's theme, once it has one).</p>
     <?php endif; ?>
   </section>
 <?php endforeach; ?>

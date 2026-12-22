@@ -2090,6 +2090,7 @@ foreach ([
     'calendar',
     'member-areas',
     'area-themes',
+    'member-area-themes',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

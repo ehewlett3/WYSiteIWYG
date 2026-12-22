@@ -41,6 +41,8 @@ final class ThemesController
                 'adopted_count' => count($app->pageIndex()->adoptedPages(true, false)),
                 'active_job_id' => trim($req->queryString('job')),
                 'area_themes' => $app->themeContext()->areas(),
+                'member_areas' => $app->memberAreas()->areas(),
+                'member_area_themes' => $app->themeContext()->memberAreaThemes(),
             ], $user, 'themes', 'Themes — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'admin']);
 
@@ -88,6 +90,11 @@ final class ThemesController
                 }
                 if (in_array($themeId, $app->themeContext()->areaThemes(), true)) {
                     $app->themes()->publishStylesheet($themeId, $theme, ltrim(\WYSite\Themes\ThemeContext::cssHrefForTheme($themeId), '/'));
+                }
+                foreach ($app->themeContext()->memberAreaThemes() as $areaId => $usedTheme) {
+                    if ($usedTheme === $themeId) {
+                        $app->themes()->publishMemberAreaStylesheet($areaId, $themeId, $app->themeContext(), $theme);
+                    }
                 }
                 Flash::success('Saved theme customization (updated /assets/site.css).');
             } catch (\Throwable $e) {
@@ -220,6 +227,32 @@ final class ThemesController
                 Flash::error($e->getMessage());
             }
             return Response::redirect($app->appUrl() . '/index.php?action=themes#ws-area-themes');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
+        // Member-area themes: a member area (PA-1) uses a theme instead of its own look. Saving publishes it into the
+        // area and re-renders the pages adopted into it.
+        $router->add('theme-member-areas-save', static function (Request $req, ?array $user) use ($app): Response {
+            $app->actAs($user);
+            $back = Response::redirect($app->appUrl() . '/index.php?action=themes#ws-member-area-themes');
+            $check = \WYSite\Themes\ThemeContext::validateMemberThemes(
+                $req->input('member_themes', []),
+                array_keys($app->memberAreas()->areas()),
+                array_keys($app->themes()->listThemes())
+            );
+            if ($check['errors'] !== []) {
+                Flash::error('Not saved. ' . implode(' ', $check['errors']));
+                return $back;
+            }
+            try {
+                $res = $app->themes()->applyMemberAreaThemes($check['themes'], $app->themeContext());
+                $app->audit()->record($user['username'], 'theme-member-areas-save', 'member-area themes', ['themes' => $check['themes'], 'backup_id' => $res['backup_id']], $req->clientIp());
+                Flash::success('Saved the member areas\' themes; re-rendered ' . $res['pages_updated'] . ' page(s)'
+                    . ($res['pages_skipped'] > 0 ? ', and left ' . $res['pages_skipped'] . ' as they were (locked, or the portal didn\'t allow the edit: sign in to it in this browser and save again)' : '')
+                    . '. Backup ' . $res['backup_id'] . '.');
+            } catch (\Throwable $e) {
+                Flash::error($e->getMessage());
+            }
+            return $back;
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
         $router->add('theme-delete', static function (Request $req, ?array $user) use ($app): Response {

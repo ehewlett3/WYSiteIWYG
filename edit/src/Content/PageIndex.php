@@ -7,6 +7,7 @@ use WYSite\Html\MarkerCodec;
 use WYSite\Storage\Filesystem;
 use WYSite\Storage\SettingsStore;
 use WYSite\Storage\SitePath;
+use WYSite\Themes\ThemeContext;
 
 /**
  * Fast, generation-cached site page index.
@@ -314,12 +315,16 @@ final class PageIndex
         // A member-area page (PA-1): its key is its path; it is served by the membership app at the area's URL.
         $area = '';
         if (MemberAreas::isAreaKey($relativePath)) {
-            // Never part of the site's theme, menus or blog: edited in place, in its own look.
+            // Never part of the site's theme, menus or blog: edited in place, in its own look, unless the area has a
+            // theme and the page was adopted into it (area_theme="1"); then it renders from the area's templates.
             $area = (string) substr(explode('/', $relativePath, 2)[0], 1);
             $kind = 'page';
             $isDraft = false;
-            $excludeTemplate = true;
-            $mode = $mode === 'adopted' ? 'standalone_marked' : $mode;
+            $areaThemes = $this->settings->get(ThemeContext::MEMBER_SETTING, []);
+            $inAreaTheme = $mode === 'adopted' && ($meta['area_theme'] ?? '') === '1'
+                && is_array($areaThemes) && (string) ($areaThemes[$area] ?? '') !== '';
+            $excludeTemplate = !$inAreaTheme;
+            $mode = $inAreaTheme ? 'adopted' : ($mode === 'adopted' ? 'standalone_marked' : $mode);
             $meta['hashtags'] = '';
         }
 

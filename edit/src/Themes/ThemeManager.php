@@ -12,6 +12,7 @@ use WYSite\Content\BlogService;
 use WYSite\Content\NavigationService;
 use WYSite\Content\PageIndex;
 use WYSite\Content\PageService;
+use WYSite\Html\MarkerCodec;
 use WYSite\Html\UrlLocalizer;
 use WYSite\Security\Sanitizer;
 use WYSite\Storage\Backups;
@@ -292,7 +293,12 @@ final class ThemeManager
         $css = str_replace('/edit/themes/' . $themeId . '/assets/', '/assets/theme/' . $themeId . '/', $css);
         $css = UrlLocalizer::localizeCssUrls($css, $outRel);
 
-        // Append owner's sanitized :root variable overrides
+        $this->fs->atomicWrite($this->paths->rootPath() . '/' . $outRel, $this->withCustomizerVariables($css, $themeId, $theme));
+    }
+
+    /** Append the owner's sanitized :root variable overrides (the theme customizer) to a stylesheet. */
+    private function withCustomizerVariables(string $css, string $themeId, array $theme): string
+    {
         $savedVars = $this->settings->themeVariables($themeId);
         $overrideLines = [];
         foreach ((array) ($theme['variables'] ?? []) as $def) {
@@ -308,8 +314,107 @@ final class ThemeManager
         if ($overrideLines !== []) {
             $css = rtrim($css) . "\n\n/* WYSite Theme Customizer */\n:root {\n" . implode("\n", $overrideLines) . "\n}\n";
         }
+        return $css;
+    }
 
-        $this->fs->atomicWrite($this->paths->rootPath() . '/' . $outRel, $css);
+    /**
+     * Member-area themes: publish a theme for one member area. Its page template goes to edit/templates/@<area>/
+     * (never served), keeping the area's menu and shared blocks when it already had one (else starting with the
+     * site's menu and footer). Its stylesheet (with the customizer's variables), its assets and WYSite's content
+     * styles go into the area's theme/ folder, which the membership app serves at <url_prefix>theme/.
+     *
+     * Membership apps serve their pages under a strict CSP, so a theme whose template runs inline script is refused
+     * before anything is written.
+     */
+    public function publishMemberAreaTheme(string $areaId, string $themeId, ThemeContext $context): void
+    {
+        $theme = $this->getTheme($themeId);
+        $where = $context->memberThemeLocation($areaId);
+        if ($where === null) {
+            throw new InvalidArgumentException('Unknown member area: ' . $areaId);
+        }
+        $outDir = $where['dir'];
+        if (is_link($outDir) || (file_exists($outDir) && !is_dir($outDir))) {
+            throw new RuntimeException($outDir . ' must be a plain folder (not a file or a symlink) for the member area\'s theme.');
+        }
+        $tplOutDir = $context->templatesDirForMemberArea($areaId);
+        $existingFile = $tplOutDir . '/page.html';
+        $existing = is_file($existingFile) ? (string) @file_get_contents($existingFile) : '';
+        $menuHtml = $this->navigation->currentMenuHtml($existing !== '' ? $tplOutDir : null);
+        $footerBlock = $this->shared?->footerBlock($existing !== '' ? $tplOutDir : null);
+        $prepared = $this->prepareActiveTemplate($this->loadTemplate($themeId, 'page'), $menuHtml, $where['href'] . 'assets/', $footerBlock, $where['href'] . 'site.css');
+        $problems = ThemeChecks::inlineScriptProblems($prepared);
+        if ($problems !== []) {
+            throw new RuntimeException('The theme "' . $theme['name'] . '" can\'t be used for a member area: ' . implode(' ', $problems));
+        }
+        // The area's own versions of its shared blocks (and menu) survive a re-publish or a change of theme.
+        foreach (MarkerCodec::parseBlocks($existing) as $b) {
+            if (SharedBlocks::isShared($b) || $b['type'] === 'menu') {
+                $prepared = MarkerCodec::replaceBlock($prepared, (string) $b['name'], (string) $b['content']) ?? $prepared;
+            }
+        }
+        $this->fs->ensureDirectory($tplOutDir);
+        $this->fs->atomicWrite($existingFile, $prepared);
+        $this->publishThemeAssetsTo($this->themeDir($themeId), $outDir . '/assets', null);
+        $this->publishMemberAreaStylesheet($areaId, $themeId, $context, $theme);
+        $this->publishContentCompatCssTo((string) ($theme['content_scope'] ?? '.wysite-page-block, .post-body, .wysite-post__body'), $outDir . '/wysite-content.css');
+        $components = $this->paths->rootPath() . '/assets/wysite-components.css';
+        if (is_file($components)) {
+            $this->writeIfChanged($outDir . '/wysite-components.css', (string) @file_get_contents($components));
+        }
+    }
+
+    /** A member area's theme stylesheet only (after the customizer saved its variables). */
+    public function publishMemberAreaStylesheet(string $areaId, string $themeId, ThemeContext $context, ?array $theme = null): void
+    {
+        $theme ??= $this->getTheme($themeId);
+        $where = $context->memberThemeLocation($areaId);
+        if ($where === null) {
+            throw new InvalidArgumentException('Unknown member area: ' . $areaId);
+        }
+        // The stylesheet sits in theme/, next to assets/: its own asset URLs become relative.
+        $css = (string) @file_get_contents($this->themeDir($themeId) . '/site.css');
+        $css = str_replace(['{{THEME_ASSET_BASE}}', '/edit/themes/' . $themeId . '/assets/'], 'assets/', $css);
+        $this->fs->atomicWrite($where['dir'] . '/site.css', $this->withCustomizerVariables($css, $themeId, $theme));
+    }
+
+    /**
+     * Save the member areas' themes ({area id: theme id}; an area left out keeps its own look) and bring the areas
+     * in line: publish each chosen theme, re-render the pages adopted into it, and remove the templates of areas
+     * going back to their own look. Their theme/ folders stay, so pages adopted earlier keep their look. Every theme
+     * is checked before anything is saved; a backup of the site is taken first.
+     *
+     * @param array<string, string> $themes already validated
+     * @return array{backup_id: string, pages_updated: int, pages_skipped: int, removed: list<string>}
+     */
+    public function applyMemberAreaThemes(array $themes, ThemeContext $context): array
+    {
+        foreach (array_unique(array_values($themes)) as $themeId) {
+            $problems = ThemeChecks::inlineScriptProblems($this->loadTemplate($themeId, 'page'));
+            if ($problems !== []) {
+                throw new RuntimeException('The theme "' . $this->getTheme($themeId)['name'] . '" can\'t be used for a member area: ' . implode(' ', $problems));
+            }
+        }
+        $backupId = $this->backups->create('member-area-themes');
+        $before = $context->memberAreaThemes();
+        $this->settings->save([ThemeContext::MEMBER_SETTING => $themes], true);
+        $pagesUpdated = 0;
+        $pagesSkipped = 0;
+        foreach ($themes as $areaId => $themeId) {
+            $this->publishMemberAreaTheme($areaId, $themeId, $context);
+            $res = $this->pages->rebuildAreaPages($areaId);
+            $pagesUpdated += $res['rebuilt'];
+            $pagesSkipped += $res['skipped'];
+        }
+        $removed = [];
+        foreach (array_diff_key($before, $themes) as $areaId => $themeId) {
+            foreach (glob($context->templatesDirForMemberArea($areaId) . '/*.html') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($context->templatesDirForMemberArea($areaId));
+            $removed[] = (string) $areaId;
+        }
+        return ['backup_id' => $backupId, 'pages_updated' => $pagesUpdated, 'pages_skipped' => $pagesSkipped, 'removed' => $removed];
     }
 
     /**
@@ -441,6 +546,10 @@ final class ThemeManager
         ), 'path');
         if ($usedBy !== []) {
             throw new RuntimeException('The folder(s) ' . implode(', ', $usedBy) . ' use this theme. Change their area theme first.');
+        }
+        $members = array_keys(array_filter((array) $this->settings->get(ThemeContext::MEMBER_SETTING, []), static fn($t): bool => $t === $themeId));
+        if ($members !== []) {
+            throw new RuntimeException('The member area(s) ' . implode(', ', $members) . ' use this theme. Change their theme first.');
         }
         $dir = $this->themeDir($themeId);
         if (!is_dir($dir)) {
@@ -632,11 +741,19 @@ final class ThemeManager
 
     private function publishThemeAssets(string $themeId, string $themeDir): void
     {
+        $this->publishThemeAssetsTo($themeDir, $this->paths->rootPath() . '/assets/theme/' . $themeId, 'assets/theme/' . $themeId . '/');
+    }
+
+    /**
+     * Copy a theme's assets/ to $destBase, skipping identical files. $cssRelBase (site-relative, e.g.
+     * "assets/theme/x/") localizes root-relative URLs in its CSS files; null leaves them as written.
+     */
+    private function publishThemeAssetsTo(string $themeDir, string $destBase, ?string $cssRelBase): void
+    {
         $srcDir = $themeDir . '/assets';
         if (!is_dir($srcDir)) {
             return;
         }
-        $destBase = $this->paths->rootPath() . '/assets/theme/' . $themeId;
         $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($srcDir, RecursiveDirectoryIterator::SKIP_DOTS));
         foreach ($it as $file) {
             if (!$file->isFile() || str_starts_with($file->getFilename(), '.')) {
@@ -650,19 +767,28 @@ final class ThemeManager
             if (!is_string($contents)) {
                 continue;
             }
-            if (strtolower($file->getExtension()) === 'css') {
-                $contents = UrlLocalizer::localizeCssUrls($contents, 'assets/theme/' . $themeId . '/' . $rel);
+            if ($cssRelBase !== null && strtolower($file->getExtension()) === 'css') {
+                $contents = UrlLocalizer::localizeCssUrls($contents, $cssRelBase . $rel);
             }
-
-            // Skip write if destination already has identical size + hash!
-            if (is_file($dest) && @filesize($dest) === strlen($contents) && @sha1_file($dest) === sha1($contents)) {
-                continue;
-            }
-            $this->fs->atomicWrite($dest, $contents);
+            $this->writeIfChanged($dest, $contents);
         }
     }
 
+    /** Write a file unless it already has exactly these contents (same size and hash). */
+    private function writeIfChanged(string $dest, string $contents): void
+    {
+        if (is_file($dest) && @filesize($dest) === strlen($contents) && @sha1_file($dest) === sha1($contents)) {
+            return;
+        }
+        $this->fs->atomicWrite($dest, $contents);
+    }
+
     private function publishContentCompatCss(string $scope): void
+    {
+        $this->publishContentCompatCssTo($scope, $this->paths->rootPath() . '/assets/wysite-content.css');
+    }
+
+    private function publishContentCompatCssTo(string $scope, string $dest): void
     {
         $src = $this->paths->editPath() . '/assets/content-compat.css';
         if (!is_file($src)) {
@@ -670,11 +796,6 @@ final class ThemeManager
         }
         $raw = (string) @file_get_contents($src);
         $safeScope = preg_replace('/[^A-Za-z0-9_.,\s>#~:()\[\]="\'-]/', '', $scope) ?: '.wysite-page-block';
-        $out = str_replace('%SCOPE%', $safeScope, $raw);
-        $dest = $this->paths->rootPath() . '/assets/wysite-content.css';
-        if (is_file($dest) && @filesize($dest) === strlen($out) && @sha1_file($dest) === sha1($out)) {
-            return;
-        }
-        $this->fs->atomicWrite($dest, $out);
+        $this->writeIfChanged($dest, str_replace('%SCOPE%', $safeScope, $raw));
     }
 }

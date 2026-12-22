@@ -213,14 +213,29 @@ final class SharedBlocks
      * new pages. Each page is written on its own, with a revision, and is checked like any other edit: a locked page
      * or one the editor's portal account can't edit is left as it was and counted. Never touches site pages.
      *
+     * $themeTemplates are the area theme's own templates (edit/templates/@<area>/, when the area has a theme): written
+     * as WYSite's own files, like the site's templates.
+     *
      * @param list<string> $files absolute paths: the area's other pages and its _template.html
+     * @param list<string> $themeTemplates absolute paths of the area theme's templates
      * @return array{updated_pages: int, updated_templates: int, locked_pages: int}
      */
-    public function syncFiles(string $name, string $html, array $files): array
+    public function syncFiles(string $name, string $html, array $files, array $themeTemplates = []): array
     {
         $updatedPages = 0;
         $updatedTemplates = 0;
         $skipped = 0;
+        foreach ($themeTemplates as $file) {
+            $raw = @file_get_contents($file);
+            if (!is_string($raw) || $this->blockIn($raw, $name) === null) {
+                continue;
+            }
+            $updated = MarkerCodec::replaceBlock($raw, $name, $html);
+            if ($updated !== null && $updated !== $raw) {
+                $this->fs->atomicWrite($file, $updated);
+                $updatedTemplates++;
+            }
+        }
         foreach ($files as $abs) {
             $raw = @file_get_contents($abs);
             if (!is_string($raw) || $this->blockIn($raw, $name) === null) {
@@ -370,7 +385,8 @@ final class SharedBlocks
             return null;
         }
         foreach (MarkerCodec::parseBlocks($html) as $b) {
-            if ((string) $b['name'] === $name && self::isShared($b)) {
+            // A member area's themed pages share their menu block the same way (PageService::saveBlock()).
+            if ((string) $b['name'] === $name && (self::isShared($b) || (string) ($b['type'] ?? '') === 'menu')) {
                 return trim((string) $b['content']);
             }
         }

@@ -59,7 +59,9 @@ final class PreviewRenderer
             ? substr((string) $page['url'], 0, (int) strrpos((string) $page['url'], '/') + 1)
             : $this->pageBaseHref($html, (string) $page['url']);
 
-        $isAdopted = ($page['mode'] ?? '') === 'adopted';
+        // A member-area page in its area's theme is edited in place like any area page: its content blocks, and its
+        // shared blocks for the whole area. The rest comes from the area's templates and isn't edited here.
+        $isAdopted = ($page['mode'] ?? '') === 'adopted' && !$isArea;
         $templateHash = '';
 
         // Strip public meta CSP & old relative <base> so the preview runs under our nonced preview CSP
@@ -442,9 +444,9 @@ final class PreviewRenderer
         }
         $lockBanner .= $pageLockBadge;
         if (!empty($page['area'])) {
-            // Member-area pages keep their own look: no adoption into the site theme.
+            // Member-area pages: no adoption into the site theme (an area's own theme is chosen under Themes).
             $adoptBtn = '';
-            $modeLabel = 'Member area';
+            $modeLabel = $isAdopted ? 'Member area · area theme' : 'Member area';
             $lockBanner .= $readOnlyReason !== ''
                 ? '<span class="ws-bar__lock ws-bar__lock--page" data-ws-area-readonly title="' . h($readOnlyReason) . '">Read-only: ' . h($readOnlyReason) . '</span>'
                 : '';

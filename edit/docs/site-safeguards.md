@@ -94,7 +94,8 @@ A folder of the site can use another theme. Set this under **Themes → Area the
 **What stays the same**
 - The rest of the site keeps the site theme.
 - The blog index, tag pages and feeds always use the site theme.
-- Member areas keep their own look (see [member-areas.md](member-areas.md)).
+- Member areas keep their own look, unless they have a member-area theme (see
+  [member-areas.md](member-areas.md#member-area-themes)), which is never shared with a site folder.
 
 **Rules for folders**
 - Areas can't overlap or nest.

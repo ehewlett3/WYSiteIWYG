@@ -68,16 +68,18 @@ A save goes through only if all of these are true:
 - the provider isn't answering.
 
 **How member pages differ from site pages**
-- **Editing modes:** in-place editing and in-place adoption only. Member pages never take the site theme,
-  menu, tags or blog features. They can't be moved, duplicated or unpublished from WYSite, but they can
-  be deleted.
+- **Editing modes:** in-place editing and in-place adoption, plus the area's own theme if it has one (see
+  *Member-area themes* below). Member pages never take the site theme, menu, tags or blog features. They
+  can't be moved, duplicated or unpublished from WYSite, but they can be deleted.
 - **Preview:** loads the page's images and styles from its URL, so you need to be signed in to the
   provider to see them. The editor says so when you aren't.
 - **New pages:** copied from `<folder>/_template.html`, with `{{TITLE}}` (or else the `<title>` text)
-  set to the new title. Without that file, the screen explains why it can't create the page.
+  set to the new title. In an area with its own theme they come from the theme instead. Without either,
+  the screen explains why it can't create the page.
 - **Images:** uploaded while editing go into `<folder>/media/`, with links relative to the page. They
   never go into the site's media library. The image picker shows only that area's media.
-- **Ignored files:** names that start with `.` or `_`, the `media/` folder, and symlinks are never pages.
+- **Ignored files:** names that start with `.` or `_`, the `media/` and `theme/` folders, and symlinks are
+  never pages.
 - **Kept private:** member pages stay out of the sitemap, feeds, menus, static export, Site Health
   report, and AI features.
 - **Backups and history:** backups and page revisions include member pages.
@@ -87,6 +89,36 @@ A save goes through only if all of these are true:
   fully locked, or that the provider won't let you edit, is left as it was and counted in the message.
 - **Links:** the link picker lists the area's pages first (title and URL), in the folders the provider
   lets you edit (it asks once per folder, with the folder's URL), then the site's public pages.
+
+### Member-area themes
+
+A member area keeps its own look unless an administrator gives it a theme under **Themes → Member-area
+themes**. Then:
+
+- **Where the files go:** the theme's stylesheet (with the customizer's colours and fonts), its `assets/`
+  and WYSite's content styles are published into the area's `theme/` folder. The provider serves them at
+  `<url prefix>theme/` (for example `/members/library/theme/site.css`), so they need no public address. The
+  area's own copy of the theme's page template is kept in `edit/templates/@<area id>/`, which is never
+  served.
+- **Which pages use it:** only pages adopted into it. On the **Member areas** screen an administrator picks
+  **Use the area theme** for a page: its content blocks are kept (with who edited them), and everything else
+  comes from the theme. The area's default `layout` lock rules this out until you make an exception for the
+  page (a `none` rule under **Settings → Locks**). **Keep its own look** takes a page out again, keeping its
+  HTML. New pages in the area come from the theme.
+- **Shared blocks and the menu:** the theme's shared blocks (a header, a footer) and its menu are shared by
+  the area's themed pages, and only administrators change them. A save on one page reaches the others and
+  the area's template, and survives changes of theme. The first time a theme is published for an area, it
+  starts with the site's menu and footer.
+- **Saving the choice:** takes a backup, publishes the theme into the area, and re-renders the adopted pages
+  (each keeps a revision). Pages that are locked, or that the provider won't let you edit, are left as they
+  were and counted, so stay signed in to the provider. Going back to *its own look* removes the area's
+  templates; the `theme/` folder stays, because pages adopted earlier still use it.
+- **What member pages leave out:** no `<base>`, canonical or social-media tags, feed link, public CSP or
+  WYSite's inline loader, because the provider serves them under its own (usually strict) CSP. For the same
+  reason a theme whose page template has inline scripts, `on…=` attributes or `javascript:` links is refused
+  for a member area. Load scripts from the theme's `assets/` with `<script src>`.
+- **Editing:** a themed page is edited in place like any member page: its content blocks, and its shared
+  blocks. Changes to the layout itself belong in the theme.
 
 ### Who edited what
 

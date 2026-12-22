@@ -218,6 +218,11 @@ final class PagesController
                 if ($mode === 'in_place') {
                     $app->pages()->adoptPageInPlace($key);
                     Flash::success('Added editable block markers in place (original styling preserved).');
+                } elseif (\WYSite\Content\MemberAreas::isAreaKey($key)) {
+                    // A member-area page joins its area's own theme, never the site's.
+                    $app->actAs($user);
+                    $app->pages()->adoptAreaPage($key);
+                    Flash::success('The page now uses its area\'s theme.');
                 } else {
                     $app->pages()->adoptPageIntoTheme($key, null, null, $req->inputBool('clean_markup', false));
                     $app->blog()->rebuildAll();
@@ -234,7 +239,12 @@ final class PagesController
         $router->add('detach-page', static function (Request $req, ?array $user) use ($app): Response {
             $key = $req->inputString('path');
             try {
-                $app->pages()->detachFromTheme($key);
+                if (\WYSite\Content\MemberAreas::isAreaKey($key)) {
+                    $app->actAs($user);
+                    $app->pages()->detachAreaPage($key);
+                } else {
+                    $app->pages()->detachFromTheme($key);
+                }
                 $app->audit()->record($user['username'], 'detach-page', $key, [], $req->clientIp());
                 Flash::success('Detached page from theme (future theme changes will leave this page untouched).');
             } catch (\Throwable $e) {

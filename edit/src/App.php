@@ -487,10 +487,14 @@ final class App
         });
     }
 
-    /** Area themes (THM-A): which theme, templates and stylesheet each page uses. */
+    /** Area themes (THM-A): which theme, templates and stylesheet each page uses (member areas too). */
     public function themeContext(): ThemeContext
     {
-        return $this->get('themeContext', fn(): ThemeContext => new ThemeContext($this->paths(), $this->settings()));
+        return $this->get('themeContext', function (): ThemeContext {
+            $context = new ThemeContext($this->paths(), $this->settings());
+            $context->setMemberAreas($this->memberAreas());
+            return $context;
+        });
     }
 
     public function blog(): BlogService

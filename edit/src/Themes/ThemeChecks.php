@@ -128,4 +128,32 @@ final class ThemeChecks
         };
         return 0.2126 * $conv($r) + 0.7152 * $conv($g) + 0.0722 * $conv($b);
     }
+    /**
+     * Why a template can't be used for a member area: membership apps serve their pages under a strict CSP
+     * (script-src 'self'), which blocks inline scripts, event-handler attributes and javascript: links. Scripts
+     * must be files (<script src>); JSON data blocks are fine.
+     *
+     * @return list<string>
+     */
+    public static function inlineScriptProblems(string $template): array
+    {
+        $problems = [];
+        $html = preg_replace('/<!--.*?-->/s', '', $template) ?? $template;
+        if (preg_match_all('/<script\b([^>]*)>(.*?)<\/script\s*>/is', $html, $m, PREG_SET_ORDER)) {
+            foreach ($m as $script) {
+                $isData = (bool) preg_match('/\btype\s*=\s*["\']?application\/(?:ld\+)?json/i', $script[1]);
+                if (!$isData && (!preg_match('/\bsrc\s*=/i', $script[1]) || trim($script[2]) !== '')) {
+                    $problems[] = 'its template has an inline <script> (move it to a file in the theme\'s assets and load it with <script src>).';
+                    break;
+                }
+            }
+        }
+        if (preg_match('/<[a-z][^>]*\son[a-z]+\s*=/i', $html)) {
+            $problems[] = 'its template has event-handler attributes such as onclick= (handle events from a script file instead).';
+        }
+        if (preg_match('/\b(?:href|src|action)\s*=\s*["\']?\s*javascript:/i', $html)) {
+            $problems[] = 'its template has javascript: links.';
+        }
+        return $problems;
+    }
 }

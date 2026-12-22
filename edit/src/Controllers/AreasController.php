@@ -37,6 +37,24 @@ final class AreasController
             }
         }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
 
+        // A page joins its area's theme (or leaves it, keeping its HTML). Admins only, like adopting site pages.
+        $router->add('area-page-theme', static function (Request $req, ?array $user) use ($app): Response {
+            $key = $req->inputString('path');
+            $adopt = $req->inputString('op') === 'adopt';
+            try {
+                if (!MemberAreas::isAreaKey($key)) {
+                    throw new \InvalidArgumentException('Not a member-area page.');
+                }
+                $app->actAs($user);
+                $page = $adopt ? $app->pages()->adoptAreaPage($key) : $app->pages()->detachAreaPage($key);
+                $app->audit()->record((string) $user['username'], $adopt ? 'area-page-adopt' : 'area-page-detach', (string) $page['key'], [], $req->clientIp());
+                Flash::success($adopt ? 'The page now uses the area\'s theme.' : 'The page keeps its own look from now on.');
+            } catch (\Throwable $e) {
+                Flash::error(self::plain($e->getMessage()));
+            }
+            return Response::redirect($app->appUrl() . '/index.php?action=areas');
+        }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
+
         $router->add('account-provider-link', static function (Request $req, ?array $user) use ($app): Response {
             try {
                 $link = $app->areaAccess()->link((string) $user['username']);
@@ -142,9 +160,13 @@ final class AreasController
     {
         $areas = [];
         foreach ($app->memberAreas()->areas() as $area) {
+            $theme = $app->themeContext()->memberAreaTheme($area['id']);
             $areas[] = $area + [
                 'pages' => $app->pageIndex()->areaPages($area['id']),
-                'has_template' => $app->memberAreas()->templatePath($area['id']) !== null,
+                'theme' => $theme,
+                'theme_name' => $theme !== null ? (string) ($app->themes()->listThemes()[$theme]['name'] ?? $theme) : '',
+                'has_template' => $app->memberAreas()->templatePath($area['id']) !== null
+                    || ($theme !== null && is_file($app->themeContext()->templatesDirForMemberArea($area['id']) . '/page.html')),
                 'writable' => is_writable($area['dir']),
             ];
         }
@@ -155,6 +177,7 @@ final class AreasController
             'provider_configured' => $app->areaAccess()->configured(),
             'provider_link' => $link,
             'provider_me' => $me,
+            'is_admin' => !empty($user['is_admin']),
         ];
     }
 

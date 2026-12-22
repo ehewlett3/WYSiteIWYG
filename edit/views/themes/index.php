@@ -192,6 +192,37 @@ $activeJobId = trim((string) ($data['active_job_id'] ?? ''));
   </form>
 </section>
 
+<?php
+$memberAreas = is_array($data['member_areas'] ?? null) ? $data['member_areas'] : [];
+$memberThemes = is_array($data['member_area_themes'] ?? null) ? $data['member_area_themes'] : [];
+?>
+<?php if ($memberAreas !== []): ?>
+<section class="ws-card ws-stack" id="ws-member-area-themes" style="margin-top:16px;">
+  <h2 style="margin:0;">Member-area themes</h2>
+  <p class="ws-small ws-muted" style="margin:0;">
+    A member area keeps its own look unless you give it a theme here. Its stylesheet and assets are then published into
+    the area's <code>theme/</code> folder (served by the membership app), and the pages you adopt into it under
+    Member areas share the theme's layout, menu and shared blocks. The theme's templates must not run inline scripts.
+    Saving takes a backup and re-renders the adopted pages.
+  </p>
+  <form method="post" action="<?= h($appUrl . '/index.php?action=theme-member-areas-save') ?>" class="ws-stack">
+    <?= $csrfField ?>
+    <?php foreach ($memberAreas as $areaId => $area): ?>
+      <label class="ws-field">
+        <span><?= h((string) $area['label']) ?> <small class="ws-faint"><code><?= h((string) $area['url_prefix']) ?></code></small></span>
+        <select name="member_themes[<?= h((string) $areaId) ?>]">
+          <option value="">Its own look</option>
+          <?php foreach ($themes as $tid => $tdef): ?>
+            <option value="<?= h((string) $tid) ?>" <?= ($memberThemes[$areaId] ?? '') === $tid ? 'selected' : '' ?>><?= h((string) ($tdef['name'] ?? $tid)) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </label>
+    <?php endforeach; ?>
+    <div class="ws-row"><button type="submit" class="ws-btn ws-btn--primary">Save member-area themes</button></div>
+  </form>
+</section>
+<?php endif; ?>
+
 <!-- Theme Creation Studio Tools -->
 <div class="ws-grid ws-grid--2" style="align-items:start;">
   <!-- AI Theme Studio -->

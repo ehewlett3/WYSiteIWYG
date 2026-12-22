@@ -62,9 +62,10 @@ final class PageService
 
     /**
      * Render-context entries for a page in a theme area: its theme's stylesheet and asset base. Site pages get
-     * none, so they render exactly as before.
+     * none, so they render exactly as before. A member area's themed page also gets `member_area` (where its theme
+     * is served), which makes the renderer leave out what only public pages need.
      *
-     * @return array<string, string>
+     * @return array<string, mixed>
      */
     private function themeRenderCtx(?string $pageKey, string $kind): array
     {
@@ -72,7 +73,102 @@ final class PageService
         if ($ctx === null || $ctx['area'] === '') {
             return [];
         }
-        return ['theme_css_href' => $ctx['css_href'], 'theme_asset_base' => '/assets/theme/' . $ctx['theme'] . '/'];
+        $out = ['theme_css_href' => $ctx['css_href'], 'theme_asset_base' => $ctx['asset_base']];
+        if ($ctx['member_area'] !== '' && ($where = $this->themes->memberThemeLocation($ctx['member_area'])) !== null) {
+            $out['member_area'] = $where;
+        }
+        return $out;
+    }
+
+    /**
+     * The published page template of a member area that has a theme.
+     *
+     * @return array{0: string, 1: string} area id, template file
+     */
+    private function memberAreaTemplate(string $pageKey): array
+    {
+        if ($this->areas === null || $this->themes === null) {
+            throw new RuntimeException('Member areas are not set up.');
+        }
+        [$area] = $this->areas->parseKey($pageKey);
+        if ($this->themes->memberAreaTheme($area['id']) === null) {
+            throw new RuntimeException('"' . $area['label'] . '" keeps its own look. Choose a theme for it under Themes → Member-area themes first.');
+        }
+        $file = $this->themes->templatesDirForMemberArea($area['id']) . '/page.html';
+        if (!is_file($file)) {
+            throw new RuntimeException('The theme of "' . $area['label'] . '" hasn\'t been published. Save it again under Themes → Member-area themes.');
+        }
+        return [$area['id'], $file];
+    }
+
+    /**
+     * Adopt a member-area page into its area's theme. Its content blocks are kept; everything else (header, menu,
+     * shared blocks, stylesheet) comes from the area's templates from now on, so later theme changes reach it.
+     *
+     * @return array<string, mixed> the page
+     */
+    public function adoptAreaPage(string $pageKey): array
+    {
+        $this->memberAreaTemplate($pageKey);
+        $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'adopt-theme');
+        if (($page['mode'] ?? '') === 'adopted') {
+            return $page;
+        }
+        $content = array_filter((array) $page['blocks'], static fn(array $b): bool => $b['type'] !== 'menu' && $b['name'] !== 'main-menu' && !SharedBlocks::isShared($b));
+        if ($content === []) {
+            throw new RuntimeException('This page has no content blocks (WYSITE:BEGIN … END) to keep, so adopting it would leave it empty.');
+        }
+        $meta = $page['meta'];
+        $meta['area_theme'] = '1';
+        unset($meta['exclude_template']);
+        $rendered = $this->renderExistingPageFromTemplate($page, $meta, 'page', []);
+        $this->fs->writeSitePage((string) $page['abs_path'], $rendered);
+        return $this->readPage($pageKey);
+    }
+
+    /** Take a member-area page out of its area's theme: it keeps its current HTML, and theme changes leave it alone. */
+    public function detachAreaPage(string $pageKey): array
+    {
+        if (!MemberAreas::isAreaKey($pageKey)) {
+            throw new InvalidArgumentException('Not a member-area page.');
+        }
+        $page = $this->readPage($pageKey);
+        $this->fs->assertPagePermits((string) $page['abs_path'], 'edit');
+        $meta = $page['meta'];
+        unset($meta['area_theme']);
+        $this->fs->writeSitePage((string) $page['abs_path'], MarkerCodec::writeMeta($page['html'], $meta));
+        return $this->readPage($pageKey);
+    }
+
+    /**
+     * Re-render a member area's adopted pages from its templates (after its theme was published). Each page keeps
+     * a revision, as an edit does. Locked pages, and pages the membership provider doesn't let the acting user
+     * edit, are left as they were and counted.
+     *
+     * @return array{rebuilt: int, skipped: int}
+     */
+    public function rebuildAreaPages(string $areaId): array
+    {
+        $rebuilt = 0;
+        $skipped = 0;
+        foreach ($this->index->areaPages($areaId) as $summary) {
+            if (($summary['mode'] ?? '') !== 'adopted') {
+                continue;
+            }
+            if (!$this->fs->permitsPage((string) $summary['abs_path'], 'rebuild')) {
+                $skipped++;
+                continue;
+            }
+            try {
+                $page = $this->readPage((string) $summary['key']);
+                $this->fs->writeSitePage((string) $page['abs_path'], $this->renderExistingPageFromTemplate($page, $page['meta'], 'page', []));
+                $rebuilt++;
+            } catch (RuntimeException) {
+                $skipped++;
+            }
+        }
+        return ['rebuilt' => $rebuilt, 'skipped' => $skipped];
     }
 
     public function setMemberAreas(MemberAreas $areas): void
@@ -111,8 +207,10 @@ final class PageService
             $path = implode('/', array_map(static fn(string $s): string => SitePath::slugifySegment($s), explode('/', trim($path, '/')))) . '.html';
         }
         $rel = MemberAreas::normalizeRelative($path);
+        $themed = $this->themes?->memberAreaTheme($areaId) !== null
+            && is_file($this->themes->templatesDirForMemberArea($areaId) . '/page.html');
         $template = $this->areas->templatePath($areaId);
-        if ($template === null) {
+        if ($template === null && !$themed) {
             throw new RuntimeException('New pages in "' . $area['label'] . '" are copied from ' . $area['dir'] . '/' . MemberAreas::TEMPLATE . ', which does not exist. Ask whoever runs the area to add one.');
         }
         if (!is_writable($area['dir'])) {
@@ -123,12 +221,23 @@ final class PageService
         if (file_exists($abs)) {
             throw new InvalidArgumentException('A page already exists at ' . $rel . '.');
         }
-        $html = (string) file_get_contents($template);
-        $safe = h($title);
-        if (str_contains($html, '{{TITLE}}')) {
-            $html = str_replace('{{TITLE}}', $safe, $html);
-        } elseif (preg_match('/<title\b[^>]*>.*?<\/title>/si', $html)) {
-            $html = preg_replace('/<title\b[^>]*>.*?<\/title>/si', '<title>' . $safe . '</title>', $html, 1) ?? $html;
+        if ($themed) {
+            // An area with its own theme: the new page is adopted into it from the start.
+            $html = $this->renderer->render($this->loadActiveTemplate('page', $key), [
+                'relative_path' => $rel,
+                'kind' => 'page',
+                'title' => $title,
+                'content_blocks' => [['name' => 'page-content', 'type' => 'page', 'label' => 'Page Content', 'content' => '<p></p>']],
+                'meta' => ['area_theme' => '1'],
+            ] + $this->themeRenderCtx($key, 'page'));
+        } else {
+            $html = (string) file_get_contents((string) $template);
+            $safe = h($title);
+            if (str_contains($html, '{{TITLE}}')) {
+                $html = str_replace('{{TITLE}}', $safe, $html);
+            } elseif (preg_match('/<title\b[^>]*>.*?<\/title>/si', $html)) {
+                $html = preg_replace('/<title\b[^>]*>.*?<\/title>/si', '<title>' . $safe . '</title>', $html, 1) ?? $html;
+            }
         }
         $dir = dirname($abs);
         if (!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) {
@@ -343,12 +452,15 @@ final class PageService
 
         // Shared blocks (FTR-1): admins only; on an adopted page the edit goes to every page in the theme, on a
         // member-area page to every page in the area (after this page is saved and so checked like any edit).
-        if (SharedBlocks::isShared($targetBlock)) {
+        $isMenu = $targetBlock['type'] === 'menu' || $blockName === 'main-menu';
+        $inAreaTheme = !empty($page['area']) && ($page['mode'] ?? '') === 'adopted';
+        if (SharedBlocks::isShared($targetBlock) || ($isMenu && $inAreaTheme)) {
+            // A member area's themed pages share their menu through the area's templates, like a shared block.
             $areaShared = !empty($page['area']) && $this->areas !== null && $this->shared !== null;
             if (!$isAdmin) {
                 throw new RuntimeException('Only administrators may edit the shared "' . $targetBlock['label'] . '" block: it appears on every page.');
             }
-            if (($page['mode'] ?? '') === 'adopted' && $this->shared !== null) {
+            if (($page['mode'] ?? '') === 'adopted' && empty($page['area']) && $this->shared !== null) {
                 $sync = $this->shared->sync($blockName, $cleanHtml, true, true, $this->templatesDirFor($pageKey, (string) $page['kind']));
                 $reloaded = $this->readPage($pageKey);
                 return [
@@ -363,7 +475,7 @@ final class PageService
         }
 
         // Shared Navigation Propagation on theme-adopted pages!
-        if (($targetBlock['type'] === 'menu' || $blockName === 'main-menu') && ($page['mode'] ?? '') === 'adopted') {
+        if ($isMenu && ($page['mode'] ?? '') === 'adopted' && empty($page['area'])) {
             $sync = $this->navigation->syncMenu($cleanHtml, $this->templatesDirFor($pageKey, (string) $page['kind']));
             $menuPropagated = $sync['updated_pages'];
             $reloaded = $this->readPage($pageKey);
@@ -413,7 +525,9 @@ final class PageService
             if ($template !== null) {
                 $files[] = $template;
             }
-            $sync = $this->shared->syncFiles($blockName, $cleanHtml, $files);
+            // An area with its own theme keeps the block in its templates too, so rebuilt and new pages carry it.
+            $themeTemplates = $this->themes !== null ? (glob($this->themes->templatesDirForMemberArea($areaId) . '/*.html') ?: []) : [];
+            $sync = $this->shared->syncFiles($blockName, $cleanHtml, $files, $themeTemplates);
             return [
                 'ok' => true,
                 'hash' => sha1($written),
@@ -541,6 +655,10 @@ final class PageService
 
         $cleanHtml = preg_replace('/\s+data-wysite-(?:tid|field)="[^"]*"/i', '', $newHtml) ?? $newHtml;
         $cleanHtml = Sanitizer::html($cleanHtml, ['embed_hosts' => (array) $this->settings->get('embed_hosts', [])]);
+
+        if (!empty($page['area']) && in_array($scope, ['nav', 'template'], true)) {
+            throw new RuntimeException('Member-area pages are edited in place: edit a content block, or a shared block (menu, header, footer) to change every page of the area.');
+        }
 
         // Case 1: Editing shared nav on an adopted page -> propagates to ALL adopted pages!
         if ($scope === 'nav' && ($page['mode'] ?? '') === 'adopted') {
@@ -1305,7 +1423,15 @@ final class PageService
         if ($overrideAssetBase !== null) {
             $ctx['theme_asset_base'] = $overrideAssetBase;
         }
-        return $this->renderer->render($templateHtml, $ctx);
+        $rendered = $this->renderer->render($templateHtml, $ctx);
+        // Keep each content block's own attributes (who edited it, and when) through the re-render.
+        foreach ((array) ($page['blocks'] ?? []) as $b) {
+            $extra = array_diff_key((array) ($b['attrs'] ?? []), ['name' => 1, 'type' => 1, 'label' => 1]);
+            if ($extra !== [] && !SharedBlocks::isShared($b) && $b['type'] !== 'menu') {
+                $rendered = MarkerCodec::withBlockAttributes($rendered, (string) $b['name'], $extra) ?? $rendered;
+            }
+        }
+        return $rendered;
     }
 
     /**

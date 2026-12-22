@@ -15,7 +15,7 @@ use WYSite\Storage\SettingsStore;
  * - Page keys: `@<area-id>/<relative path>`. Every key maps to a real path inside the area's folder: no symlinks,
  *   no `..`, no control characters, no hidden names.
  * - Hidden: names starting with "." or "_" are never pages. `_template.html` is the template for new pages;
- *   `media/` holds the area's own files.
+ *   `media/` holds the area's own files, and `theme/` the area theme's stylesheet and assets (ThemeManager writes it).
  * - Never public: area folders must lie outside the web root and outside edit/, so nothing that scans the site
  *   (index, sitemap, feeds, menus, export, reports, AI) can reach them; PageIndex lists them separately.
  */
@@ -24,6 +24,8 @@ final class MemberAreas
     public const KEY_PREFIX = '@';
     public const TEMPLATE = '_template.html';
     public const MEDIA_DIR = 'media';
+    /** The area theme's published stylesheet and assets (an area with its own theme; see ThemeContext). */
+    public const THEME_DIR = 'theme';
     public const LOCK_LEVELS = ['none', 'layout', 'full'];
 
     /** @var array<string, array<string, mixed>>|null */
@@ -175,7 +177,7 @@ final class MemberAreas
         return self::KEY_PREFIX . $area['id'] . '/' . $rel;
     }
 
-    /** A page path inside an area: no traversal, hidden names, control characters or media/; .html or .htm. */
+    /** A page path inside an area: no traversal, hidden names, control characters, media/ or theme/; .html or .htm. */
     public static function normalizeRelative(string $raw): string
     {
         if (str_contains($raw, "\0") || preg_match('/[\x00-\x1F\x7F]/', rawurldecode($raw))) {
@@ -193,8 +195,8 @@ final class MemberAreas
             if ($seg[0] === '.' || $seg[0] === '_') {
                 throw new InvalidArgumentException('Names starting with "." or "_" are hidden and not pages.');
             }
-            if ($i === 0 && count($segments) > 1 && strtolower($seg) === self::MEDIA_DIR) {
-                throw new InvalidArgumentException('The media folder holds files, not pages.');
+            if ($i === 0 && count($segments) > 1 && in_array(strtolower($seg), [self::MEDIA_DIR, self::THEME_DIR], true)) {
+                throw new InvalidArgumentException('The ' . strtolower($seg) . ' folder holds files, not pages.');
             }
         }
         $ext = strtolower(pathinfo($norm, PATHINFO_EXTENSION));
@@ -301,7 +303,7 @@ final class MemberAreas
     }
 
     /**
-     * Pages in an area (relative paths), skipping hidden names, media/ and symlinks.
+     * Pages in an area (relative paths), skipping hidden names, media/, theme/ and symlinks.
      *
      * @return list<string>
      */
@@ -322,7 +324,7 @@ final class MemberAreas
                     continue;
                 }
                 if (is_dir($abs)) {
-                    if ($prefix === '' && strtolower($name) === self::MEDIA_DIR) {
+                    if ($prefix === '' && in_array(strtolower($name), [self::MEDIA_DIR, self::THEME_DIR], true)) {
                         continue;
                     }
                     $walk($abs, $prefix . $name . '/');
@@ -374,6 +376,16 @@ final class MemberAreas
         }
         $path = $area['dir'] . '/' . self::TEMPLATE;
         return is_file($path) && !is_link($path) ? $path : null;
+    }
+
+    /** The folder an area theme is published to: <area>/theme (ThemeManager::publishMemberAreaTheme()). */
+    public function themeDir(string $id): string
+    {
+        $area = $this->get($id);
+        if ($area === null) {
+            throw new InvalidArgumentException('Unknown member area: ' . $id);
+        }
+        return $area['dir'] . '/' . self::THEME_DIR;
     }
 
     public function mediaDir(string $id): string

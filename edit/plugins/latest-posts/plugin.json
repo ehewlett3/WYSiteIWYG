@@ -1,0 +1,10 @@
+{
+  "id": "latest-posts",
+  "name": "Latest Posts",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Shows the newest posts or episodes from a Substack, blog or podcast feed (RSS or Atom) as cards in the site's own style, refreshed hourly. Podcast episodes get an audio player.",
+  "requires": {
+    "php": ["json", "dom"]
+  }
+}

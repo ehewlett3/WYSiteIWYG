@@ -133,7 +133,7 @@ All plugin storage is automatically scoped under `edit/storage/plugins/<id>/` wi
 3. **Never write directly to user-supplied paths** — always sanitize IDs (`preg_replace('/[^a-z0-9-]+/', '', ...)`) and use `$ctx->writeJson()`.
 4. **External HTTP requests** should go through `$ctx->app()->http()` so SSRF protection and DNS pinning apply automatically.
 
-See `edit/plugins/gallery/plugin.php` for a complete production reference plugin.
+See `edit/plugins/gallery/plugin.php` for a complete production reference plugin, and `edit/plugins/latest-posts/` for a finished version of the feed example above.
 
 ## Scheduled work
 

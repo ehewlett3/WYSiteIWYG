@@ -18,7 +18,7 @@ WYSite is a visual editor for static HTML sites. Keep an existing page as it is,
 - **Design.** Preview four bundled themes, customize colors and fonts, assign a theme to a folder, or derive a theme from an existing site. AI-assisted theme design is optional.
 - **Publish.** Schedule drafts, use tags and static feeds, and keep unlisted pages out of indexes. Anyone with an unlisted page’s URL can open it. [Member areas](edit/docs/member-areas.md) require a separate membership provider.
 - **Import once.** Use **Import & Adopt** for an HTML mirror, WordPress REST rebuild or WXR export. Imports can write directly to public paths. Start on a copy and review the result before cutover. After completion use **Tools → Import** to run another import. Single-page adoption stays in Details.
-- **Maintain.** Tools includes site health checks, backups, search and replace, and static export. Gallery and Calendar are bundled plugins. Page views can trigger scheduled tasks, or you can use cron.
+- **Maintain.** Tools includes site health checks, backups, search and replace, and static export. Gallery, Calendar and Latest Posts (Substack, blog and podcast feeds) are bundled plugins. Page views can trigger scheduled tasks, or you can use cron.
 
 ## CLI Automation
 
@@ -78,6 +78,7 @@ does it on every commit.
 - [edit/docs/site-safeguards.md](edit/docs/site-safeguards.md) — Locks, the shared menu and footer, area themes, and Import after first use.
 - [edit/docs/member-areas.md](edit/docs/member-areas.md) — Member areas, linked accounts and the provider contract.
 - [edit/plugins/calendar/README.md](edit/plugins/calendar/README.md) — The Calendar plugin.
+- [edit/plugins/latest-posts/README.md](edit/plugins/latest-posts/README.md) — The Latest Posts plugin.
 
 ## License
 

@@ -1,0 +1,8 @@
+/* WYSite Latest Posts: a plain layout. Selectors use :where(), so any theme rule overrides them. */
+:where(.wysite-latest) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 1.25rem; margin: 0; padding: 0; list-style: none; }
+:where(.wysite-latest__item) { margin: 0; }
+:where(.wysite-latest__card) { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; padding: 1.1rem; border: 1px solid rgba(127, 127, 127, .3); }
+:where(.wysite-latest__date) { font-size: .85em; }
+:where(.wysite-latest__title) { margin: .4rem 0; font-size: 1.25rem; line-height: 1.25; }
+:where(.wysite-latest__summary) { margin: 0 0 .8rem; }
+:where(.wysite-latest__audio) { width: 100%; margin: auto 0 .6rem; }

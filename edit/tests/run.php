@@ -2091,6 +2091,7 @@ foreach ([
     'member-areas',
     'area-themes',
     'member-area-themes',
+    'latest-posts',
 ] as $suite) {
     require __DIR__ . '/suites/' . $suite . '.php';
 }

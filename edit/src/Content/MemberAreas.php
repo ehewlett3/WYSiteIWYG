@@ -36,7 +36,28 @@ final class MemberAreas
         private readonly SettingsStore $settings,
         private readonly string $rootPath,
         private readonly string $editPath,
+        /** Set in storage/config.local.php: wins over the saved settings, which then can't change it. */
+        private readonly ?array $pinnedProvider = null,
+        /** The same for the areas themselves: whoever sets an area's folder and permission decides who can open it. */
+        private readonly ?array $pinnedAreas = null,
     ) {}
+
+    public function areasPinned(): bool
+    {
+        return $this->pinnedAreas !== null;
+    }
+
+    /** The area definitions as given, unchecked. @return array<mixed> */
+    public function raw(): array
+    {
+        $raw = $this->pinnedAreas ?? $this->settings->get('member_areas', []);
+        return is_array($raw) ? $raw : [];
+    }
+
+    public function providerPinned(): bool
+    {
+        return $this->pinnedProvider !== null;
+    }
 
     public static function isAreaKey(string $key): bool
     {
@@ -50,12 +71,12 @@ final class MemberAreas
      */
     public function areas(): array
     {
-        $raw = $this->settings->get('member_areas', []);
+        $raw = $this->raw();
         $sig = sha1((string) json_encode($raw));
         if ($this->cache !== null && $this->cacheSig === $sig) {
             return $this->cache;
         }
-        $this->cache = self::validate(is_array($raw) ? $raw : [], $this->rootPath, $this->editPath)['areas'];
+        $this->cache = self::validate($raw, $this->rootPath, $this->editPath)['areas'];
         $this->cacheSig = $sig;
         return $this->cache;
     }
@@ -139,7 +160,7 @@ final class MemberAreas
      */
     public function provider(): ?array
     {
-        $p = $this->settings->get('membership_provider', []);
+        $p = $this->pinnedProvider ?? $this->settings->get('membership_provider', []);
         if (!is_array($p)) {
             return null;
         }

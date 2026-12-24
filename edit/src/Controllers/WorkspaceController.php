@@ -185,11 +185,20 @@ final class WorkspaceController
             return Response::redirect($app->appUrl() . '/index.php?action=tools');
         }, ['methods' => ['POST'], 'auth' => 'admin', 'csrf' => true]);
 
-        $router->add('tools-backup-download', static function (Request $req) use ($app): Response {
+        $router->add('tools-backup-download', static function (Request $req, ?array $user) use ($app): Response {
             $id = $req->queryString('id');
             $zip = $app->backups()->zipPathForDownload($id);
             if ($zip === null) {
                 Flash::error('Backup archive not found.');
+                return Response::redirect($app->appUrl() . '/index.php?action=tools');
+            }
+            // Backups hold member-area pages: only for people who may open every area in this one.
+            try {
+                foreach ($app->backups()->memberAreasIn($id) as $area) {
+                    $app->areaAccess()->assertCanOpen($user, '@' . $area . '/index.html');
+                }
+            } catch (\RuntimeException $e) {
+                Flash::error('Not downloaded: this backup includes members-only pages. ' . $e->getMessage());
                 return Response::redirect($app->appUrl() . '/index.php?action=tools');
             }
             return Response::download($zip, 'wysite-backup-' . $id . '.zip', 'application/zip');

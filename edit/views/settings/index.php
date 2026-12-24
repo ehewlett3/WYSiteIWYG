@@ -686,7 +686,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
 <?php elseif ($tab === 'areas' && $isAdmin): ?>
   <?php
     $areaRows = is_array($data['areas_raw'] ?? null) ? array_values($data['areas_raw']) : [];
-    $areaRows[] = ['id' => '', 'label' => '', 'dir' => '', 'url_prefix' => '', 'edit_permission' => '', 'default_lock' => 'layout'];
+    if (empty($data['areas_pinned'])) $areaRows[] = ['id' => '', 'label' => '', 'dir' => '', 'url_prefix' => '', 'edit_permission' => '', 'default_lock' => 'layout'];
     $prov = is_array($data['provider_raw'] ?? null) ? $data['provider_raw'] : [];
   ?>
   <section class="ws-card ws-stack">
@@ -708,6 +708,11 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
         <label class="ws-field"><span>Its session cookie's name</span><input type="text" name="cookie_name" value="<?= h((string) ($prov['cookie_name'] ?? '')) ?>"></label>
         <label class="ws-field"><span>Timeout (seconds)</span><input type="number" name="timeout_s" min="1" max="10" value="<?= (int) ($prov['timeout_s'] ?? 3) ?>"></label>
       </div>
+      <?php if (!empty($data['provider_pinned'])): ?>
+        <p class="ws-small" style="margin:0;"><strong>Set on the server</strong> (<code>edit/storage/config.local.php</code>), so it can't be changed here.</p>
+      <?php else: ?>
+        <label class="ws-field"><span>Your current password (needed to change the provider)</span><input type="password" name="current_password" autocomplete="current-password"></label>
+      <?php endif; ?>
       <p class="ws-small ws-muted" style="margin:0;">WYSite forwards only that cookie from the editor's own request, to these two addresses only, and never stores it.</p>
       <label class="ws-field"><span>Record who edited each block</span>
         <select name="edit_attribution">
@@ -718,8 +723,11 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
       </label>
       <p class="ws-small ws-muted" style="margin:0;">Stored in the page as <code>edited-by</code> and <code>edited-at</code> on each changed block's marker, so the page itself says who last changed what.</p>
       <h3 style="margin:0;">Areas</h3>
+      <?php if (!empty($data['areas_pinned'])): ?>
+        <p class="ws-small" style="margin:0;"><strong>Set on the server</strong> (<code>edit/storage/config.local.php</code>), so they can't be changed here.</p>
+      <?php endif; ?>
       <?php foreach ($areaRows as $i => $a): ?>
-        <fieldset class="ws-card ws-stack" style="padding:12px;">
+        <fieldset class="ws-card ws-stack" style="padding:12px;"<?= !empty($data['areas_pinned']) ? ' disabled' : '' ?>>
           <div class="ws-grid ws-grid--3">
             <label class="ws-field"><span>Id</span><input type="text" name="areas[<?= (int) $i ?>][id]" value="<?= h((string) ($a['id'] ?? '')) ?>" pattern="[a-z0-9][a-z0-9-]{0,39}" placeholder="library"></label>
             <label class="ws-field"><span>Label</span><input type="text" name="areas[<?= (int) $i ?>][label]" value="<?= h((string) ($a['label'] ?? '')) ?>"></label>

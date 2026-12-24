@@ -224,8 +224,14 @@ $t->test('Member-area themes: an adopted page keeps its blocks (and who edited t
     }
 });
 
-$t->test('Member-area themes: the Themes screen lists the member areas; saving validates and audits; the Member areas screen offers adopting and detaching to admins only', static function () use ($areaBox, $readerTheme, $boss, $ed): void {
+$t->test('Member-area themes: the Themes screen lists the member areas; saving validates and audits; the Member areas screen offers adopting and detaching to admins only', static function () use ($areaBox, $readerTheme, $provider, $users, $boss, $ed): void {
+    SsrfGuard::allowTestLoopbackPorts([$provider['port']]);
     $box = $areaBox();
+    ($provider['set'])($users);
+    foreach (['boss', 'ed'] as $name) {
+        $box['app']->auth()->setProviderLink($name, ['link_id' => 'L-alice', 'name' => 'Alice Ames', 'email' => 'alice@example.test']);
+    }
+    $_SERVER['HTTP_COOKIE'] = 'portal_sid=alice-token';
     $root = $box['root'];
     copyDir(dirname(__DIR__, 2) . '/views', $root . '/edit/views');
     $readerTheme($root);
@@ -255,4 +261,6 @@ $t->test('Member-area themes: the Themes screen lists the member areas; saving v
     TestRunner::assertContains('Theme: Reader', $screen($boss));
     TestRunner::assertContains('Use the area theme', $screen($boss));
     TestRunner::assertNotContains('Use the area theme', $screen($ed), 'editors don\'t adopt pages');
+    unset($_SERVER['HTTP_COOKIE']);
+    SsrfGuard::allowTestLoopbackPorts([]);
 });

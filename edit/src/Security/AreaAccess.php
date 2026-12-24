@@ -163,6 +163,20 @@ final class AreaAccess
     }
 
     /**
+     * Opening a page in WYSite needs the same yes as saving it: people who may only read an area read it at its own
+     * address, where the provider checks them.
+     *
+     * @param array<string, mixed>|null $user
+     */
+    public function assertCanOpen(?array $user, string $key): void
+    {
+        $check = $this->editCheck($user, $key);
+        if (!$check['ok']) {
+            throw new RuntimeException($check['reason']);
+        }
+    }
+
+    /**
      * Link the provider account signed in on this request to a WYSite user.
      *
      * @return array{link_id: string, name: string, email: string}

@@ -265,9 +265,20 @@ final class PageService
         return $summary;
     }
 
-    /** Member areas have their own provider check. Public editors work on adopted content only. */
+    /** @var (\Closure(string): void)|null throws unless the acting user may open this member-area page */
+    private ?\Closure $areaOpenGuard = null;
+
+    public function setAreaOpenGuard(\Closure $guard): void
+    {
+        $this->areaOpenGuard = $guard;
+    }
+
+    /** Member areas have their own provider check, made before the file is read. Public editors work on adopted content only. */
     public function readForEditing(string $pageKey, bool $isAdmin): array
     {
+        if (MemberAreas::isAreaKey($pageKey) && $this->areaOpenGuard !== null) {
+            ($this->areaOpenGuard)($this->paths->normalizePageKey($pageKey));
+        }
         $page = $this->readPage($pageKey);
         if (!$isAdmin && empty($page['area']) && !$this->isEditorPage($page)) {
             throw new RuntimeException('This page requires an administrator. Editors work on pages in the site theme.');

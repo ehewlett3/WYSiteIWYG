@@ -307,7 +307,7 @@ final class PagesController
             $key = $req->queryString('path');
             $revId = $req->queryString('rev');
             try {
-                $page = $app->pages()->readPage($key);
+                $page = $app->pages()->readForEditing($key, true);
                 $oldHtml = $app->revisions()->read($page['key'], $revId);
                 $diff = Revisions::diffLines($oldHtml, $page['html']);
                 return Response::html($app->view()->render('pages/diff', [
@@ -325,7 +325,7 @@ final class PagesController
             $key = $req->inputString('path');
             $revId = $req->inputString('rev');
             try {
-                $page = $app->pages()->readPage($key);
+                $page = $app->pages()->readForEditing($key, true);
                 $oldHtml = $app->revisions()->read($page['key'], $revId);
                 $app->fs()->writeSitePage((string) $page['abs_path'], $oldHtml, false);
                 $app->audit()->record($user['username'], 'revision-restore', $page['key'], ['rev' => $revId], $req->clientIp());

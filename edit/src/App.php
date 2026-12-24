@@ -86,6 +86,12 @@ final class App
 
         $cfgPath = $this->storageDir . '/config.php';
         $this->config = is_file($cfgPath) ? (array) require $cfgPath : [];
+        // The owner's overrides (never shipped, not editable in the dashboard); see also Tools\Updater.
+        $localPath = $this->storageDir . '/config.local.php';
+        $local = is_file($localPath) ? require $localPath : [];
+        if (is_array($local)) {
+            $this->config = array_merge($this->config, $local);
+        }
 
         // Auto-detect subdirectory-aware appUrl & siteUrl (e.g. "/wysite/edit" and "/wysite")
         if ($appUrl !== null && $siteUrl !== null) {
@@ -181,7 +187,7 @@ final class App
                 if ($mode === 'off' || $user === null) {
                     return null;
                 }
-                $inArea = !empty($this->settings()->get('member_areas', [])) && $this->memberAreas()->areaForAbs($absPath) !== null;
+                $inArea = $this->memberAreas()->raw() !== [] && $this->memberAreas()->areaForAbs($absPath) !== null;
                 return $inArea || $mode === 'all' ? $this->attributionName($user, $inArea) : null;
             });
             // A page written over (or deleted from) a moved address must drop that address's 301 rule.
@@ -211,7 +217,13 @@ final class App
     /** Member areas (PA-1): members-only folders outside the web root, edited in place. */
     public function memberAreas(): MemberAreas
     {
-        return $this->get('memberAreas', fn(): MemberAreas => new MemberAreas($this->settings(), $this->rootPath, $this->editPath));
+        return $this->get('memberAreas', fn(): MemberAreas => new MemberAreas(
+            $this->settings(),
+            $this->rootPath,
+            $this->editPath,
+            is_array($this->config['membership_provider'] ?? null) ? $this->config['membership_provider'] : null,
+            is_array($this->config['member_areas'] ?? null) ? $this->config['member_areas'] : null
+        ));
     }
 
     /** Who may edit member-area pages, asked of the membership provider (PA-2, PA-3). */
@@ -373,7 +385,7 @@ final class App
         if (str_starts_with($norm, $root)) {
             return substr($norm, strlen($root));
         }
-        if (!empty($this->settings()->get('member_areas', []))) {
+        if ($this->memberAreas()->raw() !== []) {
             $areaKey = $this->memberAreas()->keyForAbs($norm);
             if ($areaKey !== null) {
                 return $areaKey;
@@ -525,6 +537,8 @@ final class App
                 $this->sharedBlocks()
             );
             $pages->setMemberAreas($this->memberAreas());
+            // Opening a member-area page asks the provider first, as saving does (PA-3).
+            $pages->setAreaOpenGuard(fn(string $key) => $this->areaAccess()->assertCanOpen($this->actingUser(), $key));
             $pages->setThemeContext($this->themeContext());
             return $pages;
         });

@@ -101,7 +101,10 @@ final class AreasController
                     'default_lock' => (string) ($row['default_lock'] ?? 'layout'),
                 ];
             }
-            $check = MemberAreas::validate($areas, $app->rootPath(), $app->editPath());
+            if ($app->memberAreas()->areasPinned()) {
+                $areas = (array) $app->settings()->get('member_areas', []);
+            }
+            $check = MemberAreas::validate($app->memberAreas()->areasPinned() ? [] : $areas, $app->rootPath(), $app->editPath());
             $provider = [
                 'me_url' => trim($req->inputString('me_url')),
                 'can_url' => trim($req->inputString('can_url')),
@@ -122,6 +125,15 @@ final class AreasController
                 return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=areas');
             }
             $attribution = $req->inputString('edit_attribution');
+            // The provider receives the signed-in person's portal cookie, so changing it needs the password, and a
+            // site that pins it in storage/config.local.php can't have it changed here at all.
+            $before = (array) $app->settings()->get('membership_provider', []);
+            if ($app->memberAreas()->providerPinned()) {
+                $provider = $before;
+            } elseif ($provider != $before && !$app->auth()->verifyPassword((string) $user['username'], $req->inputString('current_password'))) {
+                Flash::error('Not saved. Enter your current password to change the membership provider.');
+                return Response::redirect($app->appUrl() . '/index.php?action=settings&tab=areas');
+            }
             $app->settings()->save([
                 'member_areas' => $areas,
                 'membership_provider' => $provider,
@@ -141,11 +153,13 @@ final class AreasController
      */
     public static function settingsData(App $app, string $tab, ?array $user): array
     {
-        $raw = $app->settings()->get('member_areas', []);
+        $raw = $app->memberAreas()->raw();
         return [
             'areas_raw' => $tab === 'areas' && is_array($raw) ? $raw : [],
             'areas_errors' => $tab === 'areas' && is_array($raw) ? MemberAreas::validate($raw, $app->rootPath(), $app->editPath())['errors'] : [],
-            'provider_raw' => $tab === 'areas' ? (array) $app->settings()->get('membership_provider', []) : [],
+            'provider_raw' => $tab === 'areas' ? ($app->memberAreas()->provider() ?? (array) $app->settings()->get('membership_provider', [])) : [],
+            'areas_pinned' => $app->memberAreas()->areasPinned(),
+            'provider_pinned' => $app->memberAreas()->providerPinned(),
             'edit_attribution' => (string) $app->settings()->get('edit_attribution', 'member-areas'),
             'provider_configured' => $app->areaAccess()->configured(),
             'provider_link' => $user !== null ? $app->auth()->providerLink((string) $user['username']) : null,
@@ -162,7 +176,9 @@ final class AreasController
         foreach ($app->memberAreas()->areas() as $area) {
             $theme = $app->themeContext()->memberAreaTheme($area['id']);
             $areas[] = $area + [
-                'pages' => $app->pageIndex()->areaPages($area['id']),
+                // Titles and addresses are the area's content too: only for people the provider lets in.
+                'pages' => $app->areaAccess()->editCheck($user, MemberAreas::KEY_PREFIX . $area['id'] . '/index.html')['ok']
+                    ? $app->pageIndex()->areaPages($area['id']) : [],
                 'theme' => $theme,
                 'theme_name' => $theme !== null ? (string) ($app->themes()->listThemes()[$theme]['name'] ?? $theme) : '',
                 'has_template' => $app->memberAreas()->templatePath($area['id']) !== null

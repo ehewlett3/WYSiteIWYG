@@ -24,7 +24,7 @@ final class EditorController
             try {
                 if ($themeId !== '' && $readOnly && $user['is_admin']) {
                     $theme = $app->themes()->getTheme($themeId);
-                    $page = $app->pages()->readPage($path);
+                    $page = $app->pages()->readForEditing($path, true);
                     $tpl = $app->themes()->loadTemplate($themeId, (string) $page['kind']);
                     $cssHref = $app->appUrl() . '/index.php?action=theme-preview-css&theme=' . rawurlencode($themeId);
                     $assetBase = $app->appUrl() . '/themes/' . rawurlencode($themeId) . '/assets/';
@@ -155,12 +155,15 @@ final class EditorController
             return Response::json(['ok' => true, 'pages' => $pages]);
         }, ['methods' => ['GET'], 'auth' => 'user', 'response' => 'json']);
 
-        $router->add('media-index', static function (Request $req) use ($app): Response {
+        $router->add('media-index', static function (Request $req, ?array $user) use ($app): Response {
             // A member-area page sees only its own area's media, as URLs relative to the page (PA-4).
             $pagePath = $req->queryString('path');
             if (MemberAreas::isAreaKey($pagePath)) {
                 try {
                     [$area, $rel] = $app->memberAreas()->parseKey($pagePath);
+                    $app->areaAccess()->assertCanOpen($user, $app->paths()->normalizePageKey($pagePath));
+                } catch (\RuntimeException $e) {
+                    return Response::json(['ok' => false, 'error' => $e->getMessage()], 403);
                 } catch (\InvalidArgumentException $e) {
                     return Response::json(['ok' => false, 'error' => $e->getMessage()], 400);
                 }

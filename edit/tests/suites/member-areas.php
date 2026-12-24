@@ -194,6 +194,37 @@ $t->test('Areas: never public: not in the page list, sitemap, feeds, menus, expo
     TestRunner::assertContains('The first meeting', (string) file_get_contents($box['dir'] . '/history/founding.html'));
 });
 
+$t->test('Areas: a backup with member pages is downloaded only by people who may open the areas in it', static function () use ($areaBox, $provider, $users, $boss): void {
+    SsrfGuard::allowTestLoopbackPorts([$provider['port']]);
+    $box = $areaBox();
+    ($provider['set'])($users);
+    $id = $box['app']->backups()->create('areas');
+    TestRunner::assertSame(['library'], $box['app']->backups()->memberAreasIn($id));
+    $zip = new ZipArchive();
+    $zip->open($box['root'] . '/edit/storage/backups/20260101-000000-abcdef-site.zip', ZipArchive::CREATE);
+    $zip->addFromString('index.html', '<p>Public</p>');
+    $zip->close();
+    $status = static function (string $id) use ($box, $boss): int {
+        $router = new \WYSite\Http\Router();
+        \WYSite\Controllers\WorkspaceController::register($router, ($box['fresh'])());
+        return $router->routes()['tools-backup-download']['handler'](new \WYSite\Http\Request('GET', ['action' => 'tools-backup-download', 'id' => $id], [], []), $boss)->status;
+    };
+    try {
+        unset($_SERVER['HTTP_COOKIE']);
+        TestRunner::assertSame(303, $status($id), 'an administrator without a linked account');
+        TestRunner::assertSame(200, $status('20260101-000000-abcdef-site'), 'a backup without member pages');
+        $box['app']->auth()->setProviderLink('boss', ['link_id' => 'L-bob', 'name' => 'Bob Burr', 'email' => 'bob@example.test']);
+        $_SERVER['HTTP_COOKIE'] = 'portal_sid=bob-token';
+        TestRunner::assertSame(303, $status($id), 'linked, but may only read');
+        $box['app']->auth()->setProviderLink('boss', ['link_id' => 'L-alice', 'name' => 'Alice Ames', 'email' => 'alice@example.test']);
+        $_SERVER['HTTP_COOKIE'] = 'portal_sid=alice-token';
+        TestRunner::assertSame(200, $status($id), 'may edit the area');
+    } finally {
+        unset($_SERVER['HTTP_COOKIE']);
+        SsrfGuard::allowTestLoopbackPorts([]);
+    }
+});
+
 $t->test('Areas: linking and unlinking a portal account against the stub provider (cookie forwarded, never stored; no redirects)', static function () use ($areaBox, $provider, $users): void {
     TestRunner::assertTrue($provider['ok'], 'stub provider started');
     SsrfGuard::allowTestLoopbackPorts([$provider['port']]);
@@ -270,16 +301,38 @@ $t->test('Areas: read-only with the reason when unlinked, signed in as someone e
         TestRunner::assertContains("can't edit this area", $check($boss, 'bob-token')['reason'], 'linked admin without the permission');
         TestRunner::assertTrue($check($ed, 'alice-token')['ok']);
 
-        // The editor shows the reason and stays read-only.
-        $_SERVER['HTTP_COOKIE'] = 'portal_sid=bob-token';
-        $html = ($box['fresh'])()->preview()->renderLiveEditor($key, $boss)['html'];
-        TestRunner::assertContains('"readOnly":true', $html);
-        TestRunner::assertContains("can't edit this area", $html);
+        // Refused people are told why and see nothing of the page: not in the editor, its details or a revision.
+        $open = static function (array $user, ?string $cookie) use ($box, $key): string {
+            unset($_SERVER['HTTP_COOKIE']);
+            if ($cookie !== null) {
+                $_SERVER['HTTP_COOKIE'] = 'portal_sid=' . $cookie;
+            }
+            $app = ($box['fresh'])();
+            $app->actAs($user);
+            $said = '';
+            foreach ([
+                static fn(): string => $app->preview()->renderLiveEditor($key, $user)['html'],
+                static fn(): string => (string) $app->pages()->readForEditing($key, !empty($user['is_admin']))['html'],
+            ] as $try) {
+                try {
+                    $said .= $try();
+                } catch (\RuntimeException $e) {
+                    $said .= '[refused] ' . $e->getMessage();
+                }
+            }
+            return $said;
+        };
+        foreach ([[$boss, 'bob-token', "can't edit this area"], [$ed, null, 'Sign in to the portal'], [$ed, 'bob-token', 'as someone else']] as [$who, $cookie, $why]) {
+            $said = $open($who, $cookie);
+            TestRunner::assertSame(2, substr_count($said, '[refused] '), $why);
+            TestRunner::assertContains($why, $said);
+            TestRunner::assertNotContains('The first meeting', $said, 'nothing of the page itself');
+        }
+        $html = $open($ed, 'alice-token');
+        TestRunner::assertContains('The first meeting', $html);
+        TestRunner::assertContains('"readOnly":false', $html);
         TestRunner::assertNotContains('import-adopt', $html, 'no adoption into the theme');
         TestRunner::assertContains('<base href="/members/library/history/">', $html, 'assets load from the area URL');
-        unset($_SERVER['HTTP_COOKIE']);
-        $html = ($box['fresh'])()->preview()->renderLiveEditor($key, $ed)['html'];
-        TestRunner::assertContains('Sign in to the portal (in this browser) to see', $html);
 
         // Allowed: saves go through; then the permission is withdrawn and the next save is refused.
         $_SERVER['HTTP_COOKIE'] = 'portal_sid=alice-token';
@@ -355,6 +408,10 @@ $t->test('Areas: uploads stay in the area media folder (relative URLs; the site 
         TestRunner::assertSame(['media/Map-of-the-Hall.png', 'media/old.png'], array_column($idx['media'], 'url'), 'only this area, relative to the page');
         // Someone who may not edit can't upload into the area either.
         $_SERVER['HTTP_COOKIE'] = 'portal_sid=bob-token';
+        $router = new \WYSite\Http\Router();
+        \WYSite\Controllers\EditorController::register($router, ($box['fresh'])()); // a new request
+        $routes = $router->routes();
+        TestRunner::assertSame(403, $routes['media-index']['handler'](new \WYSite\Http\Request('GET', ['action' => 'media-index', 'path' => '@library/index.html'], [], []), $ed)->status, 'nor list its images');
         $res = $routes['upload-image']['handler'](new \WYSite\Http\Request('POST', ['action' => 'upload-image'], ['path' => '@library/index.html'], [], $files), $ed);
         TestRunner::assertSame(400, $res->status);
         $_SERVER['HTTP_COOKIE'] = 'portal_sid=alice-token';
@@ -413,7 +470,7 @@ $t->test('Areas: the Member areas screen, the settings tab (with validation), th
 
         $screen = $get('areas', [], $ed);
         TestRunner::assertContains('data-ws-area="library"', $screen);
-        TestRunner::assertContains('Founding', $screen);
+        TestRunner::assertNotContains('Founding', $screen, 'titles only for people the provider lets in');
         TestRunner::assertContains('area-page-create', $screen);
         TestRunner::assertContains("signed in to the portal as someone else", $screen);
         TestRunner::assertContains('Member areas', $get('settings', ['tab' => 'account'], $ed), 'nav entry');
@@ -443,6 +500,32 @@ $t->test('Areas: the Member areas screen, the settings tab (with validation), th
         TestRunner::assertSame('member-areas', ($box['fresh'])()->settings()->get('edit_attribution'), 'unknown values fall back');
         $post(['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit']], 'me_url' => 'http://127.0.0.1:' . $provider['port'] . '/me', 'can_url' => 'http://127.0.0.1:' . $provider['port'] . '/can', 'cookie_name' => 'portal_sid', 'edit_attribution' => 'off']);
         TestRunner::assertSame('off', ($box['fresh'])()->settings()->get('edit_attribution'));
+
+        // The provider gets people's portal cookies: changing it takes the password, and a pinned one can't be changed.
+        $areas = ['areas' => [['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit']], 'cookie_name' => 'portal_sid'];
+        $evil = $areas + ['me_url' => 'https://evil.example/me', 'can_url' => 'https://evil.example/can'];
+        $me = static fn(): string => (string) ((($box['fresh'])()->memberAreas()->provider() ?? [])['me_url'] ?? '');
+        $good = $me();
+        $post($evil);
+        TestRunner::assertSame($good, $me(), 'no password');
+        $post($evil + ['current_password' => 'wrong']);
+        TestRunner::assertSame($good, $me(), 'wrong password');
+        file_put_contents($box['root'] . '/edit/storage/config.local.php', '<?php return ' . var_export(['membership_provider' => ['me_url' => $good, 'can_url' => $good, 'cookie_name' => 'portal_sid', 'timeout_s' => 3]], true) . ';');
+        $app = ($box['fresh'])();
+        $router = new \WYSite\Http\Router();
+        \WYSite\Controllers\WorkspaceController::register($router, $app);
+        \WYSite\Controllers\AreasController::register($router, $app);
+        $routes = $router->routes();
+        $routes['settings-save-areas']['handler'](new \WYSite\Http\Request('POST', ['action' => 'settings-save-areas'], $evil + ['current_password' => 'Str0ngPassphrase!'], []), $boss);
+        TestRunner::assertSame($good, $me(), 'pinned');
+        TestRunner::assertNotContains('evil.example', (string) file_get_contents($box['root'] . '/edit/storage/site.local.json'));
+        // The areas can be fixed the same way: else a new folder or permission would decide who gets in.
+        $mine = ['id' => 'library', 'label' => 'Library', 'dir' => $box['dir'], 'url_prefix' => '/members/library/', 'edit_permission' => 'library.edit'];
+        file_put_contents($box['root'] . '/edit/storage/config.local.php', '<?php return ' . var_export(['member_areas' => [$mine], 'membership_provider' => ['me_url' => $good, 'can_url' => $good, 'cookie_name' => 'portal_sid', 'timeout_s' => 3]], true) . ';');
+        $post(['areas' => [['edit_permission' => 'library.read', 'url_prefix' => '/elsewhere/'] + $mine], 'cookie_name' => 'portal_sid', 'current_password' => 'Str0ngPassphrase!']);
+        $kept = ($box['fresh'])()->memberAreas()->get('library');
+        TestRunner::assertSame(['library.edit', '/members/library/'], [$kept['edit_permission'], $kept['url_prefix']], 'pinned areas');
+        TestRunner::assertContains('Set on the server', $routes['settings']['handler'](new \WYSite\Http\Request('GET', ['action' => 'settings', 'tab' => 'areas'], [], []), $boss)->body);
     } finally {
         unset($_SERVER['HTTP_COOKIE']);
         SsrfGuard::allowTestLoopbackPorts([]);
@@ -518,7 +601,9 @@ $t->test('Areas: edits record who made them (edited-by, edited-at) on the blocks
             TestRunner::assertContains('<p>Old footer</p>', (string) file_get_contents($dir . '/' . $f), $f . ' left as it was');
         }
         TestRunner::assertTrue($app->revisions()->listFor('@library/history/founding.html') !== [], 'each page keeps a revision');
-        $html = ($box['fresh'])()->preview()->renderLiveEditor('@library/index.html', $boss)['html'];
+        $app = ($box['fresh'])();
+        $app->actAs($boss);
+        $html = $app->preview()->renderLiveEditor('@library/index.html', $boss)['html'];
         TestRunner::assertContains('data-ws-shared-propagates="1" data-ws-shared-scope="area"', $html);
         TestRunner::assertContains('Shared: updates every page in the area', $html);
 

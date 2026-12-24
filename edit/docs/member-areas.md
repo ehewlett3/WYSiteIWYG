@@ -32,7 +32,33 @@ Set areas up under **Settings → Member areas**.
 **For the provider:** the "me" and "can" addresses, the name of its session cookie, and a timeout (1–10
 seconds; 3 by default).
 
-Invalid settings are refused with the reason, and nothing is saved.
+Invalid settings are refused with the reason, and nothing is saved. Changing the provider needs your current
+password, because the provider receives editors' session cookies.
+
+### Fixing the settings on the server
+
+Someone who gets into an administrator's account could still point an area or the provider somewhere else. To rule
+that out, set them in `edit/storage/config.local.php`. The dashboard then shows them but can't change them, and
+updates never touch the file. Either key can be left out.
+
+```php
+<?php
+return [
+    'membership_provider' => [
+        'me_url' => 'https://example.org/members/api/v1/me',
+        'can_url' => 'https://example.org/members/api/v1/can',
+        'cookie_name' => 'members_session',
+        'timeout_s' => 3,
+    ],
+    'member_areas' => [
+        ['id' => 'library', 'label' => 'Library', 'dir' => '/srv/members/library', 'url_prefix' => '/members/library/',
+         'edit_permission' => 'library.edit', 'default_lock' => 'layout'],
+    ],
+];
+```
+
+Make the file readable, but not writable, by the PHP user. This protects against a stolen dashboard password, not
+against someone who can already run code as that user.
 
 ## Linking accounts
 
@@ -46,21 +72,22 @@ audit log.
 
 ## Editing
 
-The **Member areas** screen lists each area's pages and has a **New page** form.
+The **Member areas** screen lists the pages of the areas you may edit and has a **New page** form.
 
-**Every save asks the provider again.**
+**Opening a page asks the provider, and every save asks again.** People who may only read an area read it at its own
+address, not in WYSite.
 
 | WYSite role | Effect on member pages |
 |---|---|
 | Administrator | No extra rights. |
 | Editor | No fewer rights. |
 
-A save goes through only if all of these are true:
+A page opens, and a save goes through, only if all of these are true:
 1. The user's account is linked.
 2. The provider says the browser is signed in as that same account.
 3. The provider allows the area's edit permission on that page's URL.
 
-**When a save isn't allowed, the editor opens read-only and says why:**
+**When that isn't so, the page doesn't open and WYSite says why:**
 - the account isn't linked;
 - the browser is signed out of the provider;
 - the browser is signed in as someone else;
@@ -71,8 +98,8 @@ A save goes through only if all of these are true:
 - **Editing modes:** in-place editing and in-place adoption, plus the area's own theme if it has one (see
   *Member-area themes* below). Member pages never take the site theme, menu, tags or blog features. They
   can't be moved, duplicated or unpublished from WYSite, but they can be deleted.
-- **Preview:** loads the page's images and styles from its URL, so you need to be signed in to the
-  provider to see them. The editor says so when you aren't.
+- **Preview:** loads the page's images and styles from its URL, with your
+  sign-in to the provider.
 - **New pages:** copied from `<folder>/_template.html`, with `{{TITLE}}` (or else the `<title>` text)
   set to the new title. In an area with its own theme they come from the theme instead. Without either,
   the screen explains why it can't create the page.
@@ -82,7 +109,8 @@ A save goes through only if all of these are true:
   never pages.
 - **Kept private:** member pages stay out of the sitemap, feeds, menus, static export, Site Health
   report, and AI features.
-- **Backups and history:** backups and page revisions include member pages.
+- **Backups and history:** backups and page revisions include member pages, so only people who may edit every
+  area in a backup can download it.
 - **Shared blocks:** a block marked `type="shared"` (a header or footer) can be changed only by an
   administrator. Saving it on one page writes it to every other page in the area that carries the block,
   and to `_template.html`. Each page is checked like any other save and keeps a revision; a page that is

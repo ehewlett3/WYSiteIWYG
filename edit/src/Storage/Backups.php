@@ -135,6 +135,24 @@ final class Backups
         return is_file($zip) ? $zip : null;
     }
 
+    /** @return list<string> ids of the member areas whose pages are in this ZIP backup */
+    public function memberAreasIn(string $id): array
+    {
+        $path = $this->zipPathForDownload($id);
+        $zip = new ZipArchive();
+        if ($path === null || $zip->open($path) !== true) {
+            throw new RuntimeException('Unable to open backup archive.');
+        }
+        $areas = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            if (preg_match('#^@([^/]+)/#', (string) $zip->getNameIndex($i), $m) === 1) {
+                $areas[$m[1]] = true;
+            }
+        }
+        $zip->close();
+        return array_map('strval', array_keys($areas));
+    }
+
     public function restore(string $id): int
     {
         $this->assertValidId($id);

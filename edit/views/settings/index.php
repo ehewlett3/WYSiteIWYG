@@ -251,7 +251,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
               <td class="ws-small ws-muted"><?= h(substr((string) ($u['created_at'] ?? ''), 0, 10)) ?></td>
               <td class="ws-small">
                 <?= h(implode(', ', array_filter([
-                    'Password' . (!empty($u['two_step']) ? ' + codes' : ''),
+                    'Password' . (!empty($u['two_step']) ? ' + codes' : (!empty($u['passkey_step']) ? ' + passkey' : '')),
                     !empty($u['passkeys']) ? $u['passkeys'] . ' passkey' . ($u['passkeys'] === 1 ? '' : 's') : '',
                 ]))) ?>
               </td>

@@ -15,7 +15,7 @@ WYSite is a visual editor for static HTML sites. Keep an existing page as it is,
 
 - **Edit existing HTML.** Administrators can select sections of standalone pages directly, including pages with no markers. Adopt a page through Details when it should use a shared layout. Existing `.html` files can stay in place. New pages normally use folder URLs.
 - **Share work.** In **Settings → Users → Add User**, choose Editor for people who create pages and posts, change adopted content, publish drafts and upload images. Administrators handle standalone HTML, shared menus and footers, layout changes, plugins, revisions, bulk operations and deletion. [Roles and locks](edit/docs/site-safeguards.md) explains the boundaries.
-- **Signing in.** Password, with optional authenticator codes and passkeys per person. See [Signing in](edit/docs/sign-in.md).
+- **Signing in.** Password, with optional passkeys and authenticator codes per person. See [Signing in](edit/docs/sign-in.md).
 - **Design.** Preview four bundled themes, customize colors and fonts, assign a theme to a folder, or derive a theme from an existing site. AI-assisted theme design is optional.
 - **Publish.** Schedule drafts, use tags and static feeds, and keep unlisted pages out of indexes. Anyone with an unlisted page’s URL can open it. [Member areas](edit/docs/member-areas.md) require a separate membership provider.
 - **Import once.** Use **Import & Adopt** for an HTML mirror, WordPress REST rebuild or WXR export. Imports can write directly to public paths. Start on a copy and review the result before cutover. After completion use **Tools → Import** to run another import. Single-page adoption stays in Details.

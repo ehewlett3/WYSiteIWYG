@@ -36,7 +36,8 @@ final class TwoStepController
             return Response::html($app->view()->renderAuth('auth/code', [
                 'username' => $pending,
                 'passkey' => self::passkeyOptions($app, $pending),
-            ], 'Enter your code — WYSite'));
+                'codes' => $app->auth()->signInMethods($pending)['two_step'],
+            ], 'One more step — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'none', 'session' => 'required']);
 
         $router->add('login-code-submit', static function (Request $req) use ($app, $go): Response {
@@ -52,7 +53,7 @@ final class TwoStepController
             $app->audit()->record($pending, 'login', $pending, ['with' => $res['recovery'] ? 'recovery code' : 'authenticator code'], $req->clientIp());
             if ($res['recovery']) {
                 $left = $app->auth()->signInMethods($pending)['recovery_left'];
-                Flash::info('You used a recovery code; ' . $left . ' left. If you have a new phone, turn the codes off and on again under My Account.');
+                Flash::info('You used a recovery code; ' . $left . ' left. If you lost a phone or other device, update your sign-in under My Account.');
             }
             return $go('pages');
         }, $signIn);
@@ -160,9 +161,35 @@ final class TwoStepController
         }, $mine);
 
         $router->add('account-passkey-remove', static function (Request $req, ?array $user) use ($app, $account): Response {
-            if ($app->auth()->removePasskey($user['username'], $req->inputString('id'))) {
-                $app->audit()->record($user['username'], 'passkey-remove', $user['username'], [], $req->clientIp());
-                Flash::success('Passkey removed, and your other browsers are signed out.');
+            try {
+                if ($app->auth()->removePasskey($user['username'], $req->inputString('id'))) {
+                    $app->audit()->record($user['username'], 'passkey-remove', $user['username'], [], $req->clientIp());
+                    Flash::success('Passkey removed, and your other browsers are signed out.');
+                }
+            } catch (\RuntimeException $e) {
+                Flash::error($e->getMessage());
+            }
+            return $account();
+        }, $mine);
+
+        $router->add('account-passkey-step', static function (Request $req, ?array $user) use ($app, $account): Response {
+            $on = $req->inputBool('on', false);
+            $password = $req->inputString('current_password');
+            $res = $on
+                ? $app->auth()->enablePasskeyStep($user['username'], $password, (string) WebAuthn::forRequest($app->absoluteSiteUrl())?->rpId())
+                : ['error' => $app->auth()->disablePasskeyStep($user['username'], $password)];
+            if (isset($res['error'])) {
+                Flash::error($res['error']);
+                return $account();
+            }
+            $app->audit()->record($user['username'], $on ? 'passkey-step-on' : 'passkey-step-off', $user['username'], [], $req->clientIp());
+            if (!$on) {
+                Flash::success('Your password no longer asks for your passkey.');
+            } elseif ($res['codes'] !== []) {
+                $_SESSION['wysite_new_codes'] = $res['codes'];
+                Flash::success('Your password now asks for your passkey too. Save the recovery codes below before you leave this page.');
+            } else {
+                Flash::success('Your password now asks for your passkey too. Your recovery codes are the same as before.');
             }
             return $account();
         }, $mine);

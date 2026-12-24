@@ -12,8 +12,8 @@ use WYSite\Storage\JsonStore;
  * Argon2id hashing, timing-equalized login, dual-bucket throttling, lazy sessions,
  * CSRF rotation on login, and non-secret hint cookie for anonymous-safe live banner.
  *
- * Each person can add authenticator codes (a second step after the password) and passkeys (which sign in
- * by themselves). Both are optional; an account without them signs in with its password alone.
+ * Each person can add passkeys (which sign in by themselves) and a second step after the password: a passkey,
+ * an authenticator code, or either. All optional; an account without them signs in with its password alone.
  */
 final class Auth
 {
@@ -71,6 +71,7 @@ final class Auth
                 'last_login_at' => (string) ($u['last_login_at'] ?? ''),
                 'provider_link' => is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null,
                 'two_step' => self::hasCodes($u),
+                'passkey_step' => self::hasPasskeyStep($u),
                 'passkeys' => count(self::passkeysOf($u)),
             ];
         }
@@ -158,7 +159,7 @@ final class Auth
     /**
      * Authenticate credentials with dual-bucket throttling and timing equalization.
      *
-     * 'needs_code' means the password was right and the authenticator code comes next: nobody is signed in yet.
+     * 'needs_code' means the password was right and the second step (code or passkey) comes next: nobody is signed in yet.
      *
      * @return array{ok: bool, error?: string, needs_code?: bool, user?: array{username: string, is_admin: bool, role: string}}
      */
@@ -208,7 +209,7 @@ final class Auth
             $this->changeUser($norm, static fn(array $u): array => ['password_hash' => $newHash] + $u);
         }
 
-        if (self::hasCodes($record)) {
+        if (self::hasSecondStep($record)) {
             $this->startSession(true);
             if (session_status() === PHP_SESSION_ACTIVE) {
                 @session_regenerate_id(true);
@@ -256,9 +257,9 @@ final class Auth
         ];
     }
 
-    // ---------- Authenticator codes: a second step after the password ----------
+    // ---------- The second step after the password ----------
 
-    /** Who has given the right password and still owes a code, or null. */
+    /** Who has given the right password and still owes the second step, or null. */
     public function pendingUser(): ?string
     {
         $p = session_status() === PHP_SESSION_ACTIVE ? ($_SESSION['wysite_pending'] ?? null) : null;
@@ -266,7 +267,7 @@ final class Auth
             return null;
         }
         $record = $this->loadUsers()[$p['user']] ?? null;
-        if ($p['at'] < time() - self::PENDING_SECONDS || !is_array($record) || !self::hasCodes($record)
+        if ($p['at'] < time() - self::PENDING_SECONDS || !is_array($record) || !self::hasSecondStep($record)
             || !hash_equals((string) ($record['session_gen'] ?? ''), (string) $p['gen'])) {
             unset($_SESSION['wysite_pending']);
             return null;
@@ -305,10 +306,7 @@ final class Auth
         $ok = false;
         $recovery = false;
         $this->changeUser($norm, static function (array $u) use ($code, &$ok, &$recovery): array {
-            if (!self::hasCodes($u)) {
-                return $u;
-            }
-            $step = Totp::verify($u['totp_secret'], $code, isset($u['totp_last_step']) ? (int) $u['totp_last_step'] : null);
+            $step = self::hasCodes($u) ? Totp::verify($u['totp_secret'], $code, isset($u['totp_last_step']) ? (int) $u['totp_last_step'] : null) : null;
             if ($step !== null) {
                 $ok = true;
                 $u['totp_last_step'] = $step;
@@ -324,26 +322,29 @@ final class Auth
             return $u;
         });
         if (!$ok) {
-            return ['ok' => false, 'recovery' => false, 'error' => 'That code didn’t work. Each code works once, so wait for the next one. If it keeps failing, check that your phone sets its time automatically.'];
+            return ['ok' => false, 'recovery' => false, 'error' => self::hasCodes($record)
+                ? 'That code didn’t work. Each code works once, so wait for the next one. If it keeps failing, check that your phone sets its time automatically.'
+                : 'That recovery code didn’t work. Each one works once.'];
         }
         $this->throttle->clear($bucket);
         return ['ok' => true, 'recovery' => $recovery];
     }
 
-    /** @return array{two_step: bool, recovery_left: int, required: bool, passkeys: list<array<string, mixed>>} */
+    /** @return array{two_step: bool, passkey_step: bool, recovery_left: int, required: bool, passkeys: list<array<string, mixed>>} */
     public function signInMethods(string $username): array
     {
         $u = $this->loadUsers()[$this->normalizeUsername($username)] ?? [];
         return [
             'two_step' => self::hasCodes($u),
+            'passkey_step' => self::hasPasskeyStep($u),
             'recovery_left' => count(is_array($u['recovery_codes'] ?? null) ? $u['recovery_codes'] : []),
-            'required' => $this->codesRequired(!empty($u['is_admin'])),
+            'required' => $this->secondStepRequired(!empty($u['is_admin'])),
             'passkeys' => self::passkeysOf($u),
         ];
     }
 
     /** `require_two_step_for_admins` in config.local.php; off unless the owner sets it. */
-    private function codesRequired(bool $isAdmin): bool
+    private function secondStepRequired(bool $isAdmin): bool
     {
         return $isAdmin && !empty($this->config['require_two_step_for_admins']);
     }
@@ -351,7 +352,7 @@ final class Auth
     /** @param array{username: string, is_admin: bool, role: string} $user */
     public function mustSetUpTwoStep(array $user): bool
     {
-        return $this->codesRequired($user['is_admin']) && !self::hasCodes($this->loadUsers()[$user['username']] ?? []);
+        return $this->secondStepRequired($user['is_admin']) && !self::hasSecondStep($this->loadUsers()[$user['username']] ?? []);
     }
 
     /**
@@ -383,8 +384,8 @@ final class Auth
     {
         $norm = $this->normalizeUsername($username);
         $record = $this->loadUsers()[$norm] ?? [];
-        if ($this->codesRequired(!empty($record['is_admin']))) {
-            return 'This site requires authenticator codes for administrators.';
+        if ($this->secondStepRequired(!empty($record['is_admin'])) && !self::hasPasskeyStep($record)) {
+            return 'This site requires a second step for administrators.';
         }
         $error = $this->confirmWithCode($norm, $password, $code);
         if ($error !== null) {
@@ -392,7 +393,10 @@ final class Auth
         }
         $gen = self::newGeneration();
         $this->changeUser($norm, static function (array $u) use ($gen): array {
-            unset($u['totp_secret'], $u['totp_last_step'], $u['recovery_codes']);
+            unset($u['totp_secret'], $u['totp_last_step']);
+            if (!self::hasPasskeyStep($u)) {
+                unset($u['recovery_codes']);
+            }
             $u['session_gen'] = $gen;
             return $u;
         });
@@ -428,7 +432,7 @@ final class Auth
         $norm = $this->normalizeUsername($username);
         $gen = self::newGeneration();
         $this->changeUser($norm, static function (array $u) use ($gen): array {
-            unset($u['totp_secret'], $u['totp_last_step'], $u['recovery_codes'], $u['passkeys']);
+            unset($u['totp_secret'], $u['totp_last_step'], $u['recovery_codes'], $u['passkeys'], $u['passkey_step']);
             $u['session_gen'] = $gen;
             return $u;
         });
@@ -441,6 +445,71 @@ final class Auth
     private static function hasCodes(array $u): bool
     {
         return is_string($u['totp_secret'] ?? null) && $u['totp_secret'] !== '';
+    }
+
+    /** They chose to be asked for a passkey after the password. @param array<string, mixed> $u */
+    private static function hasPasskeyStep(array $u): bool
+    {
+        return !empty($u['passkey_step']) && self::passkeysOf($u) !== [];
+    }
+
+    /** @param array<string, mixed> $u */
+    private static function hasSecondStep(array $u): bool
+    {
+        return self::hasCodes($u) || self::hasPasskeyStep($u);
+    }
+
+    /**
+     * Ask for a passkey after the password. Needs a passkey that works at this address.
+     *
+     * @return array{error?: string, codes?: list<string>} new recovery codes, unless the account already has some
+     */
+    public function enablePasskeyStep(string $username, string $password, string $rpId): array
+    {
+        $norm = $this->normalizeUsername($username);
+        if (!$this->verifyPassword($norm, $password)) {
+            return ['error' => 'Your current password is incorrect.'];
+        }
+        $u = $this->loadUsers()[$norm];
+        if (!in_array($rpId, array_column(self::passkeysOf($u), 'rp_id'), true)) {
+            return ['error' => 'Add a passkey at this address first.'];
+        }
+        $codes = empty($u['recovery_codes']) ? self::newRecoveryCodes() : [];
+        $gen = self::newGeneration();
+        $this->changeUser($norm, static function (array $u) use ($codes, $gen): array {
+            $u['passkey_step'] = true;
+            if ($codes !== []) {
+                $u['recovery_codes'] = array_map(self::recoveryHash(...), $codes);
+            }
+            $u['session_gen'] = $gen;
+            return $u;
+        });
+        $this->keepOwnSession($norm, $gen);
+        return ['codes' => $codes];
+    }
+
+    /** Returns what went wrong, or null. */
+    public function disablePasskeyStep(string $username, string $password): ?string
+    {
+        $norm = $this->normalizeUsername($username);
+        if (!$this->verifyPassword($norm, $password)) {
+            return 'Your current password is incorrect.';
+        }
+        $u = $this->loadUsers()[$norm];
+        if ($this->secondStepRequired(!empty($u['is_admin'])) && !self::hasCodes($u)) {
+            return 'This site requires a second step for administrators.';
+        }
+        $gen = self::newGeneration();
+        $this->changeUser($norm, static function (array $u) use ($gen): array {
+            unset($u['passkey_step']);
+            if (!self::hasCodes($u)) {
+                unset($u['recovery_codes']);
+            }
+            $u['session_gen'] = $gen;
+            return $u;
+        });
+        $this->keepOwnSession($norm, $gen);
+        return null;
     }
 
     /** @return list<string> */
@@ -518,7 +587,10 @@ final class Auth
         $this->usersCache = null;
     }
 
-    /** Remove a passkey and sign out every other browser, in case the device was lost. */
+    /**
+     * Remove a passkey and sign out every other browser, in case the device was lost.
+     * Throws \RuntimeException for the last passkey of someone whose second step it is: that takes the password.
+     */
     public function removePasskey(string $username, string $id): bool
     {
         $norm = $this->normalizeUsername($username);
@@ -528,6 +600,9 @@ final class Auth
             $left = array_values(array_filter(self::passkeysOf($u), static fn(array $p): bool => $p['id'] !== $id));
             $gone = count($left) < count(self::passkeysOf($u));
             if ($gone) {
+                if ($left === [] && self::hasPasskeyStep($u) && !self::hasCodes($u)) {
+                    throw new RuntimeException('This is the only passkey, and signing in asks for it. Add another, or turn off “Ask for my passkey after my password” first.');
+                }
                 $u['passkeys'] = $left;
                 $u['session_gen'] = $gen;
             }

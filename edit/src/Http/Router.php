@@ -44,7 +44,7 @@ final class Router
             'response' => in_array($response, ['html', 'json', 'raw'], true) ? $response : 'html',
             'csp' => (string) ($opts['csp'] ?? ($response === 'html' ? 'dashboard' : 'none')),
             'session' => (string) ($opts['session'] ?? ($auth === 'none' ? 'lazy' : 'required')),
-            // Open to an administrator who must still set up authenticator codes (require_two_step_for_admins).
+            // Open to an administrator who must still set up a second step (require_two_step_for_admins).
             'two_step_setup' => (bool) ($opts['two_step_setup'] ?? false),
             'csrf_exempt_reason' => (string) ($opts['csrf_exempt_reason'] ?? ''),
         ];
@@ -141,9 +141,9 @@ final class Router
             $setup = $route['two_step_setup'] || ($action === 'settings' && $request->queryString('tab') === 'account');
             if (!$setup && $auth->mustSetUpTwoStep($user)) {
                 if ($wantsJson) {
-                    return Response::json(['ok' => false, 'error' => 'Set up authenticator codes under My Account first.'], 403);
+                    return Response::json(['ok' => false, 'error' => 'Set up a second sign-in step under My Account first.'], 403);
                 }
-                Flash::info('This site asks administrators for authenticator codes. Set them up here to continue.');
+                Flash::info('This site asks administrators for a second step after the password: a passkey or an authenticator app. Set one up here to continue.');
                 return Response::redirect($appUrl . '/index.php?action=settings&tab=account');
             }
         }

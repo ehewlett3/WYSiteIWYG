@@ -196,6 +196,61 @@ export default async function ({ browser, site }) {
     await submitPassword(other);
     at(other, "pages");
 
+    // A passkey as the second step, with no authenticator app: password, then passkey.
+    const keyed = await open();
+    const { cdp, authenticatorId } = await authenticator(keyed);
+    await submitPassword(keyed);
+    await keyed.goto(base + "settings&tab=account");
+    assert.equal(await keyed.locator("[data-ws-passkey-step]").count(), 0, "not offered before there is a passkey");
+    await keyed.fill("[data-ws-passkey-password]", password);
+    await keyed.click('button:text-is("Add a passkey")');
+    await keyed.waitForSelector("[data-ws-passkey]");
+    await submitPassword(await (async () => { await other.goto(base + "logout"); await other.context().clearCookies(); await other.goto(base + "login"); return other; })());
+    at(other, "pages"); // a passkey alone doesn't change the password sign-in
+    const step = keyed.locator("[data-ws-passkey-step]");
+    await step.locator('[name="current_password"]').fill("wrong-password");
+    await step.locator("button").click();
+    assert.match(await flash(keyed), /incorrect/);
+    assert.equal(users()[user].passkey_step, undefined);
+    await step.locator('[name="current_password"]').fill(password);
+    await step.locator("button").click();
+    const spare = (await keyed.locator("[data-ws-recovery-codes] pre").innerText()).trim().split(/\s+/);
+    assert.equal(spare.length, 8);
+    assert.equal(users()[user].totp_secret, undefined, "no authenticator app is involved");
+    await keyed.locator("[data-ws-passkey] button").click();
+    await keyed.click("#ws-confirm-ok");
+    assert.match(await flash(keyed), /only passkey/, "the last passkey can't be removed while it is the second step");
+    assert.equal(users()[user].passkeys.length, 1);
+    await other.goto(base + "login");
+    await submitPassword(other);
+    at(other, "login-code");
+    assert.equal(await signedIn(other), false, "the password alone no longer signs in");
+    await submitCode(other, spare[0]);
+    at(other, "pages");
+    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: false }); // no quiet sign-in
+    await signOut(keyed);
+    await submitPassword(keyed);
+    at(keyed, "login-code");
+    assert.equal(await signedIn(keyed), false);
+    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
+    await keyed.click("[data-ws-passkey-button]");
+    await keyed.waitForURL(/action=pages/);
+
+    // It counts where a second step is required, and can't be turned off there.
+    site.write(CONFIG, "<?php return ['require_two_step_for_admins' => true];\n");
+    await keyed.goto(base + "pages");
+    at(keyed, "pages");
+    await keyed.goto(base + "settings&tab=account");
+    assert.equal(await step.locator("button").count(), 0);
+    site.write(CONFIG, "<?php return [];\n");
+    await keyed.goto(base + "settings&tab=account");
+    await step.locator('[name="current_password"]').fill(password);
+    await step.locator("button").click();
+    await other.context().clearCookies();
+    await other.goto(base + "login");
+    await submitPassword(other);
+    at(other, "pages");
+
     // With codes required, an administrator without them reaches only the setup and signing out.
     site.write(CONFIG, "<?php return ['require_two_step_for_admins' => true];\n");
     const required = await open();
@@ -211,9 +266,9 @@ export default async function ({ browser, site }) {
     await required.click('button:text-is("Turn on")');
     await required.goto(base + "pages");
     at(required, "pages");
-    assert.equal(await required.locator("text=Set them up here").count(), 0);
+    assert.equal(await required.locator("text=Set one up here").count(), 0);
 
-    return [page, second, required].flatMap((p) => [
+    return [page, second, required, keyed].flatMap((p) => [
       ...p.watch.pageErrors, ...p.watch.consoleErrors.filter((e) => !/403/.test(e)),
     ].map((message) => ({ check: "no script or CSP errors", message })));
   } finally {

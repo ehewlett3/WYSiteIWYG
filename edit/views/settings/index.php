@@ -238,6 +238,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
             <th>Username</th>
             <th>Role</th>
             <th>Created</th>
+            <th>Sign-in</th>
             <th>Portal account</th>
             <th style="text-align:right;">Actions</th>
           </tr>
@@ -248,6 +249,12 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
               <td style="font-weight:600;"><?= h((string) $u['username']) ?></td>
               <td><span class="ws-badge <?= !empty($u['is_admin']) ? 'ws-badge--adopted' : '' ?>"><?= h((string) $u['role']) ?></span></td>
               <td class="ws-small ws-muted"><?= h(substr((string) ($u['created_at'] ?? ''), 0, 10)) ?></td>
+              <td class="ws-small">
+                <?= h(implode(', ', array_filter([
+                    'Password' . (!empty($u['two_step']) ? ' + codes' : ''),
+                    !empty($u['passkeys']) ? $u['passkeys'] . ' passkey' . ($u['passkeys'] === 1 ? '' : 's') : '',
+                ]))) ?>
+              </td>
               <td class="ws-small">
                 <?php $pl = is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null; ?>
                 <?php if ($pl !== null): ?>
@@ -281,6 +288,16 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
                     data-ws-fill-value2="<?= !empty($u['is_admin']) ? '1' : '0' ?>"
                     data-ws-fill-title="Change Role: <?= h((string) $u['username']) ?>"
                   >Role</button>
+                  <?php if ((!empty($u['two_step']) || !empty($u['passkeys'])) && (string) $u['username'] !== (string) ($user['username'] ?? '')): ?>
+                    <button
+                      type="button"
+                      class="ws-btn ws-btn--sm"
+                      data-ws-open-dialog="ws-user-two-step-dialog"
+                      data-ws-fill-field="username"
+                      data-ws-fill-value="<?= h((string) $u['username']) ?>"
+                      data-ws-fill-title="Lost phone: <?= h((string) $u['username']) ?>"
+                    >Lost phone</button>
+                  <?php endif; ?>
                   <?php if ((string) $u['username'] !== (string) ($user['username'] ?? '')): ?>
                     <button
                       type="button"
@@ -384,6 +401,29 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
       <div class="ws-dialog__foot">
         <button type="button" class="ws-btn" data-ws-close-dialog>Cancel</button>
         <button type="submit" class="ws-btn ws-btn--primary">Save Role</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Lost Phone Modal -->
+  <dialog class="ws-dialog" id="ws-user-two-step-dialog">
+    <form method="post" action="<?= h($appUrl . '/index.php?action=settings-user-two-step-reset') ?>">
+      <?= $csrfField ?>
+      <input type="hidden" name="username" value="">
+      <div class="ws-dialog__head">
+        <h2 data-ws-dialog-title>Lost phone</h2>
+        <button type="button" class="ws-btn ws-btn--ghost ws-btn--sm" data-ws-close-dialog>✕</button>
+      </div>
+      <div class="ws-dialog__body ws-stack">
+        <p class="ws-small ws-muted" style="margin:0;">This removes their authenticator codes and passkeys and signs them out everywhere. They can then sign in with their password alone. Make sure the request really comes from them.</p>
+        <label class="ws-field">
+          <span>Your Current Admin Password</span>
+          <input type="password" name="current_password" required autocomplete="current-password">
+        </label>
+      </div>
+      <div class="ws-dialog__foot">
+        <button type="button" class="ws-btn" data-ws-close-dialog>Cancel</button>
+        <button type="submit" class="ws-btn ws-btn--primary">Remove codes and passkeys</button>
       </div>
     </form>
   </dialog>
@@ -858,6 +898,7 @@ $s = is_array($data['settings'] ?? null) ? $data['settings'] : [];
 
 <?php else: ?>
   <!-- My Account (all authenticated users) -->
+  <?= $app->view()->renderPartial('settings/sign-in', ['methods' => $data['methods'], 'setup' => $data['setup'], 'new_codes' => $data['new_codes'], 'passkey_host' => $data['passkey_host']]) ?>
   <?php if (!empty($data['provider_configured'])): ?>
     <?php $myLink = is_array($data['provider_link'] ?? null) ? $data['provider_link'] : null; ?>
     <section class="ws-card ws-stack" style="max-width:520px; margin-bottom:16px;" data-ws-provider-link>

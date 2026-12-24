@@ -12,7 +12,7 @@ use function WYSite\h;
   <?= $csrfField ?>
   <label class="ws-field">
     <span>Username</span>
-    <input type="text" name="username" required autofocus autocomplete="username">
+    <input type="text" name="username" required autofocus autocomplete="username webauthn">
   </label>
   <label class="ws-field">
     <span>Password</span>
@@ -20,3 +20,4 @@ use function WYSite\h;
   </label>
   <button type="submit" class="ws-btn ws-btn--primary">Sign in</button>
 </form>
+<?= $app->view()->renderPartial('auth/passkey', ['passkey' => $data['passkey'] ?? null]) ?>

@@ -330,6 +330,17 @@ try {
             }
             break;
 
+        case 'two-step-reset':
+            $who = strtolower(trim($args[1] ?? ''));
+            if ($who === '') {
+                fwrite(STDERR, "Usage: php edit/cli.php two-step-reset <username>\n");
+                exit(1);
+            }
+            $app->auth()->resetTwoStep($who);
+            $app->audit()->record('cli', 'two-step-reset', $who);
+            echo "Authenticator codes, recovery codes and passkeys are removed for {$who}, who is signed out everywhere\nand can sign in with the password alone.\n";
+            break;
+
         default:
             echo <<<'HELP'
 WYSite 2.0 CLI
@@ -348,6 +359,7 @@ Commands:
   dedupe [--apply]
   job list | job run <id>
   plugins list | enable <id> | disable <id>
+  two-step-reset <username> (lost phone: back to signing in with the password alone)
   update [check | apply [--file=wysite.zip] | rollback]
 
 HELP;

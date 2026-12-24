@@ -17,6 +17,7 @@ use WYSite\Controllers\ImportController;
 use WYSite\Controllers\LocksController;
 use WYSite\Controllers\PagesController;
 use WYSite\Controllers\ThemesController;
+use WYSite\Controllers\TwoStepController;
 use WYSite\Controllers\WorkspaceController;
 use WYSite\Http\Request;
 use WYSite\Http\Response;
@@ -33,6 +34,7 @@ ThemesController::register($router, $app);
 WorkspaceController::register($router, $app);
 LocksController::register($router, $app);
 AreasController::register($router, $app);
+TwoStepController::register($router, $app);
 
 $request = Request::fromGlobals();
 try {

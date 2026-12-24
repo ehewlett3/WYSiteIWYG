@@ -11,6 +11,9 @@ use WYSite\Storage\JsonStore;
  * Zero-database flat-file authentication (users.local.json, 0600).
  * Argon2id hashing, timing-equalized login, dual-bucket throttling, lazy sessions,
  * CSRF rotation on login, and non-secret hint cookie for anonymous-safe live banner.
+ *
+ * Each person can add authenticator codes (a second step after the password) and passkeys (which sign in
+ * by themselves). Both are optional; an account without them signs in with its password alone.
  */
 final class Auth
 {
@@ -18,6 +21,15 @@ final class Auth
     private const USER_BUCKET_MAX = 8;
     private const IP_BUCKET_MAX = 30;
     private const THROTTLE_WINDOW = 900;
+    // Across all addresses. Browsers that have signed in to the account before are exempt, so guessing can't lock its owner out.
+    private const ACCOUNT_BUCKET_MAX = 50;
+    private const ACCOUNT_WINDOW = 3600;
+    private const CODE_BUCKET_MAX = 6;
+    private const PENDING_SECONDS = 600;
+    private const RECOVERY_CODES = 8;
+    private const MAX_PASSKEYS = 10;
+    private const MAX_DEVICES = 10;
+    private const DEVICE_COOKIE = 'wysite_device';
 
     // Precomputed dummy Argon2id / bcrypt hash for timing equalization when username doesn't exist.
     private static ?string $dummyHash = null;
@@ -58,6 +70,8 @@ final class Auth
                 'created_at' => (string) ($u['created_at'] ?? ''),
                 'last_login_at' => (string) ($u['last_login_at'] ?? ''),
                 'provider_link' => is_array($u['provider_link'] ?? null) ? $u['provider_link'] : null,
+                'two_step' => self::hasCodes($u),
+                'passkeys' => count(self::passkeysOf($u)),
             ];
         }
         usort($out, static fn(array $a, array $b): int => strcmp($a['username'], $b['username']));
@@ -144,7 +158,9 @@ final class Auth
     /**
      * Authenticate credentials with dual-bucket throttling and timing equalization.
      *
-     * @return array{ok: bool, error?: string, user?: array{username: string, is_admin: bool, role: string}}
+     * 'needs_code' means the password was right and the authenticator code comes next: nobody is signed in yet.
+     *
+     * @return array{ok: bool, error?: string, needs_code?: bool, user?: array{username: string, is_admin: bool, role: string}}
      */
     public function attemptLogin(string $username, string $password, string $ip): array
     {
@@ -163,6 +179,13 @@ final class Auth
 
         $users = $this->loadUsers();
         $record = $users[$norm] ?? null;
+        $accountBucket = 'a|' . $norm;
+        $known = is_array($record) && $this->knownDevice($norm, $record);
+        if (!$known && $this->throttle->isLimited($accountBucket, self::ACCOUNT_BUCKET_MAX, self::ACCOUNT_WINDOW)) {
+            $wait = $this->throttle->retryAfterSeconds($accountBucket, self::ACCOUNT_BUCKET_MAX, self::ACCOUNT_WINDOW);
+            return ['ok' => false, 'error' => 'Too many sign-in attempts on this account. Use a passkey or a browser you have signed in with before, or wait '
+                . ceil($wait / 60) . ' minute(s).'];
+        }
         $hash = is_array($record) && is_string($record['password_hash'] ?? null)
             ? $record['password_hash']
             : $this->dummyHash();
@@ -171,27 +194,50 @@ final class Auth
         if (!$valid) {
             $this->throttle->recordFailure($ipBucket, self::THROTTLE_WINDOW);
             $this->throttle->recordFailure($userBucket, self::THROTTLE_WINDOW);
+            if (!$known) {
+                $this->throttle->recordFailure($accountBucket, self::ACCOUNT_WINDOW);
+            }
             return ['ok' => false, 'error' => 'Invalid username or password.'];
         }
 
         $this->throttle->clear($userBucket);
 
-        // Rehash if algorithm/cost upgraded, and update last_login_at
-        $newHash = $this->needsRehash($hash) ? $this->hashPassword($password) : null;
-        $this->store->update($this->usersFile, static function (array $all) use ($norm, $newHash): array {
-            if (isset($all[$norm]) && is_array($all[$norm])) {
-                if ($newHash !== null) {
-                    $all[$norm]['password_hash'] = $newHash;
-                }
-                $all[$norm]['last_login_at'] = gmdate('Y-m-d\TH:i:s\Z');
+        // Rehash if algorithm/cost upgraded
+        if ($this->needsRehash($hash)) {
+            $newHash = $this->hashPassword($password);
+            $this->changeUser($norm, static fn(array $u): array => ['password_hash' => $newHash] + $u);
+        }
+
+        if (self::hasCodes($record)) {
+            $this->startSession(true);
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                @session_regenerate_id(true);
+                unset($_SESSION['wysite_user'], $_SESSION['wysite_gen'], $_SESSION['wysite_last_active']);
+                $_SESSION['wysite_pending'] = ['user' => $norm, 'gen' => (string) ($record['session_gen'] ?? ''), 'at' => time()];
+                Csrf::rotate();
             }
-            return $all;
-        }, [], true);
-        $this->usersCache = null;
+            return ['ok' => false, 'needs_code' => true];
+        }
+        return $this->signIn($norm, $record);
+    }
+
+    /** Every check has passed: start the signed-in session. @param array<string, mixed> $record */
+    private function signIn(string $norm, array $record): array
+    {
+        $device = $this->deviceToken() ?? bin2hex(random_bytes(32));
+        $mark = self::deviceMark($norm, $device);
+        $this->changeUser($norm, static function (array $u) use ($mark): array {
+            $u['last_login_at'] = gmdate('Y-m-d\TH:i:s\Z');
+            $devices = array_values(array_diff(is_array($u['devices'] ?? null) ? $u['devices'] : [], [$mark]));
+            $u['devices'] = array_slice([...$devices, $mark], -self::MAX_DEVICES);
+            return $u;
+        });
+        $this->setDeviceCookie($device);
 
         $this->startSession(true);
         if (session_status() === PHP_SESSION_ACTIVE) {
             @session_regenerate_id(true);
+            unset($_SESSION['wysite_pending']);
             $_SESSION['wysite_user'] = $norm;
             $_SESSION['wysite_gen'] = (string) ($record['session_gen'] ?? '');
             $_SESSION['wysite_last_active'] = time();
@@ -208,6 +254,394 @@ final class Auth
                 'role' => $isAdmin ? 'admin' : 'editor',
             ],
         ];
+    }
+
+    // ---------- Authenticator codes: a second step after the password ----------
+
+    /** Who has given the right password and still owes a code, or null. */
+    public function pendingUser(): ?string
+    {
+        $p = session_status() === PHP_SESSION_ACTIVE ? ($_SESSION['wysite_pending'] ?? null) : null;
+        if (!is_array($p)) {
+            return null;
+        }
+        $record = $this->loadUsers()[$p['user']] ?? null;
+        if ($p['at'] < time() - self::PENDING_SECONDS || !is_array($record) || !self::hasCodes($record)
+            || !hash_equals((string) ($record['session_gen'] ?? ''), (string) $p['gen'])) {
+            unset($_SESSION['wysite_pending']);
+            return null;
+        }
+        return (string) $p['user'];
+    }
+
+    /**
+     * Finish a sign-in with an authenticator or recovery code.
+     *
+     * @return array{ok: bool, error?: string, expired?: bool, recovery?: bool, user?: array{username: string, is_admin: bool, role: string}}
+     */
+    public function submitCode(string $code): array
+    {
+        $norm = $this->pendingUser();
+        if ($norm === null) {
+            return ['ok' => false, 'expired' => true, 'error' => 'That took too long, or your account changed. Please sign in again.'];
+        }
+        $res = $this->checkCode($norm, $code);
+        if (!$res['ok']) {
+            return $res;
+        }
+        return $this->signIn($norm, $this->loadUsers()[$norm]) + ['recovery' => $res['recovery']];
+    }
+
+    /** Uses up a code: neither kind works twice. @return array{ok: bool, error?: string, recovery: bool} */
+    private function checkCode(string $norm, string $code): array
+    {
+        $record = $this->loadUsers()[$norm] ?? [];
+        // Counted per account whatever the address; a browser the account knows has its own count.
+        $bucket = 'totp|' . $norm . ($this->knownDevice($norm, $record) ? '|' . substr(self::deviceMark($norm, (string) $this->deviceToken()), 0, 16) : '');
+        if (!$this->throttle->attempt($bucket, self::CODE_BUCKET_MAX, self::THROTTLE_WINDOW)) {
+            $wait = $this->throttle->retryAfterSeconds($bucket, self::CODE_BUCKET_MAX, self::THROTTLE_WINDOW);
+            return ['ok' => false, 'recovery' => false, 'error' => 'Too many wrong codes. Please wait ' . max(1, (int) ceil($wait / 60)) . ' minute(s).'];
+        }
+        $ok = false;
+        $recovery = false;
+        $this->changeUser($norm, static function (array $u) use ($code, &$ok, &$recovery): array {
+            if (!self::hasCodes($u)) {
+                return $u;
+            }
+            $step = Totp::verify($u['totp_secret'], $code, isset($u['totp_last_step']) ? (int) $u['totp_last_step'] : null);
+            if ($step !== null) {
+                $ok = true;
+                $u['totp_last_step'] = $step;
+                return $u;
+            }
+            $left = is_array($u['recovery_codes'] ?? null) ? $u['recovery_codes'] : [];
+            $at = array_search(self::recoveryHash($code), $left, true);
+            if ($at !== false) {
+                $ok = $recovery = true;
+                unset($left[$at]);
+                $u['recovery_codes'] = array_values($left);
+            }
+            return $u;
+        });
+        if (!$ok) {
+            return ['ok' => false, 'recovery' => false, 'error' => 'That code didn’t work. Each code works once, so wait for the next one. If it keeps failing, check that your phone sets its time automatically.'];
+        }
+        $this->throttle->clear($bucket);
+        return ['ok' => true, 'recovery' => $recovery];
+    }
+
+    /** @return array{two_step: bool, recovery_left: int, required: bool, passkeys: list<array<string, mixed>>} */
+    public function signInMethods(string $username): array
+    {
+        $u = $this->loadUsers()[$this->normalizeUsername($username)] ?? [];
+        return [
+            'two_step' => self::hasCodes($u),
+            'recovery_left' => count(is_array($u['recovery_codes'] ?? null) ? $u['recovery_codes'] : []),
+            'required' => $this->codesRequired(!empty($u['is_admin'])),
+            'passkeys' => self::passkeysOf($u),
+        ];
+    }
+
+    /** `require_two_step_for_admins` in config.local.php; off unless the owner sets it. */
+    private function codesRequired(bool $isAdmin): bool
+    {
+        return $isAdmin && !empty($this->config['require_two_step_for_admins']);
+    }
+
+    /** @param array{username: string, is_admin: bool, role: string} $user */
+    public function mustSetUpTwoStep(array $user): bool
+    {
+        return $this->codesRequired($user['is_admin']) && !self::hasCodes($this->loadUsers()[$user['username']] ?? []);
+    }
+
+    /**
+     * Turn codes on, once a code shows that the app has the secret.
+     *
+     * @return list<string>|null the recovery codes, shown this once; null when the code is wrong
+     */
+    public function enableTwoStep(string $username, string $secret, string $code): ?array
+    {
+        $step = Totp::verify($secret, $code, null);
+        if ($step === null) {
+            return null;
+        }
+        $norm = $this->normalizeUsername($username);
+        $codes = self::newRecoveryCodes();
+        $gen = self::newGeneration();
+        $this->changeUser($norm, static fn(array $u): array => [
+            'totp_secret' => $secret,
+            'totp_last_step' => $step,
+            'recovery_codes' => array_map(self::recoveryHash(...), $codes),
+            'session_gen' => $gen,
+        ] + $u);
+        $this->keepOwnSession($norm, $gen);
+        return $codes;
+    }
+
+    /** Turn codes off; needs the password and a code. Returns what went wrong, or null. */
+    public function disableTwoStep(string $username, string $password, string $code): ?string
+    {
+        $norm = $this->normalizeUsername($username);
+        $record = $this->loadUsers()[$norm] ?? [];
+        if ($this->codesRequired(!empty($record['is_admin']))) {
+            return 'This site requires authenticator codes for administrators.';
+        }
+        $error = $this->confirmWithCode($norm, $password, $code);
+        if ($error !== null) {
+            return $error;
+        }
+        $gen = self::newGeneration();
+        $this->changeUser($norm, static function (array $u) use ($gen): array {
+            unset($u['totp_secret'], $u['totp_last_step'], $u['recovery_codes']);
+            $u['session_gen'] = $gen;
+            return $u;
+        });
+        $this->keepOwnSession($norm, $gen);
+        return null;
+    }
+
+    /** New recovery codes replace the old ones. @return array{error?: string, codes?: list<string>} */
+    public function renewRecoveryCodes(string $username, string $password, string $code): array
+    {
+        $norm = $this->normalizeUsername($username);
+        $error = $this->confirmWithCode($norm, $password, $code);
+        if ($error !== null) {
+            return ['error' => $error];
+        }
+        $codes = self::newRecoveryCodes();
+        $this->changeUser($norm, static fn(array $u): array => ['recovery_codes' => array_map(self::recoveryHash(...), $codes)] + $u);
+        return ['codes' => $codes];
+    }
+
+    private function confirmWithCode(string $norm, string $password, string $code): ?string
+    {
+        if (!$this->verifyPassword($norm, $password)) {
+            return 'Your current password is incorrect.';
+        }
+        $res = $this->checkCode($norm, $code);
+        return $res['ok'] ? null : (string) $res['error'];
+    }
+
+    /** For someone who lost their phone: back to password only, signed out everywhere, and out of any account-wide limit. */
+    public function resetTwoStep(string $username): void
+    {
+        $norm = $this->normalizeUsername($username);
+        $gen = self::newGeneration();
+        $this->changeUser($norm, static function (array $u) use ($gen): array {
+            unset($u['totp_secret'], $u['totp_last_step'], $u['recovery_codes'], $u['passkeys']);
+            $u['session_gen'] = $gen;
+            return $u;
+        });
+        $this->throttle->clear('a|' . $norm);
+        $this->throttle->clear('totp|' . $norm);
+        $this->keepOwnSession($norm, $gen);
+    }
+
+    /** @param array<string, mixed> $u */
+    private static function hasCodes(array $u): bool
+    {
+        return is_string($u['totp_secret'] ?? null) && $u['totp_secret'] !== '';
+    }
+
+    /** @return list<string> */
+    private static function newRecoveryCodes(): array
+    {
+        return array_map(static fn(): string => strtolower(implode('-', str_split(Totp::base32(random_bytes(10)), 4))), range(1, self::RECOVERY_CODES));
+    }
+
+    /** The codes are 80 random bits, so a plain hash is enough. */
+    private static function recoveryHash(string $code): string
+    {
+        return hash('sha256', preg_replace('/[^a-z0-9]/', '', strtolower($code)) ?? '');
+    }
+
+    // ---------- Passkeys: sign in by themselves (the device checks a fingerprint, face or PIN) ----------
+
+    /** Whether the sign-in page should offer passkeys at this address. */
+    public function hasPasskeys(string $rpId): bool
+    {
+        foreach ($this->loadUsers() as $u) {
+            foreach (self::passkeysOf($u) as $p) {
+                if ($p['rp_id'] === $rpId) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** What the browser needs to make a passkey for this account. @return array<string, mixed> */
+    public function passkeyCreateOptions(string $username, WebAuthn $webauthn, string $siteName): array
+    {
+        $norm = $this->normalizeUsername($username);
+        $u = $this->loadUsers()[$norm] ?? [];
+        return [
+            'challenge' => $webauthn->challenge('create', $norm),
+            'rpId' => $webauthn->rpId(),
+            'rpName' => $siteName,
+            'userId' => self::passkeyHandle($norm, $u),
+            'userName' => $norm,
+            'exclude' => array_column(self::passkeysOf($u), 'id'),
+        ];
+    }
+
+    /** Save the passkey a browser just made. Throws \RuntimeException if anything is wrong. */
+    public function addPasskey(string $username, WebAuthn $webauthn, string $clientData, string $attestation, string $label): void
+    {
+        $norm = $this->normalizeUsername($username);
+        $new = $webauthn->verifyCreate(WebAuthn::b64uDecode($clientData), WebAuthn::b64uDecode($attestation), $norm);
+        $this->store->update($this->usersFile, static function (array $all) use ($norm, $new, $webauthn, $label): array {
+            if (!isset($all[$norm]) || !is_array($all[$norm])) {
+                throw new InvalidArgumentException('User not found.');
+            }
+            foreach ($all as $u) {
+                if (is_array($u) && in_array($new['credential_id'], array_column(self::passkeysOf($u), 'id'), true)) {
+                    throw new RuntimeException('That passkey is already registered.');
+                }
+            }
+            $mine = self::passkeysOf($all[$norm]);
+            if (count($mine) >= self::MAX_PASSKEYS) {
+                throw new RuntimeException('You can have at most ' . self::MAX_PASSKEYS . ' passkeys. Remove one first.');
+            }
+            $mine[] = [
+                'id' => $new['credential_id'],
+                'public_key' => $new['public_key'],
+                'sign_count' => $new['sign_count'],
+                'rp_id' => $webauthn->rpId(),
+                'name' => $label,
+                'created_at' => gmdate('Y-m-d\TH:i:s\Z'),
+                'last_used_at' => '',
+            ];
+            $all[$norm]['passkeys'] = $mine;
+            return $all;
+        }, [], true);
+        $this->usersCache = null;
+    }
+
+    /** Remove a passkey and sign out every other browser, in case the device was lost. */
+    public function removePasskey(string $username, string $id): bool
+    {
+        $norm = $this->normalizeUsername($username);
+        $gen = self::newGeneration();
+        $gone = false;
+        $this->changeUser($norm, static function (array $u) use ($id, $gen, &$gone): array {
+            $left = array_values(array_filter(self::passkeysOf($u), static fn(array $p): bool => $p['id'] !== $id));
+            $gone = count($left) < count(self::passkeysOf($u));
+            if ($gone) {
+                $u['passkeys'] = $left;
+                $u['session_gen'] = $gen;
+            }
+            return $u;
+        });
+        if ($gone) {
+            $this->keepOwnSession($norm, $gen);
+        }
+        return $gone;
+    }
+
+    /**
+     * Sign in with a passkey.
+     *
+     * @param array{credential: string, client_data: string, auth_data: string, signature: string, user_handle: string} $in
+     * @return array{ok: bool, error?: string, user?: array{username: string, is_admin: bool, role: string}}
+     */
+    public function attemptPasskey(WebAuthn $webauthn, array $in, string $ip): array
+    {
+        $ipBucket = 'ip|' . $ip;
+        if ($this->throttle->isLimited($ipBucket, self::IP_BUCKET_MAX, self::THROTTLE_WINDOW)) {
+            return ['ok' => false, 'error' => 'Too many sign-in attempts. Please wait a few minutes.'];
+        }
+        $who = null;
+        try {
+            $this->store->update($this->usersFile, static function (array $all) use ($webauthn, $in, &$who): array {
+                foreach ($all as $name => $u) {
+                    foreach (is_array($u) && isset($u['password_hash']) ? self::passkeysOf($u) : [] as $i => $p) {
+                        if (!hash_equals($p['id'], $in['credential'])) {
+                            continue;
+                        }
+                        if ($p['rp_id'] !== $webauthn->rpId()
+                            || ($in['user_handle'] !== '' && !hash_equals(self::passkeyHandle((string) $name, $u), $in['user_handle']))) {
+                            throw new RuntimeException('passkey belongs to another account or address');
+                        }
+                        $p['sign_count'] = $webauthn->verifyGet($p, WebAuthn::b64uDecode($in['client_data']),
+                            WebAuthn::b64uDecode($in['auth_data']), WebAuthn::b64uDecode($in['signature']));
+                        $p['last_used_at'] = gmdate('Y-m-d\TH:i:s\Z');
+                        $all[$name]['passkeys'][$i] = $p;
+                        $who = (string) $name;
+                        return $all;
+                    }
+                }
+                throw new RuntimeException('unknown passkey');
+            }, [], true);
+        } catch (\WYSite\Storage\StateUnreadableException $e) {
+            throw $e;
+        } catch (RuntimeException $e) {
+            $this->throttle->recordFailure($ipBucket, self::THROTTLE_WINDOW);
+            error_log('WYSite: passkey refused: ' . $e->getMessage());
+            return ['ok' => false, 'error' => 'That passkey didn’t work here. Please try again, or use your password.'];
+        }
+        $this->usersCache = null;
+        return $this->signIn((string) $who, $this->loadUsers()[$who]);
+    }
+
+    /** @param array<string, mixed> $u @return list<array<string, mixed>> */
+    private static function passkeysOf(array $u): array
+    {
+        return array_values(array_filter(is_array($u['passkeys'] ?? null) ? $u['passkeys'] : [], is_array(...)));
+    }
+
+    /** The account's id inside its passkeys: stable, meaningless, and different if the name is ever re-created. */
+    private static function passkeyHandle(string $norm, array $u): string
+    {
+        return WebAuthn::b64u(hash('sha256', 'wysite-passkey|' . $norm . '|' . (string) ($u['created_at'] ?? ''), true));
+    }
+
+    // ---------- Browsers that have signed in before ----------
+
+    private function deviceToken(): ?string
+    {
+        $token = $_COOKIE[self::DEVICE_COOKIE] ?? null;
+        return is_string($token) && preg_match('/^[a-f0-9]{64}$/', $token) ? $token : null;
+    }
+
+    private static function deviceMark(string $norm, string $token): string
+    {
+        return hash('sha256', $norm . '|' . $token);
+    }
+
+    /** @param array<string, mixed> $record */
+    private function knownDevice(string $norm, array $record): bool
+    {
+        $token = $this->deviceToken();
+        return $token !== null && is_array($record['devices'] ?? null)
+            && in_array(self::deviceMark($norm, $token), $record['devices'], true);
+    }
+
+    private function setDeviceCookie(string $token): void
+    {
+        if (headers_sent() || PHP_SAPI === 'cli') {
+            return;
+        }
+        @setcookie(self::DEVICE_COOKIE, $token, [
+            'expires' => time() + 180 * 86400,
+            'path' => rtrim($this->appBasePath, '/') . '/',
+            'secure' => $this->isHttps(),
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+    }
+
+    /** @param callable(array<string, mixed>): array<string, mixed> $fn */
+    private function changeUser(string $norm, callable $fn): void
+    {
+        $this->store->update($this->usersFile, static function (array $all) use ($norm, $fn): array {
+            if (!isset($all[$norm]) || !is_array($all[$norm])) {
+                throw new InvalidArgumentException('User not found.');
+            }
+            $all[$norm] = $fn($all[$norm]);
+            return $all;
+        }, [], true);
+        $this->usersCache = null;
     }
 
     public function verifyPassword(string $username, string $password): bool
@@ -280,6 +714,7 @@ final class Auth
             }
             $all[$norm]['password_hash'] = $hash;
             $all[$norm]['session_gen'] = $gen;
+            unset($all[$norm]['devices']);
             return $all;
         }, [], true);
         $this->usersCache = null;

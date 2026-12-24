@@ -11,6 +11,7 @@ use WYSite\Storage\JsonStore;
 final class RateLimiter
 {
     private const MAX_BUCKETS = 2000;
+    private const LONGEST_WINDOW = 3600;
 
     public function __construct(
         private readonly JsonStore $store,
@@ -25,19 +26,38 @@ final class RateLimiter
         return count($events) >= $maxAttempts;
     }
 
+    /** Counts an attempt before it is made, in one locked step, so parallel requests can't slip past the limit. False: over the limit. */
+    public function attempt(string $bucket, int $maxAttempts, int $windowSeconds): bool
+    {
+        $allowed = false;
+        $this->store->update($this->filePath, function (array $data) use ($bucket, $maxAttempts, $windowSeconds, &$allowed): array {
+            $now = time();
+            $events = $this->pruneWindow($data[$bucket] ?? [], $now, $windowSeconds);
+            $allowed = count($events) < $maxAttempts;
+            if ($allowed) {
+                $events[] = $now;
+            }
+            unset($data[$bucket]);
+            $data[$bucket] = $events;
+            return $data;
+        });
+        return $allowed;
+    }
+
     public function recordFailure(string $bucket, int $windowSeconds, ?int $now = null): void
     {
         $now ??= time();
         $this->store->update($this->filePath, function (array $data) use ($bucket, $windowSeconds, $now): array {
             $events = $this->pruneWindow($data[$bucket] ?? [], $now, $windowSeconds);
             $events[] = $now;
-            $data[$bucket] = $events;
+            unset($data[$bucket]);
+            $data[$bucket] = $events;   // moved to the end: the cap below drops the longest-idle buckets
 
             // Prune expired buckets and cap total entries to prevent unbounded disk growth
             if (count($data) > self::MAX_BUCKETS) {
                 $cleaned = [];
                 foreach ($data as $k => $tsList) {
-                    $valid = $this->pruneWindow(is_array($tsList) ? $tsList : [], $now, $windowSeconds);
+                    $valid = $this->pruneWindow(is_array($tsList) ? $tsList : [], $now, max($windowSeconds, self::LONGEST_WINDOW));
                     if ($valid !== []) {
                         $cleaned[$k] = $valid;
                     }
@@ -53,6 +73,9 @@ final class RateLimiter
 
     public function clear(string $bucket): void
     {
+        if (!is_file($this->filePath)) {
+            return;
+        }
         $this->store->update($this->filePath, static function (array $data) use ($bucket): array {
             unset($data[$bucket]);
             return $data;

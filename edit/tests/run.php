@@ -405,6 +405,7 @@ $t->test('Router declarative audit verifies CSRF on EVERY POST route and admin a
     WorkspaceController::register($router, $box['app']);
     \WYSite\Controllers\LocksController::register($router, $box['app']);
     \WYSite\Controllers\AreasController::register($router, $box['app']);
+    \WYSite\Controllers\TwoStepController::register($router, $box['app']);
 
     $routes = $router->routes();
     TestRunner::assertTrue(count($routes) >= 45, 'Expected >= 45 routes');
@@ -2084,6 +2085,7 @@ $t->test('WordPress mirror: every address as a folder, theme look kept (scripts,
 foreach ([
     'adoption-guard',
     'locks',
+    'two-step',
     'shared-blocks',
     'import-retirement',
     'tick',

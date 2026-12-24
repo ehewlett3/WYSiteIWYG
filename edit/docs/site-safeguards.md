@@ -19,6 +19,8 @@ Editors can publish any accessible adopted draft and update live content. Grant 
 
 Resetting a password, changing a role, or deleting an account and re-creating the same name signs that account out everywhere. When you change your own password, the browser you used stays signed in and every other one is signed out.
 
+People can add authenticator codes and passkeys to their own account: see [Signing in](sign-in.md).
+
 ## Locks
 
 Locks are an **editing safeguard**, not visitor access control: they stop WYSite itself (people and bulk

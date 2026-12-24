@@ -90,11 +90,14 @@ final class AuthController
             if ($user !== null) {
                 return Response::redirect($app->appUrl() . '/index.php?action=pages');
             }
-            return Response::html($app->view()->renderAuth('auth/login', [], 'Sign in — WYSite'));
+            return Response::html($app->view()->renderAuth('auth/login', ['passkey' => TwoStepController::passkeyOptions($app)], 'Sign in — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'none', 'session' => 'required']);
 
         $router->add('login-submit', static function (Request $req) use ($app): Response {
             $res = $app->auth()->attemptLogin($req->inputString('username'), $req->inputString('password'), $req->clientIp());
+            if (!empty($res['needs_code'])) {
+                return Response::redirect($app->appUrl() . '/index.php?action=login-code');
+            }
             if (!$res['ok']) {
                 Flash::error($res['error'] ?? 'Sign-in failed.');
                 return Response::redirect($app->appUrl() . '/index.php?action=login');
@@ -111,7 +114,7 @@ final class AuthController
             $app->auth()->logout();
             Flash::info('You have been signed out.');
             return Response::redirect($app->appUrl() . '/index.php?action=login');
-        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true]);
+        }, ['methods' => ['POST'], 'auth' => 'user', 'csrf' => true, 'two_step_setup' => true]);
 
         // Anonymous-safe session probe (lazy session: NEVER creates a session cookie for visitors!)
         $router->add('session-status', static function (Request $req, ?array $user) use ($app): Response {

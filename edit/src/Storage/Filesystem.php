@@ -248,6 +248,7 @@ final class Filesystem
             @fflush($handle);
             @fclose($handle);
             @chmod($tmp, $targetMode);
+            $this->keepOwner($tmp, is_file($absPath) ? $absPath : $dir);
 
             if (!@rename($tmp, $absPath)) {
                 @unlink($tmp);
@@ -262,6 +263,22 @@ final class Filesystem
         }
 
         $this->generation++;
+    }
+
+    /** Run as root (the CLI), a new file gets the owner of the one it replaces, so the web server can still read it. */
+    private function keepOwner(string $path, string $like): void
+    {
+        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+            return;
+        }
+        clearstatcache(true, $like);
+        $owner = @fileowner($like);
+        $group = @filegroup($like);
+        if ($owner !== false && $group !== false) {
+            // lchown: never follow a link someone may have put there.
+            @lchgrp($path, $group);
+            @lchown($path, $owner);
+        }
     }
 
     /**
@@ -347,6 +364,7 @@ final class Filesystem
             $this->fail('Unable to open lock file', $targetPath);
         }
         @chmod($lockPath, 0600);
+        $this->keepOwner($lockPath, is_file($targetPath) ? $targetPath : dirname($targetPath));
 
         try {
             if (!@flock($fp, LOCK_EX)) {
@@ -375,6 +393,9 @@ final class Filesystem
             $this->fail('Unable to open log file', $absPath);
         }
         @chmod($absPath, 0600);
+        if ((@filesize($absPath) ?: 0) === 0) {
+            $this->keepOwner($absPath, dirname($absPath));
+        }
         try {
             if (@flock($fp, LOCK_EX)) {
                 @fwrite($fp, rtrim($line, "\r\n") . "\n");

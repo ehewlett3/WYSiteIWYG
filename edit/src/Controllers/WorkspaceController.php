@@ -260,7 +260,8 @@ final class WorkspaceController
                 'update_is_git' => $tab === 'system' && $app->updater()->isGitCheckout(),
                 'update_has_rollback' => $tab === 'system' && $app->updater()->hasRollback(),
             ] + ($tab === 'locks' ? LocksController::viewData($app, $req) : [])
-              + (in_array($tab, ['areas', 'account', 'users'], true) ? AreasController::settingsData($app, $tab, $user) : []);
+              + (in_array($tab, ['areas', 'account', 'users'], true) ? AreasController::settingsData($app, $tab, $user) : [])
+              + ($tab === 'account' ? TwoStepController::accountData($app, $user) : []);
             return Response::html($app->view()->render('settings/index', $data, $user, 'settings', $user['is_admin'] ? 'Settings — WYSite' : 'My account — WYSite'));
         }, ['methods' => ['GET'], 'auth' => 'user']);
 

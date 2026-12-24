@@ -61,7 +61,7 @@ export default async function ({ browser, site }) {
   await page.click("footer", { position: { x: 2, y: 2 } });
   await page.waitForFunction(() => /footer is a shared block/.test(document.getElementById("ws-toast-stack")?.textContent ?? ""));
   if (await page.$(".ws-modal, .pm-dropin")) problems.push({ check: "clicking the footer's frame opens no editor" });
-  if ((await page.locator('footer [data-ws-edit-block="site-footer"]').count()) !== 1) {
+  if ((await page.locator('.ws-block-triggers [data-ws-edit-block="site-footer"]').count()) !== 1) {
     problems.push({ check: "the shared footer block has its own edit button for administrators" });
   }
 

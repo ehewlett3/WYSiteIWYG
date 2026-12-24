@@ -164,6 +164,7 @@
   z-index: 950 !important;
   margin-bottom: 10px !important;
 }
+.pm-link-target { background: rgba(37, 99, 235, 0.28) !important; box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.55) !important; }
 .wysite-inplace-editing {
   outline: 2px solid #2563eb !important;
   outline-offset: 6px !important;

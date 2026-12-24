@@ -47,7 +47,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
     if (embed && !isEditorChrome(embed)) return embed;
     let cur = raw;
     while (cur && cur !== document.body && cur !== document.documentElement) {
-      if (cur.classList.contains("ws-block-region") || cur.classList.contains("ws-block-slot")) return null;
+      if (cur.classList.contains("ws-block-region") || cur.hasAttribute("data-ws-slot")) return null;
       if (ARRANGE_TAGS.has(cur.tagName.toLowerCase())) {
         // Don't select the whole <main> or site container if inside a slot
         const slot = cur.closest("[data-ws-slot]");
@@ -63,13 +63,15 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
     const slot = anchorEl.closest("[data-ws-slot]");
     if (slot) {
       const blockName = slot.dataset.wsSlot;
+      const html = cleanInnerHtml(slot);
       return apiPost("save-block", {
         path: context.pageKey,
         name: blockName,
-        html: cleanInnerHtml(slot),
+        html,
         baseHash: context.fileHash,
       }).then((data) => {
         context.fileHash = data.hash;
+        slot.wysiteSource = html;
       });
     }
     // Standalone page: save parent container via byte-splice!
@@ -136,7 +138,7 @@ export function createSectionTools({ context, apiPost, apiGet, toast, openModal,
     const chain = [];
     let c = selected;
     while (c && c !== document.body && chain.length < 3) {
-      if (!c.classList.contains("ws-block-region") && !c.classList.contains("ws-block-slot")) {
+      if (!c.classList.contains("ws-block-region") && !c.hasAttribute("data-ws-slot")) {
         chain.unshift(c);
       }
       c = c.parentElement;

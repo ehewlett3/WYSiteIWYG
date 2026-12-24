@@ -80,6 +80,7 @@ export const DropInWysiwyg = {
     const { gapCursor } = pm.gapcursor;
 
     const schema = buildSchema();
+    const linkTargetKey = new PluginKey("wysiteLinkTarget");
     const originalHTML = opts.restoreHTML ?? el.innerHTML;
     let destroyed = false;
     let saving = false;
@@ -87,6 +88,7 @@ export const DropInWysiwyg = {
     // ---------- Inline banner helpers (zero window.confirm / window.alert!) ----------
     function clearPopovers() {
       ui.popoverHost.innerHTML = "";
+      if (view && !view.isDestroyed && linkTargetKey.getState(view.state)) view.dispatch(view.state.tr.setMeta(linkTargetKey, false));
     }
 
     function showErrorBanner(message) {
@@ -463,11 +465,46 @@ export const DropInWysiwyg = {
 
     // ---------- Upgraded Link Dialog (supports editing existing links + unlink + page picker, zero stacking!) ----------
     let linkSuggestionsPromise = null;
+    // The text a link applies to: the selection, or the whole link the cursor is in.
+    function linkRange(state) {
+      const { from, to, empty, $from } = state.selection;
+      if (!empty) return { from, to };
+      const mark = schema.marks.link.isInSet($from.marks());
+      if (!mark) return { from, to };
+      let start = $from.start();
+      let range = null;
+      $from.parent.forEach((node, offset) => {
+        const nodeFrom = start + offset;
+        const nodeTo = nodeFrom + node.nodeSize;
+        if (!mark.isInSet(node.marks)) return;
+        if (range && range.to === nodeFrom) range.to = nodeTo;
+        else if (!range || range.to < from) range = { from: nodeFrom, to: nodeTo };
+      });
+      return range && range.from <= from && range.to >= from ? range : { from, to };
+    }
+
+    // While the link dialog has the focus the browser hides the selection: draw it, so it is clear what gets the link.
+    function linkTargetPlugin() {
+      return new Plugin({
+        key: linkTargetKey,
+        state: {
+          init: () => false,
+          apply: (tr, open) => tr.getMeta(linkTargetKey) ?? open,
+        },
+        props: {
+          decorations(state) {
+            if (!linkTargetKey.getState(state)) return null;
+            const { from, to } = linkRange(state);
+            return from === to ? null : DecorationSet.create(state.doc, [Decoration.inline(from, to, { class: "pm-link-target" })]);
+          },
+        },
+      });
+    }
+
     function promptLink(view) {
       clearPopovers();
       const link = schema.marks.link;
       const existingAttrs = activeMarkAttrs(view.state, link);
-      const { from, to } = view.state.selection;
 
       const dialog = document.createElement("div");
       dialog.className = "pm-popover pm-link-dialog";
@@ -497,7 +534,8 @@ export const DropInWysiwyg = {
         unlinkBtn.className = "pm-btn pm-btn--danger";
         unlinkBtn.textContent = "Remove link";
         unlinkBtn.addEventListener("click", () => {
-          toggleMark(link)(view.state, view.dispatch);
+          const { from, to } = linkRange(view.state);
+          view.dispatch(view.state.tr.removeMark(from, to, link));
           clearPopovers();
           view.focus();
         });
@@ -515,6 +553,7 @@ export const DropInWysiwyg = {
       row.append(cancel, ok);
       dialog.append(input, datalist, row);
       ui.popoverHost.appendChild(dialog);
+      view.dispatch(view.state.tr.setMeta(linkTargetKey, true));
       input.focus();
       input.select();
 
@@ -540,6 +579,7 @@ export const DropInWysiwyg = {
           const attrs = { href };
           if (newTabBox.checked) attrs.htmlAttrs = { target: "_blank", rel: "noopener" };
           const tr = view.state.tr;
+          const { from, to } = linkRange(view.state); // as it is now: it may have changed while the dialog was open
           if (from === to) {
             const text = titleToUrl.has(typed) ? typed : href;
             tr.insertText(text, from).addMark(from, from + text.length, link.create(attrs));
@@ -826,6 +866,7 @@ export const DropInWysiwyg = {
       columnResizing(),
       tableEditing(),
       placeholderPlugin(),
+      linkTargetPlugin(),
       imagePasteDropPlugin(),
     ];
 
@@ -1253,6 +1294,10 @@ export const DropInWysiwyg = {
     if (inPlace) el.addEventListener("keydown", shortcutKeys, true);
 
     instance.updateToolbar = buildToolbar();
+    // A toolbar button must not take the focus, and the text selection with it, from the editor.
+    ui.toolbar.addEventListener("mousedown", (event) => {
+      if (!sourceMode && event.target instanceof Element && event.target.closest("button")) event.preventDefault();
+    });
     instance.updateToolbar();
     el.__pmDropInMounted = instance;
     return instance;

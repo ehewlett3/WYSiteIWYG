@@ -63,6 +63,7 @@ final class PreviewRenderer
         // shared blocks for the whole area. The rest comes from the area's templates and isn't edited here.
         $isAdopted = ($page['mode'] ?? '') === 'adopted' && !$isArea;
         $templateHash = '';
+        $themeScripts = '';
 
         // Strip public meta CSP & old relative <base> so the preview runs under our nonced preview CSP
         $html = $this->stripPublicCspAndBase($html);
@@ -90,6 +91,14 @@ final class PreviewRenderer
                         true
                     );
                     $html = $this->stripPublicCspAndBase($html);
+                    $html = $this->carryOverStylesheets($page['html'], $html);
+                    // The template's menu is page-neutral; this page's own marks the current link.
+                    foreach ($page['blocks'] as $b) {
+                        if ($b['name'] === 'main-menu') {
+                            $html = MarkerCodec::replaceBlock($html, 'main-menu', (string) $b['content']) ?? $html;
+                        }
+                    }
+                    $themeScripts = $this->themeScripts($tplRaw, $nonce);
                 }
             }
         }
@@ -124,6 +133,10 @@ final class PreviewRenderer
         $blocksMeta = [];
         $adminBlocks = MarkerCodec::parseAdminBlocks($page['meta']);
         $html = $this->wrapEditableBlocks($html, $blocksMeta, $adminBlocks, $user['is_admin'], $isAdopted, $readOnly, $isArea);
+        $bodyEnd = $themeScripts === '' ? false : strripos($html, '</body>');
+        if ($bodyEnd !== false) {
+            $html = substr_replace($html, $themeScripts, $bodyEnd, 0);
+        }
 
         // Compute base href pointing at the site root so all base-relative assets resolve cleanly
         $siteBaseHref = rtrim($this->siteBaseUrl, '/') . '/';
@@ -353,6 +366,8 @@ final class PreviewRenderer
             return $html;
         }
 
+        $tokens = HtmlSplicer::tokenize($html);
+        $triggers = '';
         $edits = [];
         foreach ($blocks as $b) {
             $isRaw = in_array($b['name'], $adminBlocks, true);
@@ -377,20 +392,35 @@ final class PreviewRenderer
             ];
 
             $tagHint = ($isNav && $isAdopted) ? ' · Syncs all adopted pages' : ($sharedSync ? ' · Shared: updates every page in the ' . ($isArea ? 'area' : 'theme') : ($isRaw ? ' · Raw HTML (Admin)' : ''));
-            $wrapped = '<div class="ws-block-region" data-ws-block="' . h($b['name']) . '" data-ws-type="' . h($b['type']) . '" data-ws-label="' . h($b['label']) . '"'
+            $regionAttrs = 'data-ws-block="' . h($b['name']) . '" data-ws-type="' . h($b['type']) . '" data-ws-label="' . h($b['label']) . '"'
                 . ($isNav && $isAdopted ? ' data-ws-propagates="1"' : '')
                 . ($isShared ? ' data-ws-shared="1"' . ($sharedSync ? ' data-ws-shared-propagates="1" data-ws-shared-scope="' . ($isArea ? 'area' : 'theme') . '"' : '') : '')
-                . ($canEdit ? '' : ' data-ws-readonly="1" data-ws-readonly-reason="' . h($readonlyReason) . '"')
-                . '>'
-                . '<div class="ws-block-slot" data-ws-slot="' . h($b['name']) . '">' . $b['content'] . '</div>'
-                . ($canEdit
+                . ($canEdit ? '' : ' data-ws-readonly="1" data-ws-readonly-reason="' . h($readonlyReason) . '"');
+            $trigger = $canEdit
                     ? '<button type="button" class="ws-block-trigger" data-ws-edit-block="' . h($b['name']) . '" title="Edit ' . h($b['label'] . $tagHint) . '">'
                         . '<span class="ws-block-trigger__dot"></span>'
                         . '<span>' . h($b['label']) . '</span>'
                         . ($isNav && $isAdopted ? '<span class="ws-block-trigger__badge">Shared Nav</span>' : '')
                         . ($isShared && $isAdopted ? '<span class="ws-block-trigger__badge">Shared</span>' : '')
                         . '</button>'
-                    : '')
+                    : '';
+
+            // A block alone in its element is marked on that element. A wrapper of ours in between would break
+            // the theme's child selectors (.prose > .wide), and the editor would not look like the live page.
+            $parent = $this->elementHoldingOnly($html, $tokens, $b['start_offset'], $b['end_offset']);
+            if ($parent !== null) {
+                $edits[] = [
+                    'start' => $parent['tag_end'] - 1,
+                    'end' => $parent['inner_end'],
+                    'replacement' => ' ' . $regionAttrs . ' data-ws-slot="' . h($b['name']) . '">' . $b['content'],
+                ];
+                $triggers .= $trigger;
+                continue;
+            }
+
+            $wrapped = '<div class="ws-block-region" ' . $regionAttrs . '>'
+                . '<div class="ws-block-slot" data-ws-slot="' . h($b['name']) . '">' . $b['content'] . '</div>'
+                . $trigger
                 . '</div>';
 
             $edits[] = [
@@ -404,7 +434,88 @@ final class PreviewRenderer
         foreach ($edits as $e) {
             $html = substr_replace($html, $e['replacement'], $e['start'], $e['end'] - $e['start']);
         }
+        if ($triggers !== '') {
+            // Kept out of the page's own elements; editor-shell.js places each button over its block.
+            $layer = '<div class="ws-block-triggers">' . $triggers . '</div>';
+            $bodyEnd = strripos($html, '</body>');
+            $html = $bodyEnd === false ? $html . $layer : substr_replace($html, $layer, $bodyEnd, 0);
+        }
         return $html;
+    }
+
+    /**
+     * The element whose only content (besides whitespace) is the block at $start..$end, or null.
+     *
+     * @param list<array{type: string, tag: string, start: int, end: int, self_closing: bool, attrs_raw: string}> $tokens
+     * @return array{tag_end: int, inner_end: int}|null
+     */
+    private function elementHoldingOnly(string $html, array $tokens, int $start, int $end): ?array
+    {
+        $before = null;
+        $after = null;
+        foreach ($tokens as $tok) {
+            if ($tok['end'] <= $start) {
+                $before = $tok;
+            } elseif ($tok['start'] >= $end) {
+                $after = $tok;
+                break;
+            }
+        }
+        if ($before === null || $after === null
+            || $before['type'] !== 'start' || $before['self_closing'] || $before['tag'] === 'body'
+            || $after['type'] !== 'end' || $after['tag'] !== $before['tag']
+            || trim(substr($html, $before['end'], $start - $before['end'])) !== ''
+            || trim(substr($html, $end, $after['start'] - $end)) !== ''
+        ) {
+            return null;
+        }
+        return ['tag_end' => $before['end'], 'inner_end' => $after['start']];
+    }
+
+    /**
+     * The template's own inline scripts (a collapsing menu, say), as the public page runs them. Scripts in page
+     * content stay out of the editor. The blocks' HTML is kept first, so nothing a script adds is ever saved.
+     */
+    private function themeScripts(string $template, string $nonce): string
+    {
+        $blocks = MarkerCodec::parseBlocks($template);
+        $open = '<script nonce="' . h($nonce) . '">';
+        $out = '';
+        preg_match_all('/<script\s*>(.*?)<\/script\s*>/si', $template, $m, PREG_OFFSET_CAPTURE);
+        foreach ($m[1] as [$code, $offset]) {
+            foreach ($blocks as $b) {
+                if ($offset >= $b['start_offset'] && $offset < $b['end_offset']) {
+                    continue 2;
+                }
+            }
+            if (!str_contains($code, '{{')) {
+                $out .= $open . $code . "</script>\n";
+            }
+        }
+        return $out === '' ? '' : $open
+            . 'document.querySelectorAll("[data-ws-slot]").forEach(function (s) { s.wysiteSource = s.innerHTML; });'
+            . "</script>\n" . $out;
+    }
+
+    /**
+     * Stylesheets added to the published page for its content (plugin embeds, pasted section styles) are not in the
+     * template, so the re-rendered preview needs them put back.
+     */
+    private function carryOverStylesheets(string $publishedHtml, string $html): string
+    {
+        $links = '';
+        preg_match_all('/<link\b[^>]*>/i', $publishedHtml, $m);
+        foreach ($m[0] as $tag) {
+            if (preg_match('/\brel="stylesheet"/i', $tag) === 1
+                && (str_contains($tag, 'data-wysite-asset=') || str_contains($tag, 'wysite-components.css'))
+                && preg_match('/\bhref="([^"]+)"/i', $tag, $href) === 1
+                && !str_contains($html, 'href="' . $href[1] . '"')
+            ) {
+                $links .= '  ' . $tag . "\n";
+            }
+        }
+        $headEnd = $links === '' ? false : stripos($html, '</head>');
+        return $headEnd === false ? $html : substr_replace($html, $links, $headEnd, 0);
     }
 
     /**

@@ -181,7 +181,7 @@ function initEditorShell(context) {
   // ---------- DOM Path builder matching server HtmlParser::domPath() ----------
   function isEditorChrome(el) {
     if (!(el instanceof Element)) return true;
-    return Boolean(el.closest("#ws-editor-bar, .ws-toast-stack, .ws-drawer, .ws-modal-backdrop, .ws-arrange-bar, .ws-inspector-box, .ws-inspector-pill, .ws-viewport-overlay, .pm-dropin, .ws-block-trigger"));
+    return Boolean(el.closest("#ws-editor-bar, .ws-toast-stack, .ws-drawer, .ws-modal-backdrop, .ws-arrange-bar, .ws-inspector-box, .ws-inspector-pill, .ws-viewport-overlay, .pm-dropin, .ws-block-triggers, .ws-block-trigger"));
   }
 
   function computeCleanDomPath(el) {
@@ -249,7 +249,7 @@ function initEditorShell(context) {
   function classifyElement(el) {
     const slot = el.closest("[data-ws-slot]");
     if (slot) {
-      const region = slot.closest(".ws-block-region");
+      const region = slot.closest("[data-ws-block]");
       const blockName = slot.dataset.wsSlot;
       const blockType = region?.dataset.wsType || "page";
       const propagates = region?.dataset.wsPropagates === "1";
@@ -363,8 +363,9 @@ function initEditorShell(context) {
       toast("Save or cancel your current edit first.", "error");
       return;
     }
-    const region = document.querySelector(`.ws-block-region[data-ws-block="${CSS.escape(blockName)}"]`);
-    const slot = region?.querySelector(`[data-ws-slot="${CSS.escape(blockName)}"]`);
+    const region = document.querySelector(`[data-ws-block="${CSS.escape(blockName)}"]`);
+    // A block alone in its element is marked on that element: region and slot are then the same.
+    const slot = region?.hasAttribute("data-ws-slot") ? region : region?.querySelector(`[data-ws-slot="${CSS.escape(blockName)}"]`);
     if (!slot) return;
     if (region?.dataset.wsReadonly === "1") {
       toast(region.dataset.wsReadonlyReason || "This block can only be edited by an administrator.", "error");
@@ -385,6 +386,7 @@ function initEditorShell(context) {
     try {
       const inst = await DropInWysiwyg.mount(slot, {
         inPlace: !isNav, // Menu opens cleanly below header so dropdowns/nav styles stay clear
+        restoreHTML: slot.wysiteSource, // as the server sent it, before the theme's scripts ran
         mountAfterTarget: isNav ? (slot.closest("header") || slot) : undefined,
         statusText,
         uploadImage,
@@ -400,6 +402,7 @@ function initEditorShell(context) {
             baseHash: context.fileHash,
           });
           context.fileHash = data.hash;
+          slot.wysiteSource = html;
           if (data.menu_propagated > 0) {
             toast(`Saved navigation and propagated to ${data.menu_propagated} adopted page(s).`);
           } else if (typeof data.shared_propagated === "number") {
@@ -639,6 +642,35 @@ function initEditorShell(context) {
       openBlockEditor(btn.dataset.wsEditBlock);
     });
   });
+
+  // Buttons of blocks marked on the page's own element live in a layer at the end of <body>: keep them over their blocks.
+  const triggerLayer = document.querySelector(".ws-block-triggers");
+  if (triggerLayer) {
+    const pairs = Array.from(triggerLayer.children, (btn) => [btn, document.querySelector(`[data-ws-block="${CSS.escape(btn.dataset.wsEditBlock)}"]`)]).filter(([, block]) => block);
+    const place = () => {
+      const origin = triggerLayer.getBoundingClientRect();
+      for (const [btn, block] of pairs) {
+        const rect = block.getBoundingClientRect();
+        btn.style.top = `${rect.top - origin.top + 4}px`;
+        btn.style.left = `${Math.max(4, rect.right - origin.left - btn.offsetWidth - 4)}px`;
+      }
+    };
+    place();
+    new ResizeObserver(place).observe(document.body);
+    window.addEventListener("resize", place);
+    window.addEventListener("load", place);
+    document.addEventListener("mouseover", (e) => {
+      if (mode !== "edit" || activeInstance || !(e.target instanceof Element)) return;
+      const overBtn = e.target.closest(".ws-block-trigger");
+      for (const [btn, block] of pairs) {
+        const on = btn === overBtn || block.contains(e.target);
+        if (on && !btn.classList.contains("is-shown")) place();
+        btn.classList.toggle("is-shown", on);
+        block.classList.toggle("ws-block-hover", on);
+        if (!on && block.getAttribute("class") === "") block.removeAttribute("class");
+      }
+    });
+  }
 
   // Double-click inside any block opens it immediately in Edit mode
   document.querySelectorAll("[data-ws-slot]").forEach((slot) => {
